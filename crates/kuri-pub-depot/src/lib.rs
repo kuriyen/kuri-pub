@@ -23,6 +23,7 @@
 
 pub mod depot;
 pub mod index;
+pub mod share;
 pub mod store;
 
 pub use depot::{Depot, DepotService, Settings};

@@ -18,6 +18,10 @@
 //! Read and write can be granted apart without touching this contract: Kuri
 //! Link asks its authorizer about each request with the method's name. A
 //! read-only grant is [`READ_METHODS`].
+//!
+//! [`DELIVER`] copies a selection into the depot's share, where a machine on
+//! the same network (a PC's mod manager) reads the files directly; see
+//! [`DeliverArgs`] and [`Layout`].
 
 use std::collections::BTreeMap;
 
@@ -45,6 +49,8 @@ pub const HAS: &str = "has";
 pub const PUBLISH: &str = "publish";
 /// `call`: moves a channel.
 pub const SET_CHANNEL: &str = "set_channel";
+/// `call`: copies versions into the depot's share.
+pub const DELIVER: &str = "deliver";
 /// `open`: streams a blob down.
 pub const GET: &str = "get";
 /// `open`: streams a blob up.
@@ -59,6 +65,9 @@ pub const DEFAULT_LIMIT: u32 = 100;
 pub const MAX_LIMIT: u32 = 1000;
 /// Most digests in one `has`.
 pub const MAX_HAS: usize = 1024;
+/// Most manifests one `deliver` reads, the lists it expands and their
+/// members included.
+pub const MAX_DELIVER: usize = 1024;
 /// A depot's default cap on one blob, in bytes (64 GiB).
 pub const DEFAULT_MAX_BLOB: u64 = 64 << 30;
 /// The buffer a depot streams a `put` through, so its memory does not depend
@@ -291,6 +300,112 @@ pub struct SetChannelReply {
     pub previous: Option<String>,
     /// Its new position.
     pub seq: u64,
+}
+
+/// Arguments of `deliver`: what to copy into the depot's share.
+///
+/// Each digest names a published manifest, as `versions` and `manifest`
+/// report it. A manifest with no files and some `deps` is a **list**: its
+/// members are delivered in its place, each `dep` naming a version of its
+/// `kind` and `name` exactly by `req` (a list may name other lists). Any other
+/// manifest is delivered with its files; its `deps` are not followed.
+///
+/// The depot copies each file from its store, checks it against its digest,
+/// and moves it into place under the share; see [`Layout`] for where. A file
+/// already there with the same content is left as it is, so delivering again
+/// is harmless. A file already there with other content is never replaced:
+/// the delivery is refused with `conflict` before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliverArgs {
+    /// Manifests to deliver, at least one; with the lists they expand to, at
+    /// most [`MAX_DELIVER`].
+    pub manifests: Vec<Digest>,
+    /// Where under the share the files go; [`Layout::Tree`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
+}
+
+impl DeliverArgs {
+    /// Refuses an empty selection with `bad_name` and one over
+    /// [`MAX_DELIVER`] with `too_large`. Lists are counted when the depot
+    /// expands them.
+    pub fn check(&self) -> Result<(), Fault> {
+        if self.manifests.is_empty() {
+            return Err(Fault::new(Code::BadName, "deliver needs a manifest"));
+        }
+        if self.manifests.len() > MAX_DELIVER {
+            return Err(Fault::new(
+                Code::TooLarge,
+                format!("{} manifests, over {MAX_DELIVER}", self.manifests.len()),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where a delivered version's files go under the share: always inside the
+/// directory of its kind, so each kind can be one folder a program on the PC
+/// is pointed at.
+///
+/// Every part of the path is a checked kind, name, version or manifest path,
+/// so it is a valid relative path on Windows as well, and cannot climb out of
+/// the share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// `<kind>/<name>/<version>/<path>`: every version in a directory of its
+    /// own, so nothing two versions hold can collide.
+    #[default]
+    Tree,
+    /// `<kind>/<path>`: the manifest's paths straight under the kind's
+    /// directory, for a program that only looks at the top of the folder it
+    /// is given. MO2's Downloads tab lists only the archives at the top of
+    /// its download directory, and a game's mod folder (Baldur's Gate 3's
+    /// `Mods`) is flat as well. Two versions whose files share a path
+    /// conflict, and the second is refused.
+    Flat,
+}
+
+impl Layout {
+    /// The directory, relative to the share and `/`-separated, that a
+    /// version's manifest paths are placed under.
+    pub fn dir(self, kind: &Kind, name: &Name, version: &Version) -> String {
+        match self {
+            Layout::Tree => format!("{kind}/{name}/{version}"),
+            Layout::Flat => kind.to_string(),
+        }
+    }
+}
+
+/// One version a `deliver` placed, in the order it was reached: the
+/// selection's order, with a list's members in place of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivered {
+    /// Its kind, as the depot reports it.
+    pub kind: String,
+    /// Its name, as the depot reports it.
+    pub name: String,
+    /// Its version, as the depot reports it.
+    pub version: String,
+    /// Its manifest's digest.
+    pub manifest: ReportedDigest,
+    /// The directory its paths were placed under, relative to the share and
+    /// `/`-separated.
+    pub dir: String,
+    /// How many files it has.
+    pub files: u64,
+    /// How many of them this delivery wrote; the rest were already there with
+    /// the same content.
+    pub copied: u64,
+    /// How many bytes this delivery wrote.
+    pub bytes: u64,
+}
+
+/// The reply to `deliver`, sent once every file is in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliverReply {
+    /// What was delivered, one entry per version.
+    pub items: Vec<Delivered>,
 }
 
 /// Arguments of `get`.
@@ -642,8 +757,96 @@ mod tests {
 
     #[test]
     fn read_methods_are_the_ones_that_change_nothing() {
-        for m in [PUBLISH, SET_CHANNEL, PUT] {
+        for m in [PUBLISH, SET_CHANNEL, PUT, DELIVER] {
             assert!(!READ_METHODS.contains(&m));
         }
+    }
+
+    #[test]
+    fn deliver_takes_one_to_max_deliver_manifests() {
+        let d = Digest::sha256(b"m");
+        let args = |n| DeliverArgs {
+            manifests: vec![d.clone(); n],
+            layout: None,
+        };
+        assert_eq!(args(0).check().unwrap_err().code, Code::BadName);
+        args(1).check().unwrap();
+        args(MAX_DELIVER).check().unwrap();
+        assert_eq!(
+            args(MAX_DELIVER + 1).check().unwrap_err().code,
+            Code::TooLarge
+        );
+    }
+
+    #[test]
+    fn deliver_layout_on_the_wire() {
+        let d = Digest::sha256(b"m");
+        let mut args = DeliverArgs {
+            manifests: vec![d.clone()],
+            layout: None,
+        };
+        assert_eq!(
+            Value::serialized(&args).unwrap(),
+            map(&[(
+                "manifests",
+                Value::Array(vec![Value::serialized(&d).unwrap()])
+            )])
+        );
+        round_trip(&args);
+        args.layout = Some(Layout::Flat);
+        let wire = Value::serialized(&args).unwrap();
+        assert_eq!(
+            wire.as_map().unwrap()[1],
+            (Value::Text("layout".into()), Value::Text("flat".into()))
+        );
+        round_trip(&args);
+        for (layout, ok) in [
+            ("tree", true),
+            ("flat", true),
+            ("Tree", false),
+            ("../x", false),
+        ] {
+            let v = map(&[
+                (
+                    "manifests",
+                    Value::Array(vec![Value::serialized(&d).unwrap()]),
+                ),
+                ("layout", Value::Text(layout.into())),
+            ]);
+            assert_eq!(v.deserialized::<DeliverArgs>().is_ok(), ok, "{layout}");
+        }
+        assert_eq!(Layout::default(), Layout::Tree);
+    }
+
+    #[test]
+    fn layouts_place_a_version_under_its_kind() {
+        let kind = Kind::new("mod.bg3").unwrap();
+        let name = Name::new("Better Camera").unwrap();
+        let version = Version::new("1.0").unwrap();
+        assert_eq!(
+            Layout::Tree.dir(&kind, &name, &version),
+            "mod.bg3/Better Camera/1.0"
+        );
+        assert_eq!(Layout::Flat.dir(&kind, &name, &version), "mod.bg3");
+    }
+
+    #[test]
+    fn a_deliver_reply_is_read_as_written() {
+        let wire = map(&[(
+            "items",
+            Value::Array(vec![map(&[
+                ("kind", Value::Text(LATER_KIND.into())),
+                ("name", Value::Text(LATER_NAME.into())),
+                ("version", Value::Text(LATER_VERSION.into())),
+                ("manifest", digest_wire("merkle", &"0".repeat(64))),
+                ("dir", Value::Text("anything/at/all".into())),
+                ("files", Value::Integer(2.into())),
+                ("copied", Value::Integer(1.into())),
+                ("bytes", Value::Integer(5.into())),
+            ])]),
+        )]);
+        let reply: DeliverReply = wire.deserialized().unwrap();
+        assert_eq!(reply.items[0].copied, 1);
+        assert_eq!(Value::serialized(&reply).unwrap(), wire);
     }
 }

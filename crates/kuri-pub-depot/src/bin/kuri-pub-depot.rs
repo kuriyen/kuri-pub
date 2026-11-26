@@ -2,15 +2,17 @@
 //! app `pub`.
 //!
 //! ```text
-//! kuri-pub-depot --store DIR [--max-blob BYTES]
+//! kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
 //!                [--port PORT | --bind ADDR] [--port-mapping]
 //!                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
-//! kuri-pub-depot --store DIR [--max-blob BYTES]
+//! kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
 //!                --gateway FILE [--gateway-ticket TICKET] [--key FILE] [--local-discovery]
 //! ```
 //!
 //! `--store DIR` holds the blobs and the index; it is created if it is new.
-//! `--max-blob` caps one blob, 64 GiB unless given.
+//! `--max-blob` caps one blob, 64 GiB unless given. `--share DIR` is where
+//! `deliver` copies to, such as the NAS's own network share; it must exist,
+//! and without it `deliver` is refused with `no_share`.
 //!
 //! Listening, it prints a pairing ticket on one line, for one device within
 //! ten minutes, and serves the devices that redeem one. The flags are those of
@@ -75,6 +77,7 @@ async fn run() -> Result<(), String> {
             "--max-blob" => {
                 settings.max_blob = value()?.parse().map_err(|e| format!("--max-blob: {e}"))?
             }
+            "--share" => settings.share = Some(value()?.into()),
             "--bind" => bind = Some(value()?.parse().map_err(|e| format!("--bind: {e}"))?),
             "--port" => port = Some(value()?.parse().map_err(|e| format!("--port: {e}"))?),
             "--port-mapping" => port_mapping = true,

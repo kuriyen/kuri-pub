@@ -48,7 +48,7 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 | `files` | array of `{path: text, digest: Digest, size: uint}` | yes, may be empty | `path`: relative, `/`-separated, each segment by the segment rule, ≤ 1024 bytes. Unique after lowercasing, and no path is a directory prefix of another after lowercasing (`a` with `A/b`). Lowercasing is Unicode's full mapping, an approximation of NTFS's own upcase table that differs on a few characters (`ß`/`ẞ`, final `ς`). Empty is allowed for a manifest that only names others in `deps` (§5). |
 | `meta` | map text → text | no | Per-kind facts the depot does not interpret. Keys NFC. Open. |
 | `target` | `{os: text, arch: text}` | no | Rust's `std::env::consts::{OS, ARCH}` spellings. Absent means any. |
-| `deps` | array of `{kind, name, req: text}` | no | Recorded only; nothing resolves them yet. `req` is opaque. |
+| `deps` | array of `{kind, name, req: text}` | no | Recorded only, except in a list (§3, `deliver`), where `req` names a version exactly. Elsewhere `req` is opaque. |
 | `origin` | map with `type: text` | no | `"upload"` in the first release. `"source"`, `"upstream"`, `"patch"` and their fields are reserved for patches and sources; the depot refuses them until they are defined. |
 | `created` | time | no | The publisher's claim. The depot's own time is `published` in the index. |
 
@@ -73,6 +73,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 | `has` | `{digests: [Digest]}` (≤ 1024) | `[bool]`, same order | `unsupported_alg`, `too_large` |
 | `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg` |
 | `set_channel` | `{kind, name, channel, version, expect?: uint}` | `{previous: version or null, seq: uint}` | `bad_name`, `not_found` (version), `channel_moved` |
+| `deliver` | `{manifests: [Digest] (1 to 1024), layout?: "tree" or "flat"}` | `{items: [{kind, name, version, manifest: Digest, dir: text, files: uint, copied: uint, bytes: uint}]}`, in the order reached | `bad_name`, `not_found`, `conflict`, `too_large`, `digest_mismatch`, `storage`, `no_share` |
 
 - In the Returns column, `kind`, `name`, `version` and `channel` are text read as written, and a `Digest` is read whatever its `alg` (see the top of this document).
 - `after` is a cursor: the `next` of the previous page, passed back as given. The depot compares it bytewise and checks no rule on it.
@@ -80,6 +81,11 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 - `publish` checks that every file's blob is present **and** has the size the manifest claims. The same canonical digest as the stored version succeeds with `created: false`. A different one is `conflict`, whose detail names the stored digest (`conflict: stored sha256:<hex>`). A version is never deleted or replaced.
 - `missing_blobs` is a fallback. A client calls `has` first and uploads what is missing. The fault's detail is for people.
 - `seq` starts at 1 for each channel and grows by one on every move, a rollback included. A client refuses a reply whose `seq` is below one it has seen for that channel.
+- `deliver` copies published versions out of the store into the depot's **share**, a directory other machines on the network read directly (a NAS's SMB share that a PC's mod manager points at). It is how a browser, which reaches home only through the relay, gets large files onto a PC: it sends only *what* to deliver.
+  - Each digest names a published manifest, as `versions` or `manifest` reported it. A manifest with no files and some `deps` is a **list**: its members are delivered in its place, each `dep` naming a version of its `kind` and `name` exactly by `req`. A list may name lists; each manifest is delivered once; at most 1024 manifests in all (`too_large`). A non-list manifest's `deps` are not followed.
+  - `layout` `tree` (the default) puts a version's paths under `<kind>/<name>/<version>/`; `flat` puts them straight under `<kind>/`, for a program that only reads the top of its folder (MO2's download directory, a game's mod folder). Every part is a checked name, so the path is valid on Windows and stays inside the share.
+  - Everything is checked before anything is written: the manifests, that no two files land on one path, that the share holds nothing else where a file goes (`conflict`, naming the place), and that the store has every blob. Each file is then copied to a temporary file inside the share while hashed, checked, `fsync`ed and linked into place, which never replaces anything. A file already there with the same content is left alone and not counted in `copied`, so delivering again is harmless and finishes an interrupted delivery. A delivery as a whole is not atomic: one that fails partway keeps the files placed so far.
+  - No symbolic link inside the share is followed. A depot started without a share answers `no_share`.
 - `expect` is the `seq` the caller last saw, `0` for "the channel does not exist yet". When given and different from the channel's current `seq`, the move is refused with `channel_moved`. Rolling back is `set_channel` to an older version.
 
 ### `open`
@@ -97,14 +103,14 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
 
-`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`.
+`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
 ## 5. Not in this contract
 
 - **Signatures.** When they come, they sign index entries `(kind, name, version) → digest` and channel pointers with their `seq`, as TUF's targets metadata does. A manifest never carries its own signature, since its digest would have to cover itself.
 - **A second `alg`.** Reserved for Fuchsia's Merkle root: an SHA-256 tree over 8 KiB chunks. It lets `get` verify each chunk as it arrives, and lets the depot appear as a package repository to a Fuchsia resolver.
-- **Lists** (a set of versions to fetch together): later, as a manifest of kind `list` whose `deps` name its members and whose `files` is empty. That needs no new method and no change to the manifest.
-- **Delivering to a share, an inbox, patch origins**: not decided.
+- **An inbox, patch origins**: not decided.
+- **Delivering to this device** (the bytes over `get` into the browser's machine, for small files and away from home): `get` already serves it; a resumable download helper is a client matter.
 - **Delete / garbage collection**: nothing is removed yet.
 
 ## 6. Store layout (not part of the wire)

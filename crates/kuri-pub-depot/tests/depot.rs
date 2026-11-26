@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use kuri_link::{Allowlist, CallError, Client, FaultCode, Node, NodeKey, Relays, Value};
 use kuri_pub::methods::{
-    self, GetArgs, HasArgs, KindCount, ListArgs, ListPage, ManifestArgs, ManifestReply,
-    PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionsArgs,
-    VersionsPage,
+    self, DeliverArgs, DeliverReply, GetArgs, HasArgs, KindCount, Layout, ListArgs, ListPage,
+    ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
+    SetChannelReply, VersionsArgs, VersionsPage,
 };
-use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Version};
+use kuri_pub::{Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Version};
 use kuri_pub_depot::{Depot, DepotService, Settings};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -230,6 +230,13 @@ both!(
     manifest_refusals,
     a_fault_keeps_the_first_code_in_its_text,
     missing_blobs_names_a_few_and_counts_the_rest,
+    deliver_places_a_version_and_again_is_harmless,
+    deliver_expands_a_list_in_order,
+    deliver_refuses_two_files_on_one_place,
+    deliver_never_replaces_what_the_share_holds,
+    deliver_refusals,
+    deliver_checks_the_store_before_writing,
+    deliver_takes_only_published_manifests,
 );
 
 async fn publish_manifest_get_round_trip(mode: Mode) {
@@ -419,7 +426,14 @@ async fn a_stored_blob_is_answered_at_once(mode: Mode) {
 }
 
 async fn put_refuses_a_blob_over_the_cap(mode: Mode) {
-    let h = harness(mode, Settings { max_blob: 10 }).await;
+    let h = harness(
+        mode,
+        Settings {
+            max_blob: 10,
+            ..Settings::default()
+        },
+    )
+    .await;
     assert!(
         h.put_as(&Digest::sha256(&[0; 10]), 10, &[0; 10])
             .await
@@ -928,4 +942,362 @@ fn digest_wire(alg: &str, hex: &str) -> Value {
         ("alg", Value::Text(alg.into())),
         ("hex", Value::Text(hex.into())),
     ])
+}
+
+// ---- deliver --------------------------------------------------------------
+
+/// A depot delivering into a share of its own, kept alive with the harness.
+async fn with_share(mode: Mode) -> (Harness, tempfile::TempDir) {
+    let share = tempfile::tempdir().unwrap();
+    let h = harness(
+        mode,
+        Settings {
+            share: Some(share.path().to_owned()),
+            ..Settings::default()
+        },
+    )
+    .await;
+    (h, share)
+}
+
+async fn publish_files(h: &Harness, name: &str, version: &str, files: &[(&str, &[u8])]) -> Digest {
+    let mut b = ManifestBuilder::new(
+        &kind(),
+        &Name::new(name).unwrap(),
+        &Version::new(version).unwrap(),
+    );
+    for (path, bytes) in files {
+        h.put(bytes).await;
+        b = b.file(path, &Digest::sha256(bytes), bytes.len() as u64);
+    }
+    let m = b.build().unwrap();
+    h.publish(&m).await.unwrap();
+    m.digest().clone()
+}
+
+async fn deliver(
+    h: &Harness,
+    manifests: &[&Digest],
+    layout: Option<Layout>,
+) -> Result<DeliverReply, Fault> {
+    h.call(
+        methods::DELIVER,
+        DeliverArgs {
+            manifests: manifests.iter().map(|d| (*d).clone()).collect(),
+            layout,
+        },
+    )
+    .await
+}
+
+/// Every file under `dir`, relative and `/`-separated, with its content,
+/// leaving out the depot's own directory.
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(at).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let rel = p
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            if rel == ".kuri-pub" {
+                continue;
+            }
+            if e.file_type().unwrap().is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+async fn deliver_places_a_version_and_again_is_harmless(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let d = publish_files(
+        &h,
+        "Better Camera",
+        "1.0",
+        &[("mod.pak", b"pak"), ("docs/README.txt", b"read me")],
+    )
+    .await;
+
+    let reply = deliver(&h, &[&d], None).await.unwrap();
+    assert_eq!(reply.items.len(), 1);
+    let item = &reply.items[0];
+    assert_eq!(
+        (
+            item.kind.as_str(),
+            item.name.as_str(),
+            item.version.as_str()
+        ),
+        ("mod.bg3", "Better Camera", "1.0")
+    );
+    assert_eq!(item.dir, "mod.bg3/Better Camera/1.0");
+    assert_eq!(item.manifest, d.clone().into());
+    assert_eq!((item.files, item.copied, item.bytes), (2, 2, 10));
+    let expected = vec![
+        (
+            "mod.bg3/Better Camera/1.0/docs/README.txt".to_owned(),
+            b"read me".to_vec(),
+        ),
+        (
+            "mod.bg3/Better Camera/1.0/mod.pak".to_owned(),
+            b"pak".to_vec(),
+        ),
+    ];
+    assert_eq!(tree(share.path()), expected);
+
+    // Again: nothing written, nothing changed.
+    let again = deliver(&h, &[&d], None).await.unwrap();
+    assert_eq!(
+        (
+            again.items[0].files,
+            again.items[0].copied,
+            again.items[0].bytes
+        ),
+        (2, 0, 0)
+    );
+    assert_eq!(tree(share.path()), expected);
+
+    // One file lost from the share: delivering again puts back that one.
+    std::fs::remove_file(share.path().join("mod.bg3/Better Camera/1.0/mod.pak")).unwrap();
+    let mended = deliver(&h, &[&d], None).await.unwrap();
+    assert_eq!((mended.items[0].copied, mended.items[0].bytes), (1, 3));
+    assert_eq!(tree(share.path()), expected);
+
+    // Flat: the paths straight under the kind's directory.
+    let flat = deliver(&h, &[&d], Some(Layout::Flat)).await.unwrap();
+    assert_eq!(flat.items[0].dir, "mod.bg3");
+    assert_eq!(
+        std::fs::read(share.path().join("mod.bg3/mod.pak")).unwrap(),
+        b"pak"
+    );
+    assert_eq!(
+        std::fs::read(share.path().join("mod.bg3/docs/README.txt")).unwrap(),
+        b"read me"
+    );
+    assert!(
+        std::fs::read_dir(share.path().join(".kuri-pub/tmp"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+async fn deliver_expands_a_list_in_order(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let a = publish_files(&h, "Camera", "1", &[("camera.pak", b"camera")]).await;
+    let b = publish_files(&h, "Tweaks", "2", &[("tweaks.pak", b"tweaks")]).await;
+    let dep = |name: &str, req: &str| Dep {
+        kind: kind(),
+        name: Name::new(name).unwrap(),
+        req: req.into(),
+    };
+    let inner = ManifestBuilder::new(
+        &kind(),
+        &Name::new("Inner").unwrap(),
+        &Version::new("1").unwrap(),
+    )
+    .deps(&[dep("Camera", "1")])
+    .build()
+    .unwrap();
+    h.publish(&inner).await.unwrap();
+    // Tweaks first, then a list holding Camera, then Camera again by itself.
+    let outer = ManifestBuilder::new(
+        &kind(),
+        &Name::new("Pack").unwrap(),
+        &Version::new("1").unwrap(),
+    )
+    .deps(&[dep("Tweaks", "2"), dep("Inner", "1")])
+    .build()
+    .unwrap();
+    h.publish(&outer).await.unwrap();
+
+    let reply = deliver(&h, &[outer.digest(), &a], Some(Layout::Flat))
+        .await
+        .unwrap();
+    let got: Vec<(&str, &str)> = reply
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.version.as_str()))
+        .collect();
+    assert_eq!(got, [("Tweaks", "2"), ("Camera", "1")]);
+    assert_eq!(reply.items[0].manifest, b.into());
+    assert_eq!(
+        tree(share.path()),
+        vec![
+            ("mod.bg3/camera.pak".to_owned(), b"camera".to_vec()),
+            ("mod.bg3/tweaks.pak".to_owned(), b"tweaks".to_vec()),
+        ]
+    );
+
+    // A list naming a version that is not published.
+    let broken = ManifestBuilder::new(
+        &kind(),
+        &Name::new("Broken").unwrap(),
+        &Version::new("1").unwrap(),
+    )
+    .deps(&[dep("Camera", "9")])
+    .build()
+    .unwrap();
+    h.publish(&broken).await.unwrap();
+    let f = deliver(&h, &[broken.digest()], None).await.unwrap_err();
+    assert_eq!(f.code, Code::NotFound, "{}", f.detail);
+}
+
+async fn deliver_refuses_two_files_on_one_place(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let one = publish_files(&h, "Camera", "1", &[("Mod.pak", b"one")]).await;
+    let two = publish_files(&h, "Camera", "2", &[("mod.pak", b"two")]).await;
+    // Apart, in their own directories, both go.
+    deliver(&h, &[&one, &two], None).await.unwrap();
+    // Flat, they would be one file on Windows: refused, and nothing written.
+    let f = deliver(&h, &[&one, &two], Some(Layout::Flat))
+        .await
+        .unwrap_err();
+    assert_eq!(f.code, Code::Conflict, "{}", f.detail);
+    assert!(!share.path().join("mod.bg3/Mod.pak").exists());
+    assert!(!share.path().join("mod.bg3/mod.pak").exists());
+}
+
+async fn deliver_never_replaces_what_the_share_holds(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let d = publish_files(&h, "Camera", "1", &[("a.pak", b"aaa"), ("b.pak", b"bbb")]).await;
+    let kind_dir = share.path().join("mod.bg3");
+    std::fs::create_dir_all(&kind_dir).unwrap();
+    std::fs::write(kind_dir.join("b.pak"), b"mine").unwrap();
+
+    let f = deliver(&h, &[&d], Some(Layout::Flat)).await.unwrap_err();
+    assert_eq!(f.code, Code::Conflict, "{}", f.detail);
+    assert!(f.detail.contains("mod.bg3/b.pak"), "{}", f.detail);
+    assert!(f.detail.contains("nothing was written"), "{}", f.detail);
+    assert_eq!(std::fs::read(kind_dir.join("b.pak")).unwrap(), b"mine");
+    assert!(
+        !kind_dir.join("a.pak").exists(),
+        "checked before anything was written"
+    );
+
+    // A directory where a file goes, too.
+    std::fs::remove_file(kind_dir.join("b.pak")).unwrap();
+    std::fs::create_dir(kind_dir.join("b.pak")).unwrap();
+    let f = deliver(&h, &[&d], Some(Layout::Flat)).await.unwrap_err();
+    assert_eq!(f.code, Code::Conflict, "{}", f.detail);
+}
+
+async fn deliver_refusals(mode: Mode) {
+    // No share.
+    let h = harness(mode, Settings::default()).await;
+    publish_simple(&h, "1").await;
+    let m = manifest("1", &[("mod.pak", b"1")]);
+    let f = deliver(&h, &[m.digest()], None).await.unwrap_err();
+    assert_eq!(f.code, Code::NoShare, "{}", f.detail);
+
+    let (h, share) = with_share(mode).await;
+    // Nothing selected.
+    let f = deliver(&h, &[], None).await.unwrap_err();
+    assert_eq!(f.code, Code::BadName, "{}", f.detail);
+    // A blob that is stored but is no published manifest, and one not stored.
+    let blob = h.put(b"just bytes").await;
+    for d in [blob, Digest::sha256(b"nothing")] {
+        let f = deliver(&h, &[&d], None).await.unwrap_err();
+        assert_eq!(f.code, Code::NotFound, "{}", f.detail);
+    }
+    // A layout this depot does not know.
+    let f: Fault = h
+        .raw::<DeliverReply>(
+            methods::DELIVER,
+            map(&[
+                (
+                    "manifests",
+                    Value::Array(vec![Value::serialized(m.digest()).unwrap()]),
+                ),
+                ("layout", Value::Text("../up".into())),
+            ]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(f.code, Code::BadName, "{}", f.detail);
+    assert_eq!(tree(share.path()), vec![]);
+}
+
+async fn deliver_checks_the_store_before_writing(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let d = publish_files(&h, "Camera", "1", &[("a.pak", b"aaa"), ("b.pak", b"bbb")]).await;
+    // The second file's blob is lost from the store after publishing.
+    let hex = Digest::sha256(b"bbb").hex().to_owned();
+    let lost = h.dir.path().join("blobs/sha256").join(&hex[..2]).join(&hex);
+    std::fs::remove_file(&lost).unwrap();
+    let f = deliver(&h, &[&d], None).await.unwrap_err();
+    assert_eq!(f.code, Code::Storage, "{}", f.detail);
+    assert!(f.detail.contains("b.pak"), "{}", f.detail);
+    assert_eq!(
+        tree(share.path()),
+        vec![],
+        "nothing written before the check"
+    );
+}
+
+async fn deliver_takes_only_published_manifests(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    publish_files(&h, "Camera", "1", &[("a.pak", b"aaa")]).await;
+    // A valid manifest stored as a blob, but never published.
+    let m = manifest("2", &[("a.pak", b"aaa")]);
+    h.put(m.bytes()).await;
+    let f = deliver(&h, &[m.digest()], None).await.unwrap_err();
+    assert_eq!(f.code, Code::NotFound, "{}", f.detail);
+    assert_eq!(tree(share.path()), vec![]);
+}
+
+/// A list counts toward the cap with its members: 1024 manifests selected,
+/// one of them a list naming one more, is over it. In process only: it
+/// publishes over a thousand versions.
+#[tokio::test(flavor = "multi_thread")]
+async fn deliver_caps_a_selection_with_its_lists() {
+    let (h, _share) = with_share(Mode::InProcess).await;
+    let empty = |v: usize| {
+        ManifestBuilder::new(&kind(), &name(), &Version::new(&v.to_string()).unwrap())
+            .build()
+            .unwrap()
+    };
+    let mut selected = Vec::new();
+    for v in 0..methods::MAX_DELIVER {
+        let m = empty(v);
+        h.publish(&m).await.unwrap();
+        selected.push(m.digest().clone());
+    }
+    let extra = empty(methods::MAX_DELIVER);
+    h.publish(&extra).await.unwrap();
+    let list = ManifestBuilder::new(
+        &kind(),
+        &Name::new("Pack").unwrap(),
+        &Version::new("1").unwrap(),
+    )
+    .deps(&[Dep {
+        kind: kind(),
+        name: name(),
+        req: methods::MAX_DELIVER.to_string(),
+    }])
+    .build()
+    .unwrap();
+    h.publish(&list).await.unwrap();
+
+    // 1024 plain manifests are fine.
+    let refs: Vec<&Digest> = selected.iter().collect();
+    assert_eq!(
+        deliver(&h, &refs, None).await.unwrap().items.len(),
+        methods::MAX_DELIVER
+    );
+    // One of them swapped for the list: 1023 + the list + its member.
+    let mut refs = refs;
+    refs[0] = list.digest();
+    let f = deliver(&h, &refs, None).await.unwrap_err();
+    assert_eq!(f.code, Code::TooLarge, "{}", f.detail);
 }

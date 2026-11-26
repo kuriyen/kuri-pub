@@ -22,13 +22,15 @@ pub enum Code {
     BadRange,
     /// No such kind, name, version, channel or blob.
     NotFound,
-    /// The version exists with other content. The detail names the stored
-    /// manifest's digest.
+    /// The version exists with other content, and the detail names the
+    /// stored manifest's digest; or, from `deliver`, the share already holds
+    /// something else where a file is to go, and the detail names the place.
     Conflict,
     /// `publish` named blobs the depot does not hold. A client calls `has`
     /// first; this is the fallback.
     MissingBlobs,
-    /// The bytes of a `put` do not hash to the digest it named.
+    /// The bytes of a `put` do not hash to the digest it named; or, from
+    /// `deliver`, a blob in the depot's store no longer does.
     DigestMismatch,
     /// A `put` sent more or fewer bytes than it said it would.
     SizeMismatch,
@@ -38,15 +40,17 @@ pub enum Code {
     TooLarge,
     /// A digest algorithm this depot does not know.
     UnsupportedAlg,
-    /// The depot's own storage failed.
+    /// The depot's own storage failed, or the share it delivers to.
     Storage,
+    /// `deliver` was asked of a depot that has no share to deliver to.
+    NoShare,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 12] = [
+pub const CODES: [Code; 13] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -59,6 +63,7 @@ pub const CODES: [Code; 12] = [
     Code::TooLarge,
     Code::UnsupportedAlg,
     Code::Storage,
+    Code::NoShare,
 ];
 
 impl Code {
@@ -77,6 +82,7 @@ impl Code {
             Code::TooLarge => "too_large",
             Code::UnsupportedAlg => "unsupported_alg",
             Code::Storage => "storage",
+            Code::NoShare => "no_share",
             Code::Unknown(code) => code,
         }
     }

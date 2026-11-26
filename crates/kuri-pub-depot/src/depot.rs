@@ -1,19 +1,22 @@
-//! The depot: the app `pub` over a [`Store`] and an [`Index`].
+//! The depot: the app `pub` over a [`Store`] and an [`Index`], delivering
+//! into a [`Share`] when it has one.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::methods::{
-    self, At, ChannelPointer, Empty, GetArgs, HasArgs, KindCount, ListArgs, ListItem, ListPage,
-    ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
-    SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
+    self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
+    KindCount, ListArgs, ListItem, ListPage, ManifestArgs, ManifestReply, PublishArgs,
+    PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem, VersionsArgs,
+    VersionsPage,
 };
-use kuri_pub::names::{MAX_NAME, MAX_VERSION};
+use kuri_pub::names::{MAX_NAME, MAX_VERSION, check_paths_together};
 use kuri_pub::{Code, Digest, Fault, Manifest, ReportedDigest, cbor};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,6 +24,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::index::{Index, Record};
+use crate::share::{Found, Share};
 use crate::store::Store;
 
 /// How a depot is set up.
@@ -28,17 +32,22 @@ use crate::store::Store;
 pub struct Settings {
     /// The largest blob a `put` may store, in bytes.
     pub max_blob: u64,
+    /// The directory `deliver` copies into, which must exist. Without one,
+    /// `deliver` is refused with `no_share`.
+    pub share: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             max_blob: methods::DEFAULT_MAX_BLOB,
+            share: None,
         }
     }
 }
 
-/// How many missing blobs a `missing_blobs` fault names; it counts the rest.
+/// How many missing blobs a `missing_blobs` fault names, and how many places
+/// a delivery's `conflict` names; each counts the rest.
 pub const MISSING_SHOWN: usize = 5;
 
 /// The chunk a `get` reads and sends at a time, so its memory does not
@@ -50,6 +59,7 @@ pub const GET_CHUNK: usize = 64 * 1024;
 pub struct Depot {
     store: Store,
     index: Mutex<Index>,
+    share: Option<Share>,
     settings: Settings,
 }
 
@@ -58,9 +68,16 @@ impl Depot {
     pub fn open(dir: &Path, settings: Settings) -> io::Result<Depot> {
         let store = Store::open(dir)?;
         let index = Index::open(&dir.join("index"))?;
+        let share = match &settings.share {
+            Some(root) => Some(Share::open(root).map_err(|e| {
+                io::Error::new(e.kind(), format!("the share {}: {e}", root.display()))
+            })?),
+            None => None,
+        };
         Ok(Depot {
             store,
             index: Mutex::new(index),
+            share,
             settings,
         })
     }
@@ -75,6 +92,7 @@ impl Depot {
             methods::HAS => self.has(args).and_then(encode),
             methods::PUBLISH => self.publish(args).and_then(encode),
             methods::SET_CHANNEL => self.set_channel(args).and_then(encode),
+            methods::DELIVER => self.deliver(args).and_then(encode),
             other => return Err(AppError::NoSuchMethod(other.to_owned())),
         })
     }
@@ -237,21 +255,13 @@ impl Depot {
             }
         }
         if !missing.is_empty() {
-            // For people, and bounded: a manifest can name thousands of files.
-            let shown = missing.len().min(MISSING_SHOWN);
-            let more = missing.len() - shown;
             return Err(Fault::new(
                 Code::MissingBlobs,
                 format!(
-                    "{} of {} files not stored: {}{}",
+                    "{} of {} files not stored: {}",
                     missing.len(),
                     manifest.files().len(),
-                    missing[..shown].join(", "),
-                    if more > 0 {
-                        format!(", and {more} more")
-                    } else {
-                        String::new()
-                    }
+                    bounded(&missing)
                 ),
             ));
         }
@@ -323,6 +333,174 @@ impl Depot {
             previous,
             seq: seq + 1,
         })
+    }
+
+    /// Copies the versions selected into the share. Everything is checked
+    /// before anything is written: the manifests, the lists and their members,
+    /// that no two files land on one path, that the share holds nothing else
+    /// where a file goes, and that the store has every blob. Then each file is
+    /// copied, checked against its digest and moved into place; one already
+    /// there with the same content is left as it is.
+    ///
+    /// Each file is placed whole or not at all, but a delivery as a whole is
+    /// not: a failure partway leaves the files placed so far, and delivering
+    /// again places the rest.
+    fn deliver(&self, args: Value) -> Result<DeliverReply, Fault> {
+        let args: DeliverArgs = parse(args, Code::BadName)?;
+        args.check()?;
+        let share = self.share.as_ref().ok_or_else(|| {
+            Fault::new(
+                Code::NoShare,
+                "this depot was started without a share to deliver to",
+            )
+        })?;
+        let layout = args.layout.unwrap_or_default();
+        let versions = self.expand(&args.manifests)?;
+
+        let mut items = Vec::with_capacity(versions.len());
+        let mut files = Vec::new();
+        for (i, m) in versions.iter().enumerate() {
+            let dir = layout.dir(m.kind(), m.name(), m.version());
+            for f in m.files() {
+                files.push((i, format!("{dir}/{}", f.path), f));
+            }
+            items.push(Delivered {
+                kind: m.kind().to_string(),
+                name: m.name().to_string(),
+                version: m.version().to_string(),
+                manifest: m.digest().clone().into(),
+                dir,
+                files: m.files().len() as u64,
+                copied: 0,
+                bytes: 0,
+            });
+        }
+        check_paths_together(files.iter().map(|(_, rel, _)| rel.as_str())).map_err(|why| {
+            Fault::new(
+                Code::Conflict,
+                format!("two files of this delivery would be one in the share: {why}"),
+            )
+        })?;
+
+        let mut todo = Vec::new();
+        let mut taken = Vec::new();
+        for (i, rel, f) in &files {
+            match share.look(rel, &f.digest, f.size)? {
+                Found::Absent => todo.push((*i, rel, *f)),
+                Found::Same => {}
+                Found::Other(why) => taken.push(why),
+            }
+        }
+        if !taken.is_empty() {
+            return Err(Fault::new(
+                Code::Conflict,
+                format!(
+                    "the share holds other things where {} of {} files go, and nothing was \
+                     written: {}",
+                    taken.len(),
+                    files.len(),
+                    bounded(&taken)
+                ),
+            ));
+        }
+        for (_, rel, f) in &todo {
+            if self.store.size(&f.digest).map_err(storage)? != Some(f.size) {
+                return Err(Fault::new(
+                    Code::Storage,
+                    format!(
+                        "the store lacks the blob {} of {} bytes for {rel}",
+                        f.digest, f.size
+                    ),
+                ));
+            }
+        }
+
+        for (i, rel, f) in todo {
+            let blob = File::open(self.store.path(&f.digest)).map_err(storage)?;
+            if share.place(rel, blob, &f.digest, f.size)? {
+                items[i].copied += 1;
+                items[i].bytes += f.size;
+            }
+        }
+        Ok(DeliverReply { items })
+    }
+
+    /// The manifests a selection delivers, in its order, with each list
+    /// replaced by its members, and each manifest once.
+    fn expand(&self, selection: &[Digest]) -> Result<Vec<Manifest>, Fault> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut stack: Vec<Digest> = selection.iter().rev().cloned().collect();
+        while let Some(digest) = stack.pop() {
+            if !seen.insert(digest.clone()) {
+                continue;
+            }
+            if seen.len() > methods::MAX_DELIVER {
+                return Err(Fault::new(
+                    Code::TooLarge,
+                    format!(
+                        "the selection and its lists name over {} manifests",
+                        methods::MAX_DELIVER
+                    ),
+                ));
+            }
+            let m = self.published(&digest)?;
+            if !(m.files().is_empty() && !m.deps().is_empty()) {
+                out.push(m);
+                continue;
+            }
+            let index = self.index();
+            let mut members = Vec::with_capacity(m.deps().len());
+            for dep in m.deps() {
+                let member = index
+                    .entry(dep.kind.as_str(), dep.name.as_str())
+                    .and_then(|e| e.version(&dep.req))
+                    .ok_or_else(|| {
+                        not_found(format!(
+                            "the list {} {} {} names {} {} {:?}, which is not published",
+                            m.kind(),
+                            m.name(),
+                            m.version(),
+                            dep.kind,
+                            dep.name,
+                            dep.req
+                        ))
+                    })?;
+                members.push(member.digest.clone());
+            }
+            stack.extend(members.into_iter().rev());
+        }
+        Ok(out)
+    }
+
+    /// The published manifest whose digest is `digest`. A blob that is not a
+    /// manifest, or a manifest the index does not name as a version, is
+    /// `not_found`; a stored blob that no longer hashes to its name is
+    /// `digest_mismatch`.
+    fn published(&self, digest: &Digest) -> Result<Manifest, Fault> {
+        let none = || not_found(format!("no published manifest {digest}"));
+        let bytes = match self.store.read(digest) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(none()),
+            Err(e) => return Err(storage(e)),
+        };
+        let actual = Digest::sha256(&bytes);
+        if actual != *digest {
+            return Err(Fault::new(
+                Code::DigestMismatch,
+                format!("the store's blob {digest} hashes to {actual}"),
+            ));
+        }
+        let m = Manifest::decode(&bytes).map_err(|_| none())?;
+        let named = self
+            .index()
+            .entry(m.kind().as_str(), m.name().as_str())
+            .and_then(|e| e.version(m.version().as_str()))
+            .is_some_and(|v| v.digest == *digest);
+        if !named || m.digest() != digest {
+            return Err(none());
+        }
+        Ok(m)
     }
 
     /// Decides whether to accept an `open`, and how to run it if so.
@@ -565,6 +743,7 @@ impl Service for DepotService {
             methods::HAS,
             methods::PUBLISH,
             methods::SET_CHANNEL,
+            methods::DELIVER,
             methods::GET,
             methods::PUT,
         ]
@@ -601,6 +780,18 @@ fn cursor(after: Option<&str>, max: usize) -> Result<(), Fault> {
         )),
         _ => Ok(()),
     }
+}
+
+/// The first [`MISSING_SHOWN`] of `items`, joined, and how many more: a
+/// fault's detail is for people, and a manifest can name thousands of files.
+fn bounded(items: &[String]) -> String {
+    let shown = items.len().min(MISSING_SHOWN);
+    let more = items.len() - shown;
+    let mut out = items[..shown].join(", ");
+    if more > 0 {
+        out.push_str(&format!(", and {more} more"));
+    }
+    out
 }
 
 fn encode<T: Serialize>(t: T) -> Result<Value, Fault> {

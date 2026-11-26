@@ -19,12 +19,14 @@
 //! The tables of methods and of manifest keys only grow once released: a
 //! reader ignores what it does not know, and a depot keeps it.
 //!
+//! A **list** of versions to fetch together is a manifest with `deps` and no
+//! files; `deliver` copies its members into the depot's share.
+//!
 //! Not part of the contract yet, and kept open for:
 //! - **signatures**, which will sign index entries and channel pointers
 //!   (`(kind, name, version) → digest`, and a channel's version with its
 //!   `seq`), never a manifest, whose digest would have to cover itself;
 //! - **a second digest algorithm**, Fuchsia's Merkle root, see [`Alg`];
-//! - **lists** of versions fetched together, as a manifest of their own kind;
 //! - **deleting** anything: no version is removed or replaced.
 
 #![forbid(unsafe_code)]
