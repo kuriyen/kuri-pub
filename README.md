@@ -31,6 +31,13 @@ Kuri Link gateway, the gateway pairs the devices instead. Keep `--key` (and
 off unless given, since the announcement shows everyone there the depot's key
 and addresses. One depot at a time may open a store: a second one is refused.
 
+`--share DIR` is where `deliver` copies versions, such as a directory in the
+NAS's own network share that a PC's mod manager points at. It must exist. The
+depot creates directories and files with its process's umask: on a share that
+other accounts write to (a mod manager writes its own notes beside the
+archives it finds), start it with `umask 000`, or the share's users can read
+what was delivered but not change it. One depot at a time may open a share.
+
 Its memory does not grow with what it stores or serves: uploads stream through
 a fixed buffer into a temporary file in the store, downloads are read a fixed
 chunk at a time, and the index in memory holds names and digests only. It runs
