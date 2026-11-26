@@ -1263,7 +1263,7 @@ async fn deliver_takes_only_published_manifests(mode: Mode) {
 async fn deliver_caps_a_selection_with_its_lists() {
     let (h, _share) = with_share(Mode::InProcess).await;
     let empty = |v: usize| {
-        ManifestBuilder::new(&kind(), &name(), &Version::new(&v.to_string()).unwrap())
+        ManifestBuilder::new(&kind(), &name(), &Version::new(v.to_string()).unwrap())
             .build()
             .unwrap()
     };
