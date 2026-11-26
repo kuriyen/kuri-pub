@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kuri-pub</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <h1>kuri-pub</h1>
+  <span id="status">Starting…</span>
+</header>
+<main>
+  <section id="pairing" hidden>
+    <h2>Pair this browser</h2>
+    <p>Open this page with a browser ticket after the <code>#</code>, from
+    <code>kuri-link-gateway pair browser</code>. The page reads it and removes
+    it from the address bar and the history.</p>
+  </section>
+  <section id="browse" hidden>
+    <nav id="kinds" aria-label="Kinds"></nav>
+    <div class="columns">
+      <div>
+        <h2 id="names-title">Names</h2>
+        <ul id="names" class="pick"></ul>
+        <button id="more-names" hidden>More</button>
+      </div>
+      <div>
+        <h2 id="versions-title">Versions</h2>
+        <ul id="versions" class="pick"></ul>
+        <button id="more-versions" hidden>More</button>
+        <div id="detail"></div>
+      </div>
+    </div>
+  </section>
+  <section id="basket" hidden>
+    <h2>Selected</h2>
+    <ul id="selected"></ul>
+    <label>Layout
+      <select id="layout">
+        <option value="tree">kind / name / version / files</option>
+        <option value="flat">kind / files (for MO2, a game's mod folder)</option>
+      </select>
+    </label>
+    <button id="deliver" disabled>Deliver to the share</button>
+    <pre id="result"></pre>
+  </section>
+</main>
+<script type="module" src="main.js"></script>

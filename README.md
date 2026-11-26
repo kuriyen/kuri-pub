@@ -9,15 +9,17 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 
 > **Status:** the contract is written ([docs/contract.md](docs/contract.md)) and
 > implemented by the crate `kuri-pub`. The depot that serves it is the crate
-> `kuri-pub-depot`, a library and a binary. No front end yet.
+> `kuri-pub-depot`, a library and a binary, which also delivers versions into
+> a share (`--share DIR`). The browser page is `kuri-pub-web`
+> ([its README](crates/kuri-pub-web/README.md)).
 
 ## Running a depot
 
 ```text
-kuri-pub-depot --store DIR [--max-blob BYTES]
+kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
                [--port PORT | --bind ADDR] [--port-mapping]
                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
-kuri-pub-depot --store DIR --gateway FILE [--gateway-ticket TICKET] [--key FILE]
+kuri-pub-depot --store DIR [--share DIR] --gateway FILE [--gateway-ticket TICKET] [--key FILE]
                [--local-discovery]
 ```
 
