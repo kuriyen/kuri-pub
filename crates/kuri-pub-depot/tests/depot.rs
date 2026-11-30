@@ -1289,6 +1289,61 @@ async fn deliver_does_not_read_a_blob_too_large_for_a_manifest(mode: Mode) {
     assert_eq!(tree(share.path()), vec![]);
 }
 
+/// A share open to everyone opens what is delivered into it, and nothing of
+/// the depot's own: its store, index and temporary files keep the umask the
+/// depot runs with. Linux only, where the umask can be read without setting
+/// it; and only with a umask that closes writing to others, or there is
+/// nothing to tell.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_share_leaves_the_store_as_the_umask_makes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let umask = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Umask:"))
+        .map(|v| u32::from_str_radix(v.trim(), 8).unwrap())
+        .unwrap();
+    if umask & 0o002 == 0 {
+        eprintln!("umask {umask:o} lets others write: nothing to tell");
+        return;
+    }
+    let share = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(share.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let h = harness(
+        Mode::InProcess,
+        Settings {
+            share: Some(share.path().to_owned()),
+            ..Settings::default()
+        },
+    )
+    .await;
+    let d = publish_files(&h, "Camera", "1", &[("a/b.pak", b"b")]).await;
+    deliver(&h, &[&d], None).await.unwrap();
+    let delivered = share.path().join("mod.bg3/Camera/1/a/b.pak");
+    assert_eq!(
+        std::fs::metadata(&delivered).unwrap().permissions().mode() & 0o777,
+        0o666
+    );
+
+    fn walk(at: &Path, umask: u32, seen: &mut usize) {
+        for e in std::fs::read_dir(at).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let mode = m.permissions().mode() & 0o777;
+            assert_eq!(mode & umask, 0, "{} is {mode:o}", p.display());
+            *seen += 1;
+            if m.is_dir() {
+                walk(&p, umask, seen);
+            }
+        }
+    }
+    let mut seen = 0;
+    walk(h.dir.path(), umask, &mut seen);
+    walk(&share.path().join(".kuri-pub"), umask, &mut seen);
+    assert!(seen > 5, "the store holds blobs, an index and a lock");
+}
+
 /// A list counts toward the cap with its members: 1024 manifests selected,
 /// one of them a list naming one more, is over it. In process only: it
 /// publishes over a thousand versions.

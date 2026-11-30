@@ -19,6 +19,11 @@
 //! the share so the link never crosses a filesystem. A kind never starts with
 //! a dot, so `.kuri-pub` is never a kind's directory.
 //!
+//! What the depot creates in the share takes the share's own permissions:
+//! a directory the mode of the share's top directory, a file the same
+//! without execute. They are set on each one, not left to the depot's umask,
+//! which covers its store and index as well and so stays closed.
+//!
 //! Nothing outside the share is written. A path is checked again by the
 //! contract's rule before it is used, so it is relative and has no `..`; and
 //! no symbolic link inside the share is followed: a link where a directory or
@@ -45,6 +50,7 @@ const COPY_BUFFER: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct Share {
     root: PathBuf,
+    modes: Modes,
     next_tmp: AtomicU64,
     /// Held while the share is open; the lock goes with it.
     _lock: File,
@@ -67,12 +73,14 @@ impl Share {
     /// the share's lock and removes what an earlier run left in its `tmp/`.
     pub fn open(root: &Path) -> io::Result<Share> {
         let root = fs::canonicalize(root)?;
-        if !fs::metadata(&root)?.is_dir() {
+        let meta = fs::metadata(&root)?;
+        if !meta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
                 format!("{} is not a directory", root.display()),
             ));
         }
+        let modes = Modes::of(&meta);
         let own = root.join(OWN);
         match fs::symlink_metadata(&own) {
             Ok(m) if m.is_dir() => {}
@@ -109,6 +117,7 @@ impl Share {
         sync_dir(&own)?;
         Ok(Share {
             root,
+            modes,
             next_tmp: AtomicU64::new(0),
             _lock: lock,
         })
@@ -195,7 +204,11 @@ impl Share {
             dir.push(segment);
             let shown = dirs[..=i].join("/");
             match fs::create_dir(&dir) {
-                Ok(()) => sync_dir(&parent).map_err(|e| storage(&shown, e))?,
+                Ok(()) => self
+                    .modes
+                    .dir(&dir)
+                    .and_then(|()| sync_dir(&parent))
+                    .map_err(|e| storage(&shown, e))?,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(storage(&shown, e)),
             }
@@ -234,6 +247,7 @@ impl Share {
                 ),
             ));
         }
+        self.modes.file(&out).map_err(|e| storage(rel, e))?;
         out.sync_all().map_err(|e| storage(rel, e))?;
         drop(out);
 
@@ -269,6 +283,52 @@ impl Share {
         }
         sync_dir(&dir).map_err(|e| storage(rel, e))?;
         Ok(true)
+    }
+}
+
+/// The permissions of what the depot creates in a share, taken from the
+/// share's top directory: its permission bits and set-group-ID bit for a
+/// directory, the permission bits without execute for a file.
+#[derive(Debug, Clone, Copy)]
+struct Modes {
+    #[cfg(unix)]
+    dir: u32,
+}
+
+impl Modes {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn of(root: &fs::Metadata) -> Modes {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Modes {
+                dir: root.permissions().mode() & 0o2777,
+            }
+        }
+        #[cfg(not(unix))]
+        Modes {}
+    }
+
+    /// Sets a directory the depot has just created.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn dir(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(self.dir))?;
+        }
+        Ok(())
+    }
+
+    /// Sets a file the depot has just written.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn file(&self, file: &File) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(self.dir & 0o666))?;
+        }
+        Ok(())
     }
 }
 
@@ -487,6 +547,35 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["share"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_delivered_takes_the_share_s_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let blobs = tempfile::tempdir().unwrap();
+        // Wider and narrower than the umask tests run with (022).
+        for (top, dir, file) in [(0o777, 0o777, 0o666), (0o2750, 0o2750, 0o640)] {
+            let root = tempfile::tempdir().unwrap();
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(top)).unwrap();
+            fs::create_dir(root.path().join("held")).unwrap();
+            let before = mode(&root.path().join("held"));
+            let share = Share::open(root.path()).unwrap();
+            let d = Digest::sha256(b"x");
+            share
+                .place("a/b/x", blob(blobs.path(), b"x"), &d, 1)
+                .unwrap();
+            share
+                .place("held/x", blob(blobs.path(), b"x"), &d, 1)
+                .unwrap();
+            assert_eq!(mode(&root.path().join("a")), dir, "{top:o}");
+            assert_eq!(mode(&root.path().join("a/b")), dir, "{top:o}");
+            assert_eq!(mode(&root.path().join("a/b/x")), file, "{top:o}");
+            assert_eq!(mode(&root.path().join("held/x")), file, "{top:o}");
+            // A directory the depot did not make is left as it was.
+            assert_eq!(mode(&root.path().join("held")), before, "{top:o}");
+        }
     }
 
     #[test]
