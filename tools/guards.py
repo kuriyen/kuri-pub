@@ -118,6 +118,7 @@ M = [
  ("deliver: each manifest once", "depot.rs", "            if !seen.insert(digest.clone()) {\n", "            if !seen.insert(digest.clone()) && false {\n", 1),
  ("deliver: selection capped", "depot.rs", "if seen.len() > methods::MAX_DELIVER {", "if false {", 1),
  ("deliver: only published manifests", "depot.rs", "        if !named || m.digest() != digest {", "        if m.digest() != digest {", 1),
+ ("deliver: manifest size checked before reading", "depot.rs", "Some(size) if size <= MAX_MANIFEST as u64 => {}", "Some(_) => {}", 1),
  ("deliver: lists expanded", "depot.rs", "if !(m.files().is_empty() && !m.deps().is_empty()) {", "if true {", 1),
  ("share: must exist", "share.rs", "        let root = fs::canonicalize(root)?;\n", "        fs::create_dir_all(root)?;\n        let root = fs::canonicalize(root)?;\n", 1),
  ("share: exclusive lock", "share.rs", "match lock.try_lock() {", "match Ok::<(), fs::TryLockError>(()) {", 1),

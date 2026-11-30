@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::manifest::MAX_MANIFEST;
 use kuri_pub::methods::{
     self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
     KindCount, ListArgs, ListItem, ListPage, ManifestArgs, ManifestReply, PublishArgs,
@@ -477,8 +478,16 @@ impl Depot {
     /// manifest, or a manifest the index does not name as a version, is
     /// `not_found`; a stored blob that no longer hashes to its name is
     /// `digest_mismatch`.
+    ///
+    /// The digest is the caller's, so it may name any blob in the store, a
+    /// mod of many GiB included. A blob over [`MAX_MANIFEST`] cannot be a
+    /// manifest and is refused by its size, without being read.
     fn published(&self, digest: &Digest) -> Result<Manifest, Fault> {
         let none = || not_found(format!("no published manifest {digest}"));
+        match self.store.size(digest).map_err(storage)? {
+            Some(size) if size <= MAX_MANIFEST as u64 => {}
+            _ => return Err(none()),
+        }
         let bytes = match self.store.read(digest) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(none()),

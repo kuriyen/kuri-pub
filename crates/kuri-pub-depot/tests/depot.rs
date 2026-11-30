@@ -237,6 +237,7 @@ both!(
     deliver_refusals,
     deliver_checks_the_store_before_writing,
     deliver_takes_only_published_manifests,
+    deliver_does_not_read_a_blob_too_large_for_a_manifest,
 );
 
 async fn publish_manifest_get_round_trip(mode: Mode) {
@@ -1252,6 +1253,24 @@ async fn deliver_takes_only_published_manifests(mode: Mode) {
     let m = manifest("2", &[("a.pak", b"aaa")]);
     h.put(m.bytes()).await;
     let f = deliver(&h, &[m.digest()], None).await.unwrap_err();
+    assert_eq!(f.code, Code::NotFound, "{}", f.detail);
+    assert_eq!(tree(share.path()), vec![]);
+}
+
+async fn deliver_does_not_read_a_blob_too_large_for_a_manifest(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let big = vec![b'x'; kuri_pub::manifest::MAX_MANIFEST + 1];
+    let d = h.put(&big).await;
+    // Spoiled on disk, so reading it would show: its bytes would no longer
+    // hash to its name, and that is `digest_mismatch`, not `not_found`.
+    let hex = d.hex().to_owned();
+    let path = h.dir.path().join("blobs/sha256").join(&hex[..2]).join(&hex);
+    let mut writable = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    writable.set_readonly(false);
+    std::fs::set_permissions(&path, writable).unwrap();
+    std::fs::write(&path, vec![b'y'; big.len()]).unwrap();
+    let f = deliver(&h, &[&d], None).await.unwrap_err();
     assert_eq!(f.code, Code::NotFound, "{}", f.detail);
     assert_eq!(tree(share.path()), vec![]);
 }
