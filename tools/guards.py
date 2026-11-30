@@ -8,7 +8,9 @@ is added, add its mutation here; the last field says which crate it is in.
 Not here, because no test can see them without crashing the machine: the
 depot's `fsync`s (of a blob before its rename, of the directory after it, of
 the log on each append, of the snapshot before it replaces the old one).
-Failed appends are injected in the index's own unit tests.
+Failed appends are injected in the index's own unit tests. Nor the arm in
+`Share::place` that sends only `no_hard_links` errors to the rename: no
+filesystem a test can make refuses hard links. `no_hard_links` is tested.
 """
 import subprocess, sys, pathlib
 CRATES = {
@@ -128,6 +130,7 @@ M = [
  ("share: same content hashed", "share.rs", "            return Ok(if actual == *digest {", "            return Ok(if true {", 1),
  ("share: copy checked", "share.rs", "if len != size || actual != *digest {", "if false {", 1),
  ("share: never replaces", "share.rs", "        match fs::hard_link(&tmp, &dest) {", "        match fs::rename(&tmp, &dest) {", 1),
+ ("share: rename only without hard links", "share.rs", "[libc::EPERM, libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOSYS].contains(&n)", "true", 1),
  ("share: temporary file removed", "share.rs", "        let _ = fs::remove_file(&self.0);\n", "        let _ = &self.0;\n", 1),
  ("store: exclusive lock", "store.rs", "match lock.try_lock() {", "match Ok::<(), fs::TryLockError>(()) {", 1),
  ("store: blobs read-only", "store.rs", "        file.set_permissions(read_only)?;\n", "", 1),

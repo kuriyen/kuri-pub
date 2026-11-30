@@ -1620,6 +1620,7 @@ dependencies = [
  "crc32fast",
  "kuri-link",
  "kuri-pub",
+ "libc",
  "serde",
  "sha2 0.10.9",
  "tempfile",

@@ -11,7 +11,11 @@
 //! A file appears under its name only once it is complete, checked and on
 //! disk: it is copied into `.kuri-pub/tmp/` while being hashed, synced, then
 //! given its name by a hard link, which fails rather than replace whatever is
-//! already there, and the directory it landed in is synced. `tmp/` is inside
+//! already there, and the directory it landed in is synced. On a filesystem
+//! that makes no hard links (FAT, exFAT), the copy is renamed into place once
+//! nothing is seen there; a rename replaces, so something put there between
+//! that look and the rename would be lost. There, never replacing is best
+//! effort. `tmp/` is inside
 //! the share so the link never crosses a filesystem. A kind never starts with
 //! a dot, so `.kuri-pub` is never a kind's directory.
 //!
@@ -231,8 +235,8 @@ impl Share {
                 };
             }
             // A filesystem without hard links: rename, which replaces, so
-            // only once nothing is there.
-            Err(_) => match fs::symlink_metadata(&dest) {
+            // only once nothing is there. Any other failure is reported.
+            Err(e) if no_hard_links(&e) => match fs::symlink_metadata(&dest) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     fs::rename(&tmp, &dest).map_err(|e| storage(rel, e))?
                 }
@@ -247,9 +251,34 @@ impl Share {
                     };
                 }
             },
+            Err(e) => return Err(storage(rel, e)),
         }
         sync_dir(&dir).map_err(|e| storage(rel, e))?;
         Ok(true)
+    }
+}
+
+/// Whether `e`, from `hard_link`, says that the filesystem makes no hard
+/// links at all (FAT and exFAT, some network and FUSE mounts), the one case
+/// in which the copy is renamed into place instead. A refused permission, a
+/// full disk or an I/O error is not that case. Linux says it with `EPERM`,
+/// which Rust gives the same kind as `EACCES`, so the number decides.
+fn no_hard_links(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // EOPNOTSUPP and ENOTSUP are one number on Linux, two on macOS.
+        e.raw_os_error().is_some_and(|n| {
+            [libc::EPERM, libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOSYS].contains(&n)
+        })
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED.
+        matches!(e.raw_os_error(), Some(1 | 50))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        e.kind() == io::ErrorKind::Unsupported
     }
 }
 
@@ -429,6 +458,28 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["share"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_filesystem_without_hard_links_is_renamed_into() {
+        for code in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOSYS] {
+            assert!(no_hard_links(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        for code in [
+            libc::EACCES,
+            libc::ENOSPC,
+            libc::EIO,
+            libc::EROFS,
+            libc::EDQUOT,
+            libc::EXDEV,
+        ] {
+            assert!(
+                !no_hard_links(&io::Error::from_raw_os_error(code)),
+                "{code}"
+            );
+        }
+        assert!(!no_hard_links(&io::Error::other("no number")));
     }
 
     #[cfg(unix)]
