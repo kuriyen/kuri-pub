@@ -230,6 +230,16 @@ async function main() {
   await send("Log.enable");
   await send("Page.enable");
   const result = {};
+  // A ticket with a '%' that is no escape: the page says so, and keeps
+  // nothing of it in the address.
+  await send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/index.html?damaged#KURI-LINK%E0%A4%A` });
+  await until("the page with a damaged ticket", () => evaluate("window.kuriPub !== undefined"));
+  await evaluate("window.kuriPub.ready.then(() => true)");
+  check(await evaluate("window.kuriPub.ticketDamaged"), "a damaged ticket was not seen");
+  result.damaged_ticket_status = await evaluate("document.getElementById('status').textContent");
+  check(/damaged/.test(result.damaged_ticket_status), `status: ${result.damaged_ticket_status}`);
+  check(!(await evaluate("window.kuriPub.href()")).includes("#"), "the damaged ticket is still in the address");
+
   let t = performance.now();
   await send("Page.navigate", { url });
   await until("the page", () => evaluate("window.kuriPub !== undefined"));

@@ -15,7 +15,14 @@ const size = (n) => n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)
 // The ticket comes after the '#': a browser never sends that part to the
 // page's server, nor in a Referer. Read it once, then remove it from the
 // address bar and the history.
-const ticket = decodeURIComponent(location.hash.slice(1)).trim();
+// A ticket cut or mistyped can hold a '%' that is no escape, which
+// decodeURIComponent throws on.
+let ticket = "", ticketDamaged = false;
+try {
+  ticket = decodeURIComponent(location.hash.slice(1)).trim();
+} catch {
+  ticketDamaged = true;
+}
 if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 
 // What this page keeps between visits: its key and the home's address.
@@ -28,6 +35,11 @@ const state = { depot: null, kind: null, name: null, selected: new Map() };
 async function open() {
   await init();
   let key = localStorage.getItem(KEY), home = localStorage.getItem(HOME);
+  if (ticketDamaged) {
+    $("pairing").hidden = false;
+    status("The ticket after the # is damaged: copy it again, whole", true);
+    return null;
+  }
   if (ticket) {
     key = key ?? newKey();
     status("Pairing through the home's relay…");
@@ -137,4 +149,4 @@ $("deliver").onclick = () => deliver().catch(() => {});
 const ready = open().catch((e) => { status(e.message, true); throw e; });
 
 // For tests driving the page: the same steps a person takes.
-window.kuriPub = { ready, ticketRead: ticket !== "", href: () => location.href, state, showKinds, showNames, showVersions, showDetail, select, deliver };
+window.kuriPub = { ready, ticketRead: ticket !== "", ticketDamaged, href: () => location.href, state, showKinds, showNames, showVersions, showDetail, select, deliver };
