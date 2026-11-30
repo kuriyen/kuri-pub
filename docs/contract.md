@@ -45,10 +45,10 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 | `kind` | text | yes | as §1 |
 | `name` | text | yes | as §1 |
 | `version` | text | yes | as §1 |
-| `files` | array of `{path: text, digest: Digest, size: uint}` | yes, may be empty | `path`: relative, `/`-separated, each segment by the segment rule, ≤ 1024 bytes. Unique after lowercasing, and no path is a directory prefix of another after lowercasing (`a` with `A/b`). Lowercasing is Unicode's full mapping, an approximation of NTFS's own upcase table that differs on a few characters (`ß`/`ẞ`, final `ς`). Empty is allowed for a manifest that only names others in `deps` (§5). |
+| `files` | array of `{path: text, digest: Digest, size: uint}` | yes, may be empty | `path`: relative, `/`-separated, each segment by the segment rule, ≤ 1024 bytes. Unique after lowercasing, and no path is a directory prefix of another after lowercasing (`a` with `A/b`). Lowercasing is Unicode's full mapping, an approximation of NTFS's own upcase table that differs on a few characters (`ß`/`ẞ`, final `ς`). May be empty. Empty with a non-empty `deps`, the manifest is a **list**, whatever its `kind`: `deliver` (§3) delivers the versions its `deps` name in its place. Empty with no `deps`, it delivers nothing. |
 | `meta` | map text → text | no | Per-kind facts the depot does not interpret. Keys NFC. Open. |
 | `target` | `{os: text, arch: text}` | no | Rust's `std::env::consts::{OS, ARCH}` spellings. Absent means any. |
-| `deps` | array of `{kind, name, req: text}` | no | Recorded only, except in a list (§3, `deliver`), where `req` names a version exactly. Elsewhere `req` is opaque. |
+| `deps` | array of `{kind, name, req: text}` | no | In a manifest with files, recorded only, and `req` is opaque. In a list (no files, some `deps`; see `files`), each `req` must be one published version of its `kind` and `name`, exactly, never a range: `deliver` (§3) reports `not_found` for a `req` that is not. |
 | `origin` | map with `type: text` | no | `"upload"` in the first release. `"source"`, `"upstream"`, `"patch"` and their fields are reserved for patches and sources; the depot refuses them until they are defined. |
 | `created` | time | no | The publisher's claim. The depot's own time is `published` in the index. |
 
