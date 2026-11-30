@@ -234,6 +234,7 @@ both!(
     deliver_expands_a_list_in_order,
     deliver_refuses_two_files_on_one_place,
     deliver_never_replaces_what_the_share_holds,
+    deliver_sees_a_name_held_in_another_case,
     deliver_refusals,
     deliver_checks_the_store_before_writing,
     deliver_takes_only_published_manifests,
@@ -1191,6 +1192,19 @@ async fn deliver_never_replaces_what_the_share_holds(mode: Mode) {
     std::fs::create_dir(kind_dir.join("b.pak")).unwrap();
     let f = deliver(&h, &[&d], Some(Layout::Flat)).await.unwrap_err();
     assert_eq!(f.code, Code::Conflict, "{}", f.detail);
+}
+
+async fn deliver_sees_a_name_held_in_another_case(mode: Mode) {
+    let (h, share) = with_share(mode).await;
+    let one = publish_files(&h, "Camera", "1", &[("Textures/a.dds", b"a")]).await;
+    let two = publish_files(&h, "Light", "1", &[("textures/b.dds", b"b")]).await;
+    deliver(&h, &[&one], Some(Layout::Flat)).await.unwrap();
+    // Flat, the second would make a `textures` beside `Textures`: one
+    // directory to a PC on Windows, two on the NAS.
+    let f = deliver(&h, &[&two], Some(Layout::Flat)).await.unwrap_err();
+    assert_eq!(f.code, Code::Conflict, "{}", f.detail);
+    assert!(f.detail.contains("mod.bg3/Textures"), "{}", f.detail);
+    assert!(!share.path().join("mod.bg3/textures").exists());
 }
 
 async fn deliver_refusals(mode: Mode) {

@@ -127,6 +127,7 @@ M = [
  ("share: tmp emptied at start", "share.rs", "            fs::remove_dir_all(&tmp)?;\n        }\n        fs::create_dir(&tmp)?;", "        } else {\n        fs::create_dir(&tmp)?; }", 1),
  ("share: path checked again", "share.rs", "        check_path(rel)\n", "        Ok::<(), String>(())\n", 1),
  ("share: links not followed on look", "share.rs", "            if meta.file_type().is_symlink() {\n                return Ok(Found::Other(", "            if false {\n                return Ok(Found::Other(", 1),
+ ("share: case twins seen", "share.rs", "if held != name && held.to_lowercase() == folded {", "if false {", 1),
  ("share: same content hashed", "share.rs", "            return Ok(if actual == *digest {", "            return Ok(if true {", 1),
  ("share: copy checked", "share.rs", "if len != size || actual != *digest {", "if false {", 1),
  ("share: never replaces", "share.rs", "        match fs::hard_link(&tmp, &dest) {", "        match fs::rename(&tmp, &dest) {", 1),

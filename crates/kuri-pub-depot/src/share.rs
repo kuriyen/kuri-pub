@@ -136,7 +136,21 @@ impl Share {
             let shown = segments[..=i].join("/");
             let meta = match fs::symlink_metadata(&at) {
                 Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Absent),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let parent = at.parent().expect("a segment has its directory");
+                    let twin = case_twin(parent, segment).map_err(|e| storage(&shown, e))?;
+                    return Ok(match twin {
+                        None => Found::Absent,
+                        Some(twin) => {
+                            let mut held = segments[..i].to_vec();
+                            held.push(&twin);
+                            Found::Other(format!(
+                                "{shown} would be {} on Windows, which the share holds",
+                                held.join("/")
+                            ))
+                        }
+                    });
+                }
                 Err(e) => return Err(storage(&shown, e)),
             };
             if meta.file_type().is_symlink() {
@@ -256,6 +270,21 @@ impl Share {
         sync_dir(&dir).map_err(|e| storage(rel, e))?;
         Ok(true)
     }
+}
+
+/// The name in `dir` that differs from `name` only in case, if there is one.
+/// Windows would show the two as one, and a PC reads the share from Windows.
+/// Case is folded as the contract folds it (see `check_paths_together`).
+fn case_twin(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    let folded = name.to_lowercase();
+    for entry in fs::read_dir(dir)? {
+        let held = entry?.file_name();
+        let held = held.to_string_lossy();
+        if held != name && held.to_lowercase() == folded {
+            return Ok(Some(held.into_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `e`, from `hard_link`, says that the filesystem makes no hard
@@ -458,6 +487,44 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["share"]);
+    }
+
+    #[test]
+    fn a_name_the_share_holds_in_another_case_is_another_thing() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = tempfile::tempdir().unwrap();
+        let share = Share::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("mod/Textures")).unwrap();
+        fs::write(dir.path().join("mod/Textures/a.dds"), b"a").unwrap();
+        let d = Digest::sha256(b"b");
+        // A directory segment.
+        match share.look("mod/textures/b.dds", &d, 1).unwrap() {
+            Found::Other(why) => assert!(why.contains("mod/Textures"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // A file name.
+        match share.look("mod/Textures/A.dds", &d, 1).unwrap() {
+            Found::Other(why) => assert!(why.contains("mod/Textures/a.dds"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // The same case is where it was, and a name of its own is free.
+        assert!(matches!(
+            share.look("mod/Textures/a.dds", &d, 1).unwrap(),
+            Found::Other(_)
+        ));
+        assert_eq!(
+            share.look("mod/Textures/b.dds", &d, 1).unwrap(),
+            Found::Absent
+        );
+        assert_eq!(
+            share.look("mod/Meshes/b.nif", &d, 1).unwrap(),
+            Found::Absent
+        );
+        assert!(
+            share
+                .place("mod/Textures/b.dds", blob(blobs.path(), b"b"), &d, 1)
+                .unwrap()
+        );
     }
 
     #[cfg(unix)]
