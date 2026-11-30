@@ -26,8 +26,11 @@
 //!
 //! Nothing outside the share is written. A path is checked again by the
 //! contract's rule before it is used, so it is relative and has no `..`; and
-//! no symbolic link inside the share is followed: a link where a directory or
-//! a file is to go is reported as something else being there.
+//! a symbolic link found in the share where a directory or a file is to go is
+//! reported as something else being there, never followed. That holds for the
+//! share as it was when looked at: a directory swapped for a link between the
+//! look and the write would be followed. Whoever can do that can already
+//! change every file delivered, so the share's writers are trusted that far.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
