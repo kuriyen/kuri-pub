@@ -53,7 +53,8 @@ jobs:
       - name: Check the contract for wasm32-unknown-unknown
         run: cargo check -p kuri-pub --offline --locked --target wasm32-unknown-unknown
 
-      # Both crates for 32-bit ARM, where a depot runs on a small NAS. The
+      # The contract and the depot for 32-bit ARM, where a depot runs on a
+      # small NAS; the front end's library (kuri-pub-ffi) is not for it. The
       # depot's TLS compiles C; ring's C needs no libc headers, so clang
       # targeting the platform is enough, without a musl toolchain.
       - name: Check for armv7-unknown-linux-musleabihf
@@ -66,4 +67,4 @@ jobs:
           export CC_armv7_unknown_linux_musleabihf=clang
           export CFLAGS_armv7_unknown_linux_musleabihf=--target=armv7-unknown-linux-musleabihf
           export AR_armv7_unknown_linux_musleabihf=ar
-          cargo check --workspace --offline --locked --target armv7-unknown-linux-musleabihf
+          cargo check -p kuri-pub -p kuri-pub-depot --offline --locked --target armv7-unknown-linux-musleabihf
