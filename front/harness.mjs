@@ -161,7 +161,7 @@ async function main() {
   const home = ["--key", key, "--home", join(dir, "publisher.home")];
   await run(publish, [...home, "mod.bg3", "Camera", "1.1", mod("camera-2", { "Camera.pak": "camera two", "info.json": "{}" })]);
   await run(publish, [...home, "mod.bg3", "Tweaks", "3", mod("tweaks", { "Tweaks.pak": "tweaks" })]);
-  await run(publish, [...home, "app", "Notes", "0.1", mod("notes", { "notes.apk": "apk" })]);
+  await run(publish, [...home, "app", "筆記", "0.1", mod("notes", { "notes.apk": "apk" })]);
   await run(publish, [...home, "mod.bg3", "Evening", "1", "--dep", "mod.bg3", "Camera", "1.1", "--dep", "mod.bg3", "Tweaks", "3"]);
 
   const csp = [
@@ -178,7 +178,7 @@ async function main() {
   ].join("; ");
   const types = {
     ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
-    ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf", ".otf": "font/otf",
+    ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf", ".otf": "font/otf", ".woff2": "font/woff2",
   };
   const requested = [];
   const page = createServer((req, res) => {
@@ -313,6 +313,18 @@ async function main() {
   await evaluate("window.kuriPub.ready.then(() => true)");
   result.reconnect_after_reload_ms = performance.now() - t;
   check((await evaluate("window.kuriPub.showKinds()")).length === 2, "kinds after a reload");
+
+  // A name in Chinese: Flutter's own fonts lack it, and the fallback comes
+  // from the page's own fonts/, never from Google's CDN.
+  const apps = await evaluate("window.kuriPub.showNames('app')");
+  check(apps.items.map((i) => i.name).join() === "筆記", "the app's name");
+  await until("a CJK fallback font", async () => requested.some((r) => r.startsWith("/fonts/notosans")));
+  result.fallback_fonts_loaded = requested.filter((r) => r.startsWith("/fonts/")).map((r) => r.split("/")[2]);
+  if (process.env.SHOT_CJK) {
+    await sleep(1000);
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(process.env.SHOT_CJK, Buffer.from(shot.result.data, "base64"));
+  }
 
   result.page_errors = problems;
   check(problems.length === 0, `page errors: ${problems.join("; ")}`);

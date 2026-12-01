@@ -49,3 +49,7 @@ app.*.map.json
 
 # A local checkout of Kuri Link in place of the tag.
 pubspec_overrides.yaml
+
+# Resolved against a local Kuri Link until the v0.4.0 tag exists; committed
+# once it resolves against the tag.
+pubspec.lock

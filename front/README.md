@@ -59,7 +59,8 @@ page's hooks (`window.kuriPub`, the steps a person takes): a damaged ticket is
 reported, pair by a browser ticket, browse by kind, deliver a version in a
 tree and a list flat, deliver again (nothing written), reload (reconnects
 without a ticket). It then reads the share and checks every file. Any page
-error, a policy violation included, fails the run.
+error, a policy violation included, fails the run. An app named in Chinese
+checks that fallback fonts come from the page's own origin.
 
 ```sh
 cargo build -p kuri-pub-depot --bins --examples
@@ -72,13 +73,16 @@ IROH_RELAY=$(command -v iroh-relay) \
 `KURI_LINK_BIN` holds `kuri-link-gateway`. Node 22 or later. `SHOT=file.png`
 saves what the page shows after the second delivery.
 
-## Not settled yet
+## Fonts
 
-- **Text that no bundled font covers.** Flutter draws its own text, and for a
-  character its fonts lack (CJK, symbols) it fetches a fallback font from
-  Google's font CDN. The policy above refuses that, so such a name shows as
-  empty boxes. Serving those fonts from the page's own origin, or allowing
-  the CDN, is still to be chosen.
+Flutter draws its own text, and for a character its bundled fonts lack (CJK,
+symbols, emoji) it loads a fallback font, by default from Google's font CDN.
+This page loads them from its own `fonts/` instead
+(`web/flutter_bootstrap.js` sets `fontFallbackBaseUrl`), so it talks to no
+one but its origin and the home's relay. `build.sh` fetches the files the
+engine names (725, about 24 MB) once into `FONT_CACHE` and copies them in;
+they are split, so a browser loads only the few it shows. The harness names
+an app in Chinese and checks that its font came from `fonts/`.
 
 ## Publishing
 
