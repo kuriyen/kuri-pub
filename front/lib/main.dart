@@ -265,7 +265,11 @@ class Basket extends StatelessWidget {
         ],
       ),
       const SizedBox(height: 8),
-      Row(
+      // Wraps on a narrow screen rather than overflowing it.
+      Wrap(
+        spacing: 16,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           DropdownButton<Layout>(
             value: front.layout,
@@ -281,7 +285,6 @@ class Basket extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(width: 16),
           FilledButton(
             onPressed: front.selected.isEmpty || front.delivering
                 ? null
