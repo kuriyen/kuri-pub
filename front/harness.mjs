@@ -7,7 +7,7 @@
 // kind, selects, and delivers; the harness then reads the share.
 //
 //   CHROME=/path/to/chrome KURI_LINK_BIN=/path/to/kuri-link/target/debug \
-//     IROH_RELAY=/path/to/iroh-relay node crates/kuri-pub-web/harness.mjs
+//     IROH_RELAY=/path/to/iroh-relay node front/harness.mjs
 //
 // KURI_LINK_BIN names the directory holding kuri-link-gateway.
 
@@ -20,8 +20,8 @@ import { join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-const www = join(here, "www");
-const bin = join(here, "..", "..", "target", "debug");
+const www = join(here, "build", "web");
+const bin = process.env.BIN ?? join(here, "..", "target", "debug");
 const linkBin = need("KURI_LINK_BIN");
 const chrome = need("CHROME");
 const relayBin = need("IROH_RELAY");
@@ -29,20 +29,20 @@ const relayBin = need("IROH_RELAY");
 function need(name) {
   const v = process.env[name];
   if (!v) {
-    console.error(`set ${name}; see examples/browser/README.md`);
+    console.error(`set ${name}; see front/README.md`);
     process.exit(2);
   }
   return v;
 }
 
-for (const f of [join(www, "pkg", "kuri_pub_web.js"), join(linkBin, "kuri-link-gateway"), join(bin, "kuri-pub-depot"), join(bin, "examples", "publish")]) {
+for (const f of [join(www, "pkg", "kuri_pub_ffi.js"), join(linkBin, "kuri-link-gateway"), join(bin, "kuri-pub-depot"), join(bin, "examples", "publish")]) {
   if (!existsSync(f)) {
-    console.error(`missing ${f}; see examples/browser/README.md`);
+    console.error(`missing ${f}; see front/README.md`);
     process.exit(2);
   }
 }
 
-const dir = mkdtempSync(join(tmpdir(), "kuri-pub-web-"));
+const dir = mkdtempSync(join(tmpdir(), "kuri-pub-front-"));
 const children = [];
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -167,13 +167,19 @@ async function main() {
   const csp = [
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
-    "style-src 'self'",
+    // Flutter injects two style elements of its own; their hashes, not
+    // 'unsafe-inline'. A Flutter upgrade that changes them fails this run.
+    "style-src 'self' 'sha256-cgINIZw4iKgU7zccO2vPeZdQJIMlKEchLZG6hpkP+8k=' 'sha256-2hxujCU6WzSO6ycZznxFKlHE++BDsDuMYXT/O0zl8rM='",
+    "img-src 'self'",
     `connect-src 'self' ${relay} ws://127.0.0.1:${relayPort}`,
-    "base-uri 'none'",
+    "base-uri 'self'",
     "form-action 'none'",
     "frame-ancestors 'none'",
   ].join("; ");
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+  const types = {
+    ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
+    ".wasm": "application/wasm", ".json": "application/json", ".png": "image/png", ".ttf": "font/ttf", ".otf": "font/otf",
+  };
   const requested = [];
   const page = createServer((req, res) => {
     requested.push(req.url);
@@ -197,7 +203,7 @@ async function main() {
   const url = `http://127.0.0.1:${pagePort}/index.html#${ticket}`;
 
   const profile = join(dir, "chrome");
-  const browser = start(chrome, ["--headless", "--no-sandbox", "--remote-debugging-port=0",
+  const browser = start(chrome, ["--headless", "--no-sandbox", "--window-size=1200,800", "--remote-debugging-port=0",
     `--user-data-dir=${profile}`, "about:blank"], "chrome");
   const wsUrl = await until("Chrome", async () => browser.output().match(/DevTools listening on (ws:\S+)/)?.[1]);
   const port = new URL(wsUrl).port;
@@ -236,7 +242,7 @@ async function main() {
   await until("the page with a damaged ticket", () => evaluate("window.kuriPub !== undefined"));
   await evaluate("window.kuriPub.ready.then(() => true)");
   check(await evaluate("window.kuriPub.ticketDamaged"), "a damaged ticket was not seen");
-  result.damaged_ticket_status = await evaluate("document.getElementById('status').textContent");
+  result.damaged_ticket_status = await evaluate("window.kuriPub.status()");
   check(/damaged/.test(result.damaged_ticket_status), `status: ${result.damaged_ticket_status}`);
   check(!(await evaluate("window.kuriPub.href()")).includes("#"), "the damaged ticket is still in the address");
 
@@ -266,7 +272,7 @@ async function main() {
   t = performance.now();
   await evaluate(`(() => { const v = ${JSON.stringify(camera.items[0])};
     window.kuriPub.select({ id: v.manifest.alg + ":" + v.manifest.hex, kind: "mod.bg3", name: "Camera", version: v.version, manifest: v.manifest }, true); })()`);
-  await evaluate("document.getElementById('layout').value = 'tree'");
+  await evaluate("window.kuriPub.setLayout('tree')");
   const first = await evaluate("window.kuriPub.deliver()");
   result.deliver_tree_ms = performance.now() - t;
   result.deliver_tree = first.items.map((i) => `${i.dir}: ${i.copied}/${i.files}`);
@@ -276,12 +282,18 @@ async function main() {
   const list = await evaluate("window.kuriPub.showDetail('mod.bg3', 'Evening', '1')");
   check(list.list && list.deps.length === 2, "Evening is a list of two");
   const evening = await evaluate("window.kuriPub.showVersions('Evening')");
-  await evaluate(`(() => { window.kuriPub.state.selected.clear(); const v = ${JSON.stringify(evening.items[0])};
+  await evaluate(`(() => { window.kuriPub.clearSelected(); const v = ${JSON.stringify(evening.items[0])};
     window.kuriPub.select({ id: v.manifest.alg + ":" + v.manifest.hex, kind: "mod.bg3", name: "Evening", version: v.version, manifest: v.manifest }, true); })()`);
-  await evaluate("document.getElementById('layout').value = 'flat'");
+  await evaluate("window.kuriPub.setLayout('flat')");
   const second = await evaluate("window.kuriPub.deliver()");
   result.deliver_list_flat = second.items.map((i) => `${i.name} ${i.version} → ${i.dir}: ${i.copied}/${i.files}`);
-  result.page_text = await evaluate("document.getElementById('result').textContent");
+  result.page_text = await evaluate("window.kuriPub.resultText()");
+  // SHOT=file.png: what a person would see at this point.
+  if (process.env.SHOT) {
+    await sleep(1000);
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(process.env.SHOT, Buffer.from(shot.result.data, "base64"));
+  }
 
   result.share = tree(share);
   check(JSON.stringify(result.share) === JSON.stringify([

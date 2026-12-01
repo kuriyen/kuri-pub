@@ -10,8 +10,8 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 > **Status:** the contract is written ([docs/contract.md](docs/contract.md)) and
 > implemented by the crate `kuri-pub`. The depot that serves it is the crate
 > `kuri-pub-depot`, a library and a binary, which also delivers versions into
-> a share (`--share DIR`). The browser page is `kuri-pub-web`
-> ([its README](crates/kuri-pub-web/README.md)).
+> a share (`--share DIR`). The front end is a Flutter app in `front/`, built
+> for the web first ([its README](front/README.md)).
 
 ## Running a depot
 

@@ -1,0 +1,315 @@
+// kuri-pub's front end: from a browser, browse the home's depot by kind, open
+// a version, pick versions or a list, and deliver them to the depot's share,
+// where a PC's mod manager reads them.
+
+import 'package:flutter/material.dart';
+import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
+
+import 'depot.dart';
+import 'front.dart';
+import 'platform/export.dart';
+
+Future<void> main() async {
+  final ticket = takeTicket();
+  final front = Front();
+  runApp(KuriPub(front: front));
+  final ready = () async {
+    await KuriLinkLib.init(externalLibrary: await loadLibrary());
+    await front.open(ticket);
+  }();
+  exposeHooks(front, ready, ticket);
+  await ready.catchError((_) {}); // shown on the screen by `front`
+}
+
+class KuriPub extends StatelessWidget {
+  const KuriPub({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'kuri-pub',
+    theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+    home: ListenableBuilder(
+      listenable: front,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          title: const Text('kuri-pub'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: Text(
+                front.status,
+                style: TextStyle(
+                  color: front.statusIsError
+                      ? Theme.of(context).colorScheme.error
+                      : null,
+                ),
+              ),
+            ),
+          ],
+        ),
+        body: switch (front.phase) {
+          Phase.ready => Browse(front: front),
+          Phase.unpaired || Phase.damagedTicket => const Unpaired(),
+          _ => const SizedBox.shrink(),
+        },
+      ),
+    ),
+  );
+}
+
+class Unpaired extends StatelessWidget {
+  const Unpaired({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.all(24),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Pair this browser', style: TextStyle(fontSize: 20)),
+        SizedBox(height: 8),
+        Text(
+          'Open this page with a browser ticket after the #, from '
+          '`kuri-link-gateway pair browser`. The page reads it and removes it '
+          'from the address bar and the history.',
+        ),
+      ],
+    ),
+  );
+}
+
+class Browse extends StatelessWidget {
+  const Browse({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (front.kinds.isEmpty) const Text('The depot is empty.'),
+            for (final k in front.kinds)
+              ChoiceChip(
+                label: Text('${k.kind}  ${k.names}'),
+                selected: front.kind == k.kind,
+                onSelected: (_) => front.showNames(k.kind),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Names(front: front)),
+              const VerticalDivider(),
+              Expanded(child: Versions(front: front)),
+            ],
+          ),
+        ),
+        const Divider(),
+        Basket(front: front),
+      ],
+    ),
+  );
+}
+
+class Names extends StatelessWidget {
+  const Names({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    children: [
+      if (front.kind != null)
+        ListTile(
+          title: Text(front.kind!, style: const TextStyle(fontSize: 18)),
+        ),
+      for (final n in front.names)
+        ListTile(
+          selected: front.name == n.name,
+          title: Text(n.name),
+          subtitle: Text(
+            [
+              '${n.versions} version${n.versions == 1 ? '' : 's'}',
+              for (final MapEntry(:key, :value) in n.channels.entries)
+                '$key: $value',
+            ].join(' · '),
+          ),
+          onTap: () => front.showVersions(n.name),
+        ),
+      if (front.namesNext != null)
+        TextButton(
+          onPressed: () => front.showNames(front.kind!, more: true),
+          child: const Text('More'),
+        ),
+    ],
+  );
+}
+
+class Versions extends StatelessWidget {
+  const Versions({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = front.detail;
+    return ListView(
+      children: [
+        if (front.name != null)
+          ListTile(
+            title: Text(front.name!, style: const TextStyle(fontSize: 18)),
+          ),
+        for (final v in front.versions)
+          ListTile(
+            selected:
+                detail?.version == v.version && detail?.name == front.name,
+            leading: Checkbox(
+              value: front.selected.containsKey(v.manifest),
+              onChanged: (on) => front.select(
+                Pick(front.kind!, front.name!, v.version, v.manifest),
+                on ?? false,
+              ),
+            ),
+            title: Text(v.version),
+            subtitle: Text(when(v.published)),
+            onTap: () => front.showDetail(front.kind!, front.name!, v.version),
+          ),
+        if (front.versionsNext != null)
+          TextButton(
+            onPressed: () => front.showVersions(front.name!, more: true),
+            child: const Text('More'),
+          ),
+        if (detail != null) Detail(manifest: detail),
+      ],
+    );
+  }
+}
+
+class Detail extends StatelessWidget {
+  const Detail({super.key, required this.manifest});
+
+  final Manifest manifest;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = manifest;
+    final muted = TextStyle(color: Theme.of(context).colorScheme.outline);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            m.isList
+                ? 'A list of ${m.deps.length}; delivering it delivers each.'
+                : '${m.files.length} file${m.files.length == 1 ? '' : 's'}',
+          ),
+          const SizedBox(height: 8),
+          Table(
+            columnWidths: const {1: IntrinsicColumnWidth()},
+            children: [
+              if (m.isList)
+                for (final d in m.deps)
+                  TableRow(
+                    children: [
+                      Text('${d.kind} ${d.name}'),
+                      Text(d.req, style: muted),
+                    ],
+                  )
+              else
+                for (final f in m.files)
+                  TableRow(
+                    children: [
+                      Text(f.path),
+                      Text(size(f.size), style: muted),
+                    ],
+                  ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class Basket extends StatelessWidget {
+  const Basket({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          if (front.selected.isEmpty) const Text('Nothing selected.'),
+          for (final p in front.selected.values)
+            InputChip(
+              label: Text('${p.kind} · ${p.name} · ${p.version}'),
+              onDeleted: () => front.select(p, false),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          DropdownButton<Layout>(
+            value: front.layout,
+            onChanged: (l) => front.setLayout(l!),
+            items: const [
+              DropdownMenuItem(
+                value: Layout.tree,
+                child: Text('kind / name / version / files'),
+              ),
+              DropdownMenuItem(
+                value: Layout.flat,
+                child: Text('kind / files (for MO2, a game\'s mod folder)'),
+              ),
+            ],
+          ),
+          const SizedBox(width: 16),
+          FilledButton(
+            onPressed: front.selected.isEmpty || front.delivering
+                ? null
+                : () => front.deliver().catchError((_) => const <Delivered>[]),
+            child: const Text('Deliver to the share'),
+          ),
+        ],
+      ),
+      if (front.result.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: SelectableText(
+            front.result,
+            style: TextStyle(
+              fontFamily: 'monospace',
+              color: front.resultIsError
+                  ? Theme.of(context).colorScheme.error
+                  : null,
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+/// A time as a person reads it here, to the minute.
+String when(DateTime t) {
+  final l = t.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${l.year}-${two(l.month)}-${two(l.day)} ${two(l.hour)}:${two(l.minute)}';
+}

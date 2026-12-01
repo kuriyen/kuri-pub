@@ -1,0 +1,160 @@
+// The web half of `platform.dart`, chosen by a conditional export.
+
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+import 'package:kuri_link/kuri_link.dart';
+import 'package:web/web.dart' as web;
+
+import '../depot.dart';
+import '../front.dart';
+
+/// The ticket comes after the '#': a browser never sends that part to the
+/// page's server, nor in a Referer. Read it once, then remove it from the
+/// address bar and the history. A ticket cut or mistyped can hold a '%' that
+/// is no escape: that is a damaged ticket, returned as empty.
+String? takeTicket() {
+  final hash = web.window.location.hash;
+  if (hash.isEmpty) return null;
+  web.window.history.replaceState(
+    null,
+    '',
+    web.window.location.pathname + web.window.location.search,
+  );
+  try {
+    final ticket = Uri.decodeComponent(hash.substring(1)).trim();
+    return ticket.isEmpty ? null : ticket;
+  } on ArgumentError {
+    return '';
+  }
+}
+
+/// The module `build.sh` writes from crates/kuri-pub-ffi.
+Future<ExternalLibrary> loadLibrary() =>
+    loadWebLibrary(root: 'pkg/kuri_pub_ffi');
+
+JSAny? _js(Object? v) => v.jsify();
+
+Map<String, Object?> _digest(Digest d) => d.toWire();
+
+/// For tests driving the page: `window.kuriPub`, the same steps a person
+/// takes, each resolving to plain data.
+void exposeHooks(Front front, Future<void> ready, String? ticket) {
+  JSPromise<JSAny?> run(Future<Object?> Function() f) => f().then(_js).toJS;
+
+  Pick pickOf(JSObject o) {
+    final m = o.dartify() as Map;
+    return Pick(
+      m['kind'] as String,
+      m['name'] as String,
+      m['version'] as String,
+      Digest.of(m['manifest']),
+    );
+  }
+
+  final api = JSObject()
+    ..setProperty('ready'.toJS, ready.toJS)
+    ..setProperty('ticketRead'.toJS, (ticket != null && ticket.isNotEmpty).toJS)
+    ..setProperty('ticketDamaged'.toJS, (ticket == '').toJS)
+    ..setProperty('href'.toJS, (() => web.window.location.href.toJS).toJS)
+    ..setProperty('status'.toJS, (() => front.status.toJS).toJS)
+    ..setProperty('resultText'.toJS, (() => front.result.toJS).toJS)
+    ..setProperty(
+      'showKinds'.toJS,
+      (() => run(
+        () async => [
+          for (final k in await front.showKinds())
+            {'kind': k.kind, 'names': k.names},
+        ],
+      )).toJS,
+    )
+    ..setProperty(
+      'showNames'.toJS,
+      ((JSString kind) => run(() async {
+        final p = await front.showNames(kind.toDart);
+        return {
+          'items': [
+            for (final i in p.items)
+              {'name': i.name, 'versions': i.versions, 'channels': i.channels},
+          ],
+          'next': p.next,
+        };
+      })).toJS,
+    )
+    ..setProperty(
+      'showVersions'.toJS,
+      ((JSString name) => run(() async {
+        final p = await front.showVersions(name.toDart);
+        return {
+          'items': [
+            for (final i in p.items)
+              {
+                'version': i.version,
+                'manifest': _digest(i.manifest),
+                'published': i.published.millisecondsSinceEpoch,
+              },
+          ],
+          'next': p.next,
+        };
+      })).toJS,
+    )
+    ..setProperty(
+      'showDetail'.toJS,
+      ((JSString kind, JSString name, JSString version) => run(() async {
+        final m = await front.showDetail(
+          kind.toDart,
+          name.toDart,
+          version.toDart,
+        );
+        return {
+          'kind': m.kind,
+          'name': m.name,
+          'version': m.version,
+          'digest': _digest(m.digest),
+          'files': [
+            for (final f in m.files) {'path': f.path, 'size': f.size},
+          ],
+          'deps': [
+            for (final d in m.deps)
+              {'kind': d.kind, 'name': d.name, 'req': d.req},
+          ],
+          'meta': m.meta,
+          'list': m.isList,
+        };
+      })).toJS,
+    )
+    ..setProperty(
+      'select'.toJS,
+      ((JSObject pick, JSBoolean on) => front.select(
+        pickOf(pick),
+        on.toDart,
+      )).toJS,
+    )
+    ..setProperty('clearSelected'.toJS, front.clearSelected.toJS)
+    ..setProperty(
+      'setLayout'.toJS,
+      ((JSString layout) => front.setLayout(
+        Layout.values.byName(layout.toDart),
+      )).toJS,
+    )
+    ..setProperty(
+      'deliver'.toJS,
+      (() => run(
+        () async => {
+          'items': [
+            for (final i in await front.deliver())
+              {
+                'kind': i.kind,
+                'name': i.name,
+                'version': i.version,
+                'dir': i.dir,
+                'files': i.files,
+                'copied': i.copied,
+                'bytes': i.bytes,
+              },
+          ],
+        },
+      )).toJS,
+    );
+  web.window.setProperty('kuriPub'.toJS, api);
+}
