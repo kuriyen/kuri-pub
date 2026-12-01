@@ -84,6 +84,9 @@ engine names (725, about 24 MB) once into `FONT_CACHE` and copies them in;
 they are split, so a browser loads only the few it shows. The harness names
 an app in Chinese and checks that its font came from `fonts/`.
 
+The fonts are Google's Noto and Roboto, under the SIL Open Font License; whoever
+hosts a build in public hosts them too, and the license goes with them.
+
 ## Publishing
 
 ```sh

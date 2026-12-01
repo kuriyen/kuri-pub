@@ -33,7 +33,17 @@ class Front extends ChangeNotifier {
   bool statusIsError = false;
 
   Connection? _connection;
-  Depot get depot => _connection!.depot;
+  Depot? _depot;
+  Depot get depot => _depot!;
+
+  /// Starts on `depot` already open, as a test does with a fake one.
+  @visibleForTesting
+  Future<void> openOn(Depot depot) async {
+    _depot = depot;
+    phase = Phase.ready;
+    _say('Connected');
+    await showKinds();
+  }
 
   List<KindCount> kinds = const [];
   String? kind;
@@ -87,6 +97,7 @@ class Front extends ChangeNotifier {
       phase = Phase.connecting;
       _say('Connecting…');
       _connection = await Connection.open(key, home);
+      _depot = _connection!.depot;
       phase = Phase.ready;
       _say('Connected');
       await showKinds();
