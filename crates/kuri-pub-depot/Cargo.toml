@@ -12,7 +12,7 @@ publish = false
 kuri-pub = { path = "../kuri-pub" }
 # Kuri Link on its public repository: main, for browser tickets, until
 # 0.4.0 is tagged.
-kuri-link = { git = "https://github.com/kuriyen/kuri-link", rev = "0814ada6616d8789d09e7d58d9c8d51c9479586f" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
 ciborium = "0.2.2"
 crc32fast = "1"
 serde = { version = "1", features = ["derive"] }

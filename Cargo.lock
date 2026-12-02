@@ -1782,8 +1782,8 @@ dependencies = [
 
 [[package]]
 name = "kuri-link"
-version = "0.3.3"
-source = "git+https://github.com/kuriyen/kuri-link?rev=0814ada6616d8789d09e7d58d9c8d51c9479586f#0814ada6616d8789d09e7d58d9c8d51c9479586f"
+version = "0.4.0"
+source = "git+https://github.com/kuriyen/kuri-link?tag=v0.4.0#1d551cd771d8eb2b8386db54653b7ace96be2969"
 dependencies = [
  "ciborium",
  "data-encoding",
@@ -1791,6 +1791,7 @@ dependencies = [
  "igd-next 0.17.1",
  "iroh",
  "iroh-mdns-address-lookup",
+ "n0-future",
  "netwatch 0.19.3",
  "serde",
  "serde_bytes",
@@ -1801,8 +1802,8 @@ dependencies = [
 
 [[package]]
 name = "kuri-link-ffi"
-version = "0.3.3"
-source = "git+https://github.com/kuriyen/kuri-link?rev=0814ada6616d8789d09e7d58d9c8d51c9479586f#0814ada6616d8789d09e7d58d9c8d51c9479586f"
+version = "0.4.0"
+source = "git+https://github.com/kuriyen/kuri-link?tag=v0.4.0#1d551cd771d8eb2b8386db54653b7ace96be2969"
 dependencies = [
  "ciborium",
  "flutter_rust_bridge",

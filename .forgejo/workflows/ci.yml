@@ -53,18 +53,64 @@ jobs:
       - name: Check the contract for wasm32-unknown-unknown
         run: cargo check -p kuri-pub --offline --locked --target wasm32-unknown-unknown
 
-      # The contract and the depot for 32-bit ARM, where a depot runs on a
-      # small NAS; the front end's library (kuri-pub-ffi) is not for it. The
-      # depot's TLS compiles C; ring's C needs no libc headers, so clang
-      # targeting the platform is enough, without a musl toolchain.
-      - name: Check for armv7-unknown-linux-musleabihf
+      # ring, under the depot's TLS and under Kuri Link, compiles C for
+      # wasm32 and armv7 with clang, which the runner's image may lack.
+      - name: Clang
         run: |
           if ! command -v clang >/dev/null 2>&1; then
             SUDO=$(command -v sudo || true)
             $SUDO apt-get update -qq
             $SUDO apt-get install -y -qq clang
           fi
+
+      # The front end's library, as front/build.sh builds it for the page.
+      - name: Build the front end's library for wasm32-unknown-unknown
+        run: cargo build --release -p kuri-pub-ffi --offline --locked --target wasm32-unknown-unknown
+
+      # The contract and the depot for 32-bit ARM, where a depot runs on a
+      # small NAS; the front end's library (kuri-pub-ffi) is not for it.
+      # ring's C needs no libc headers, so clang targeting the platform is
+      # enough, without a musl toolchain.
+      - name: Check for armv7-unknown-linux-musleabihf
+        run: |
           export CC_armv7_unknown_linux_musleabihf=clang
           export CFLAGS_armv7_unknown_linux_musleabihf=--target=armv7-unknown-linux-musleabihf
           export AR_armv7_unknown_linux_musleabihf=ar
           cargo check -p kuri-pub -p kuri-pub-depot --offline --locked --target armv7-unknown-linux-musleabihf
+
+  # The front end's Dart: its analysis, and its tests, which decode the
+  # contract crate's golden replies (crates/kuri-pub/tests/front_golden.rs)
+  # and drive the screen against a fake depot. Building the page itself
+  # (front/build.sh) needs wasm-bindgen and the fallback fonts, and stays a
+  # local check with its harness.
+  front:
+    name: front
+    runs-on: linux-docker
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      FLUTTER_VERSION: 3.47.2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Flutter SDK
+        run: |
+          git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" \
+            https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+          "$HOME/flutter/bin/flutter" --disable-analytics
+          "$HOME/flutter/bin/flutter" --version
+
+      - name: Format and analyze
+        working-directory: front
+        run: |
+          flutter pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --fatal-infos
+
+      - name: Tests
+        working-directory: front
+        run: flutter test

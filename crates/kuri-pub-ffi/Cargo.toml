@@ -14,4 +14,4 @@ publish = false
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-kuri-link-ffi = { git = "https://github.com/kuriyen/kuri-link", rev = "0814ada6616d8789d09e7d58d9c8d51c9479586f" }
+kuri-link-ffi = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
