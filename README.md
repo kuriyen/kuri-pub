@@ -19,7 +19,8 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
                [--port PORT | --bind ADDR] [--port-mapping]
                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
-kuri-pub-depot --store DIR [--share DIR] --gateway FILE [--gateway-ticket TICKET] [--key FILE]
+kuri-pub-depot --store DIR [--share DIR] --gateway FILE
+               [--gateway-ticket TICKET | --gateway-ticket-file PATH] [--key FILE]
                [--local-discovery]
 ```
 
@@ -27,6 +28,9 @@ kuri-pub-depot --store DIR [--share DIR] --gateway FILE [--gateway-ticket TICKET
 the depot prints a one-line pairing ticket for one device; behind a home's
 Kuri Link gateway, the gateway pairs the devices instead. Keep `--key` (and
 `--peers` when listening) so the depot is the same node after a restart.
+The first time behind a gateway, pass a back-end ticket from it: on the
+command line, or in a file with `--gateway-ticket-file`, which the depot
+removes once it has paired, so that one fixed command line serves every start.
 `--local-discovery` announces the depot by mDNS on the local network; it is
 off unless given, since the announcement shows everyone there the depot's key
 and addresses. One depot at a time may open a store: a second one is refused.

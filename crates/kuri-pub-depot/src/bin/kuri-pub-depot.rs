@@ -6,7 +6,8 @@
 //!                [--port PORT | --bind ADDR] [--port-mapping]
 //!                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
 //! kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
-//!                --gateway FILE [--gateway-ticket TICKET] [--key FILE] [--local-discovery]
+//!                --gateway FILE [--gateway-ticket TICKET | --gateway-ticket-file PATH]
+//!                [--key FILE] [--local-discovery]
 //! ```
 //!
 //! `--store DIR` holds the blobs and the index; it is created if it is new.
@@ -30,6 +31,10 @@
 //! gateway, which pairs the devices. FILE holds the gateway's address; the
 //! first time, pass `--gateway-ticket` with a back-end ticket from the
 //! gateway, and keep `--key`, or the gateway sees a stranger after a restart.
+//! `--gateway-ticket-file PATH` takes the ticket from a file instead, and only
+//! if the file is there: the depot pairs, then removes the file, and starts
+//! after that serve through FILE. So the same command line serves for every
+//! start, as it must where it is fixed, as in a Fuchsia component's manifest.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -67,6 +72,7 @@ async fn run() -> Result<(), String> {
     let mut key = None;
     let mut gateway: Option<PathBuf> = None;
     let mut gateway_ticket: Option<Ticket> = None;
+    let mut gateway_ticket_file: Option<PathBuf> = None;
     let mut relays: Vec<RelayUrl> = Vec::new();
     let mut local_discovery = false;
     let mut args = std::env::args().skip(1);
@@ -101,6 +107,7 @@ async fn run() -> Result<(), String> {
                         .map_err(|e| format!("--gateway-ticket: {e}"))?,
                 )
             }
+            "--gateway-ticket-file" => gateway_ticket_file = Some(value()?.into()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -127,11 +134,24 @@ async fn run() -> Result<(), String> {
                     .into(),
             );
         }
-        return behind(builder, &file, gateway_ticket).await;
+        let ticket = match (gateway_ticket, gateway_ticket_file) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "--gateway-ticket and --gateway-ticket-file both give a ticket; pass one"
+                        .into(),
+                );
+            }
+            (Some(ticket), None) => Some((ticket, None)),
+            (None, Some(path)) => ticket_file(&path)?.map(|ticket| (ticket, Some(path))),
+            (None, None) => None,
+        };
+        return behind(builder, &file, ticket).await;
     }
-    if gateway_ticket.is_some() {
+    if gateway_ticket.is_some() || gateway_ticket_file.is_some() {
         return Err(
-            "--gateway-ticket needs --gateway FILE, to keep the gateway's address in".into(),
+            "--gateway-ticket and --gateway-ticket-file need --gateway FILE, to keep the \
+             gateway's address in"
+                .into(),
         );
     }
     let pairing = Pairing::new(peers.unwrap_or_default());
@@ -207,11 +227,29 @@ async fn stopped() {
     }
 }
 
+/// The ticket in `path`, or `None` if there is no such file.
+fn ticket_file(path: &Path) -> Result<Option<Ticket>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("--gateway-ticket-file {}: {e}", path.display())),
+    };
+    text.trim()
+        .parse()
+        .map(Some)
+        .map_err(|e| format!("--gateway-ticket-file {}: {e}", path.display()))
+}
+
 /// Serves through the gateway whose address `file` holds, pairing with it
-/// first if given a ticket.
-async fn behind(builder: NodeBuilder, file: &Path, ticket: Option<Ticket>) -> Result<(), String> {
+/// first if given a ticket. A ticket read from a file goes with the file once
+/// it has paired: it pairs one device, once.
+async fn behind(
+    builder: NodeBuilder,
+    file: &Path,
+    ticket: Option<(Ticket, Option<PathBuf>)>,
+) -> Result<(), String> {
     let gateway: PeerAddr = match &ticket {
-        Some(ticket) => ticket.addr.clone(),
+        Some((ticket, _)) => ticket.addr.clone(),
         None => std::fs::read_to_string(file)
             .map_err(|e| {
                 format!(
@@ -230,12 +268,21 @@ async fn behind(builder: NodeBuilder, file: &Path, ticket: Option<Ticket>) -> Re
     let keep = |addr: &PeerAddr| {
         std::fs::write(file, format!("{addr}\n")).map_err(|e| format!("{}: {e}", file.display()))
     };
-    if let Some(ticket) = ticket {
+    if let Some((ticket, from)) = ticket {
         let gateway = node
             .pair_gateway(&ticket)
             .await
             .map_err(|e| format!("pairing with the gateway: {e}"))?;
         keep(&gateway)?;
+        if let Some(path) = from {
+            std::fs::remove_file(&path).map_err(|e| {
+                format!(
+                    "paired with the gateway, but removing the used ticket {} failed: {e}; \
+                     remove it, or the next start tries it again",
+                    path.display()
+                )
+            })?;
+        }
     }
     eprintln!(
         "serving {} as {} through the gateway {}",
