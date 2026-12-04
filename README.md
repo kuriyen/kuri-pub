@@ -76,12 +76,18 @@ local network, answering what the depot answers, faults included. It keeps no
 files of its own, only its key (`--key`) and two addresses, the gateway's and
 the depot's, each in the file its flag names.
 
-Both addresses come from tickets. The first time, put a back-end ticket from
-the gateway and a pairing ticket the depot printed into the two ticket files:
-the facade pairs with each, keeps the address, and removes the ticket. So one
-fixed command line serves every start and names no host. Run the depot
-listening, with `--peers` and `--key`, so that it still knows the facade after
-a restart, and it needs no gateway of its own.
+Both addresses come from tickets, each used once. The first time, put a
+back-end ticket from the gateway and a pairing ticket the depot printed into
+the two ticket files: the facade pairs with each, keeps the address, and
+removes the ticket. So one fixed command line serves every start and names no
+host.
+
+Run the depot listening, with `--peers` and `--key`, so that it still knows the
+facade after a restart and needs no gateway of its own; once the facade has
+paired, the depot prints no more tickets. Give it `--bind` with its address on
+the local network rather than letting it listen on every interface: a storage
+host often has an overlay network's interface too, a VPN's, and a depot
+listening there opens its door on that network as well.
 
 Large files reach a PC from the depot's host directly: `deliver` copies into
 its share, which the PC reads. `get` and `put` pass through the facade as
