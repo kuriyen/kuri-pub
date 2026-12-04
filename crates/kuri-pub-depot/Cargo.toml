@@ -17,10 +17,16 @@ ciborium = "0.2.2"
 crc32fast = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# SIGTERM, so a gateway hears the depot go at once. Fuchsia has no signals,
+# and tokio's signal driver would open a Unix socket pair there as the runtime
+# starts, which fails.
+[target.'cfg(not(target_os = "fuchsia"))'.dependencies]
+tokio = { version = "1", features = ["signal"] }
 
 [dev-dependencies]
 tempfile = "3"

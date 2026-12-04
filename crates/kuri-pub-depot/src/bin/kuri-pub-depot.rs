@@ -184,20 +184,27 @@ async fn run() -> Result<(), String> {
 }
 
 /// Finishes when the depot is told to stop: Ctrl-C, or SIGTERM from a
-/// supervisor.
+/// supervisor. On Fuchsia, which has no signals, it never finishes: component
+/// manager stops the depot by ending its process, which the store survives as
+/// it survives a crash.
 async fn stopped() {
-    #[cfg(unix)]
+    #[cfg(target_os = "fuchsia")]
+    std::future::pending::<()>().await;
+    #[cfg(not(target_os = "fuchsia"))]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = terminate.recv() => {}
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+                return;
             }
-            return;
         }
+        let _ = tokio::signal::ctrl_c().await;
     }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Serves through the gateway whose address `file` holds, pairing with it
