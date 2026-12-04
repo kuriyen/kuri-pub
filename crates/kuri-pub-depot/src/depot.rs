@@ -744,20 +744,11 @@ impl Service for DepotService {
     }
 
     fn method_names(&self) -> Vec<String> {
-        [
-            methods::KINDS,
-            methods::LIST,
-            methods::VERSIONS,
-            methods::MANIFEST,
-            methods::HAS,
-            methods::PUBLISH,
-            methods::SET_CHANNEL,
-            methods::DELIVER,
-            methods::GET,
-            methods::PUT,
-        ]
-        .map(String::from)
-        .to_vec()
+        methods::CALLS
+            .iter()
+            .chain(methods::OPENS.iter())
+            .map(|m| (*m).to_owned())
+            .collect()
     }
 }
 

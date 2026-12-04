@@ -56,6 +56,20 @@ pub const GET: &str = "get";
 /// `open`: streams a blob up.
 pub const PUT: &str = "put";
 
+/// The methods a client `call`s.
+pub const CALLS: [&str; 8] = [
+    KINDS,
+    LIST,
+    VERSIONS,
+    MANIFEST,
+    HAS,
+    PUBLISH,
+    SET_CHANNEL,
+    DELIVER,
+];
+/// The methods a client `open`s a stream to.
+pub const OPENS: [&str; 2] = [GET, PUT];
+
 /// The methods that change nothing.
 pub const READ_METHODS: [&str; 6] = [KINDS, LIST, VERSIONS, MANIFEST, HAS, GET];
 
@@ -491,6 +505,20 @@ mod tests {
                 .map(|(k, v)| (Value::Text((*k).into()), v.clone()))
                 .collect(),
         )
+    }
+
+    /// What serves the contract by these lists, a depot or a facade, serves
+    /// each method once and every read among them.
+    #[test]
+    fn calls_and_opens_name_each_method_once() {
+        let all: Vec<&str> = CALLS.iter().chain(OPENS.iter()).copied().collect();
+        let mut unique = all.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), all.len(), "{all:?}");
+        for read in READ_METHODS {
+            assert!(all.contains(&read), "{read}");
+        }
     }
 
     #[test]
