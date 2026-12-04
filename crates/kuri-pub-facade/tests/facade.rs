@@ -369,7 +369,8 @@ async fn a_download_cut_off_at_the_depot_ends_early_and_resumes_from_there() {
     let read = tokio::time::timeout(PATIENCE, io.recv.read_to_end(&mut got))
         .await
         .expect("the stream ends");
-    // The end is early, not a failure: the client finds the file short.
+    // The end is early, not a failure: only the count of bytes, against the
+    // file's size, shows it.
     read.expect("an early end, read as an end");
     assert!(got.len() < blob.len(), "all {} bytes came", got.len());
 

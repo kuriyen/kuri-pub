@@ -38,8 +38,8 @@
 //! that fails on one side ends early on the other instead of failing, since a
 //! [`Duplex`] has no way to say it broke. The contract already has both ends
 //! check what they got: the depot counts and hashes a `put`, and a client
-//! checks the digest over what `get` gave it and asks again from where it
-//! stopped.
+//! checks what `get` gave it against the file's size in its manifest, or its
+//! digest, and asks again from where it stopped.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

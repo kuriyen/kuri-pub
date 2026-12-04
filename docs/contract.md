@@ -100,7 +100,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 - `get` resumes by asking again with a later `offset`. The client checks the digest over the whole file it assembled. The server reads in fixed chunks.
 - `put` streams into a temporary file in the store's own directory while hashing, with a fixed 64 KiB buffer. On end-of-stream it checks size and digest, `fsync`s the file, renames it into place, and `fsync`s the directory. On a mismatch the temporary file is removed and the result is `digest_mismatch` or `size_mismatch`. A blob already present is answered `{stored: false}` at once and the server stops reading; a client reads the result before treating a write error as the outcome. A dropped `put` leaves no partial blob. Resuming a `put` is not supported yet.
 - Size cap per blob: a depot setting, default 64 GiB (`too_large`).
-- Through a facade, a stream that fails on one side ends early on the other instead of failing. A `put` then fails its size or digest check at the depot, and a client of `get` finds the file short and asks again from where it stopped.
+- Through a facade, a stream that fails on one side ends early on the other instead of failing. A `put` then fails its size or digest check at the depot. A `get` reply carries no length, and a stream cut short ends as any other does, so its client learns that it is short in one of two ways only: it holds fewer bytes than the `size` its manifest lists for the file, or, where it knows no size, the digest over what came does not match. It then asks again with `offset` where it stopped; an answer with no bytes at all says the file it holds is whole, and wrong.
 
 ## 4. Faults
 
