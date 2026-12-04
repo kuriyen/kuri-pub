@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use kuri_link::{Client, Gateway, Node, NodeKey, Pairing, PeerSet, Relays, Value};
+use kuri_link::{Client, Gateway, Node, NodeKey, Pairing, PeerAddr, PeerSet, Relays, Value};
 use kuri_pub::Digest;
 use kuri_pub::methods::{self, GetArgs, HasArgs, PutArgs, PutResult};
 use kuri_pub_depot::{Depot, DepotService, Settings};
@@ -21,6 +21,11 @@ const PATIENCE: Duration = Duration::from_secs(40);
 const MINUTE: Duration = Duration::from_secs(60);
 const REGISTERED: &str = "registered with the gateway";
 const REACHED: &str = "reached the depot";
+
+/// How long the depot's host stops in the test of that: longer than a node
+/// behind a gateway waits to hear from a peer before giving the connection up
+/// (four seconds).
+const STALL: Duration = Duration::from_secs(6);
 
 fn loopback() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
@@ -103,7 +108,65 @@ struct Home {
     store: tempfile::TempDir,
     depot_pairing: Pairing,
     depot_key: NodeKey,
-    depot_node: Option<Node>,
+    depot: Option<DepotHost>,
+}
+
+/// A depot on a runtime and a thread of its own, as on a host of its own: a
+/// test can stop that runtime for a while, the way a host under load stops
+/// answering, while its connections stay open.
+struct DepotHost {
+    addr: PeerAddr,
+    runtime: tokio::runtime::Handle,
+    stop: tokio::sync::oneshot::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl DepotHost {
+    async fn start(store: &Path, key: NodeKey, pairing: Pairing, at: SocketAddr) -> DepotHost {
+        let store = store.to_owned();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the depot's runtime");
+            runtime.block_on(async move {
+                let depot = Depot::open(&store, Settings::default()).expect("the depot opens");
+                let node = Node::builder()
+                    .secret_key(key)
+                    .relays(Relays::None)
+                    .bind_addr(at)
+                    .pairing(pairing)
+                    .serve(kuri_pub::APP, DepotService(Arc::new(depot)))
+                    .bind()
+                    .await
+                    .expect("the depot binds");
+                let _ = ready.send((node.bound_addr(), tokio::runtime::Handle::current()));
+                let _ = stopped.await;
+                node.shutdown().await;
+            });
+        });
+        let (addr, runtime) = started.await.expect("the depot starts");
+        DepotHost {
+            addr,
+            runtime,
+            stop,
+            thread,
+        }
+    }
+
+    /// Stops the depot's runtime for `long`: nothing of the depot runs, not
+    /// even what its connections answer to keep alive.
+    fn stall(&self, long: Duration) {
+        self.runtime.spawn(async move { std::thread::sleep(long) });
+    }
+
+    /// Shuts the depot down, and returns once its store is free again.
+    fn stop(self) {
+        let _ = self.stop.send(());
+        tokio::task::block_in_place(|| self.thread.join()).expect("the depot's thread ends");
+    }
 }
 
 impl Home {
@@ -125,7 +188,7 @@ impl Home {
             store: tempfile::tempdir().unwrap(),
             depot_pairing: Pairing::new(PeerSet::default()),
             depot_key: NodeKey::generate(),
-            depot_node: None,
+            depot: None,
         };
         home.start_depot(loopback()).await;
         home
@@ -134,29 +197,31 @@ impl Home {
     /// Starts the depot at `at`, with the same key, store and paired devices
     /// as before.
     async fn start_depot(&mut self, at: SocketAddr) {
-        let depot = Depot::open(self.store.path(), Settings::default()).expect("the depot opens");
-        let node = Node::builder()
-            .secret_key(self.depot_key.clone())
-            .relays(Relays::None)
-            .bind_addr(at)
-            .pairing(self.depot_pairing.clone())
-            .serve(kuri_pub::APP, DepotService(Arc::new(depot)))
-            .bind()
-            .await
-            .expect("the depot binds");
-        self.depot_node = Some(node);
+        let host = DepotHost::start(
+            self.store.path(),
+            self.depot_key.clone(),
+            self.depot_pairing.clone(),
+            at,
+        )
+        .await;
+        self.depot = Some(host);
     }
 
     /// Stops the depot, and returns where it was, to start it there again.
-    async fn stop_depot(&mut self) -> SocketAddr {
-        let node = self.depot_node.take().expect("the depot runs");
-        let at = *node.bound_addr().addrs.first().expect("bound");
-        node.shutdown().await;
+    fn stop_depot(&mut self) -> SocketAddr {
+        let host = self.depot.take().expect("the depot runs");
+        let at = *host.addr.addrs.first().expect("bound");
+        host.stop();
         at
     }
 
-    fn depot(&self) -> &Node {
-        self.depot_node.as_ref().expect("the depot runs")
+    fn depot_addr(&self) -> PeerAddr {
+        self.depot.as_ref().expect("the depot runs").addr.clone()
+    }
+
+    /// Stops the depot's host for `long`, then lets it carry on.
+    fn stall_depot(&self, long: Duration) {
+        self.depot.as_ref().expect("the depot runs").stall(long);
     }
 
     /// Puts both tickets where the facade in `dir` looks for them.
@@ -166,7 +231,7 @@ impl Home {
             .pairing()
             .issue(self.gateway_node.bound_addr(), MINUTE);
         std::fs::write(dir.join("gateway-ticket"), format!("{gateway}\n")).unwrap();
-        let depot = self.depot_pairing.issue(self.depot().bound_addr(), MINUTE);
+        let depot = self.depot_pairing.issue(self.depot_addr(), MINUTE);
         std::fs::write(dir.join("depot-ticket"), format!("{depot}\n")).unwrap();
     }
 
@@ -289,7 +354,7 @@ async fn a_depot_out_of_reach_at_start_is_dialed_until_it_answers() {
     let mut home = Home::new().await;
     home.tickets(dir.path());
     facade(dir.path()).wait_for(&[REGISTERED, REACHED]);
-    let at = home.stop_depot().await;
+    let at = home.stop_depot();
 
     // The facade starts all the same, serves through the gateway, and
     // answers that its storage is out of reach.
@@ -308,4 +373,37 @@ async fn a_depot_out_of_reach_at_start_is_dialed_until_it_answers() {
         .call(methods::KINDS, Value::Map(Vec::new()))
         .await
         .expect("the depot answers through the facade");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_depot_that_stops_answering_for_a_while_does_not_cut_a_get_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new().await;
+    home.tickets(dir.path());
+    let running = facade(dir.path());
+    running.wait_for(&[REGISTERED, REACHED]);
+    let (_phone, client) = home.phone().await;
+    let blob: Vec<u8> = (0..16u32 << 20).map(|i| (i ^ (i >> 11)) as u8).collect();
+    let digest = put(&client, &blob).await;
+
+    // A get under way, with the depot holding back what the streams on the
+    // way have no room for yet.
+    let args = GetArgs {
+        digest,
+        offset: None,
+    };
+    let mut io = client
+        .open(methods::GET, Value::serialized(&args).unwrap())
+        .await
+        .expect("get is accepted");
+    io.send.shutdown().await.unwrap();
+    let mut got = vec![0u8; 1 << 20];
+    io.recv.read_exact(&mut got).await.unwrap();
+
+    // The depot's host stops answering for longer than the facade's gateway
+    // would wait for it, then carries on, and so does the get.
+    home.stall_depot(STALL);
+    io.recv.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got.len(), blob.len(), "the get ended early");
+    assert!(got == blob, "the get gave other bytes");
 }

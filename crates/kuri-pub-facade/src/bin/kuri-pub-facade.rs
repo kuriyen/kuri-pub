@@ -83,10 +83,21 @@ async fn run() -> Result<(), String> {
 
     let facade = Facade::new();
     let node = Node::builder()
-        .secret_key(key)
+        .secret_key(key.clone())
         .relays(Relays::None)
         .serve(kuri_pub::APP, facade.clone())
         .behind_gateway(gateway.addr().clone())
+        .bind()
+        .await
+        .map_err(|e| e.to_string())?;
+    // The depot is dialed from a node of its own, which the depot knows by
+    // the same key. A node behind a gateway gives each of its connections up
+    // after a few seconds without a word from the peer, which suits the
+    // gateway; a depot on a busy host goes quiet that long at times, and
+    // every stream it was serving would end early.
+    let to_depot = Node::builder()
+        .secret_key(key)
+        .relays(Relays::None)
         .bind()
         .await
         .map_err(|e| e.to_string())?;
@@ -105,7 +116,7 @@ async fn run() -> Result<(), String> {
     let depot = match depot {
         Found::Kept(addr) => addr,
         Found::Ticket(ticket, path) => {
-            let addr = node
+            let addr = to_depot
                 .pair(&ticket)
                 .await
                 .map_err(|e| format!("pairing with the depot: {e}"))?;
@@ -128,8 +139,10 @@ async fn run() -> Result<(), String> {
     tokio::pin!(stop);
     let closed = node.closed();
     tokio::pin!(closed);
+    let depot_side_closed = to_depot.closed();
+    tokio::pin!(depot_side_closed);
     type Dialing<'a> = Pin<Box<dyn Future<Output = Result<Client, kuri_link::Error>> + 'a>>;
-    let dial = || -> Dialing<'_> { Box::pin(node.connect(depot.clone(), kuri_pub::APP)) };
+    let dial = || -> Dialing<'_> { Box::pin(to_depot.connect(depot.clone(), kuri_pub::APP)) };
     let mut dialing: Option<Dialing<'_>> = Some(dial());
     let retry = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(retry);
@@ -139,6 +152,7 @@ async fn run() -> Result<(), String> {
         tokio::select! {
             _ = &mut stop => break Ok(()),
             () = &mut closed => break Err(CLOSED.to_owned()),
+            () = &mut depot_side_closed => break Err(CLOSED.to_owned()),
             changed = gateway_at.changed() => {
                 if changed.is_err() {
                     break Ok(());
@@ -193,6 +207,7 @@ async fn run() -> Result<(), String> {
     };
     drop(dialing);
     node.shutdown().await;
+    to_depot.shutdown().await;
     result
 }
 
