@@ -5,6 +5,7 @@
 //! kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
 //!                [--port PORT | --bind ADDR] [--port-mapping]
 //!                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
+//!                [--pair]
 //! kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
 //!                --gateway FILE [--gateway-ticket TICKET | --gateway-ticket-file PATH]
 //!                [--key FILE] [--local-discovery]
@@ -15,12 +16,17 @@
 //! `deliver` copies to, such as the NAS's own network share; it must exist,
 //! and without it `deliver` is refused with `no_share`.
 //!
-//! Listening, it prints a pairing ticket on one line, for one device within
-//! ten minutes, and serves the devices that redeem one. The flags are those of
+//! Listening, it serves the devices paired with it. The flags are those of
 //! Kuri Link's example server: `--port` or `--bind` choose where it listens,
 //! `--port-mapping` asks the router to forward the port, `--peers` keeps the
 //! paired devices across restarts and `--key` the depot's own key, `--relay`
 //! names a relay to stay reachable through.
+//!
+//! While no device is paired, it prints a pairing ticket on one line at every
+//! start, for one device within ten minutes. Once one is, it prints none
+//! unless given `--pair`: a ticket is a way in for whoever holds it, and the
+//! depot should open one only when its owner asks. So a depot that serves a
+//! facade, with `--peers` keeping it, lets no one else in after a restart.
 //!
 //! `--local-discovery` announces the depot on the local network by mDNS, so
 //! devices there find it whatever its address has become. It is off unless
@@ -75,6 +81,7 @@ async fn run() -> Result<(), String> {
     let mut gateway_ticket_file: Option<PathBuf> = None;
     let mut relays: Vec<RelayUrl> = Vec::new();
     let mut local_discovery = false;
+    let mut pair = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -88,6 +95,7 @@ async fn run() -> Result<(), String> {
             "--port" => port = Some(value()?.parse().map_err(|e| format!("--port: {e}"))?),
             "--port-mapping" => port_mapping = true,
             "--local-discovery" => local_discovery = true,
+            "--pair" => pair = true,
             "--peers" => {
                 peers = Some(PeerSet::open(value()?).map_err(|e| format!("--peers: {e}"))?)
             }
@@ -127,10 +135,10 @@ async fn run() -> Result<(), String> {
         builder = builder.secret_key(key);
     }
     if let Some(file) = gateway {
-        if peers.is_some() || port_mapping || bind.is_some() || port.is_some() {
+        if peers.is_some() || pair || port_mapping || bind.is_some() || port.is_some() {
             return Err(
                 "behind a gateway, the gateway pairs the devices and faces outside; \
-                 --peers, --port-mapping, --bind and --port are for a depot that listens"
+                 --peers, --pair, --port-mapping, --bind and --port are for a depot that listens"
                     .into(),
             );
         }
@@ -154,7 +162,9 @@ async fn run() -> Result<(), String> {
                 .into(),
         );
     }
-    let pairing = Pairing::new(peers.unwrap_or_default());
+    let peers = peers.unwrap_or_default();
+    let paired = peers.len();
+    let pairing = Pairing::new(peers);
     builder = builder.port_mapping(port_mapping).pairing(pairing.clone());
     match (bind, port) {
         (Some(_), Some(_)) => return Err("--bind and --port both name a port; pass one".into()),
@@ -163,6 +173,37 @@ async fn run() -> Result<(), String> {
         (None, None) => {}
     }
     let node = builder.bind().await.map_err(|e| e.to_string())?;
+    if pair || paired == 0 {
+        issue(&node, &pairing, relays).await?;
+        eprintln!(
+            "serving {} from {} as {}; the ticket above pairs one device and expires in {} minutes",
+            kuri_pub::APP,
+            store.display(),
+            node.id().fmt_short(),
+            TICKET_TTL.as_secs() / 60,
+        );
+    } else {
+        eprintln!(
+            "serving {} from {} as {} to the {paired} paired device{}; \
+             --pair prints a ticket for another",
+            kuri_pub::APP,
+            store.display(),
+            node.id().fmt_short(),
+            if paired == 1 { "" } else { "s" },
+        );
+    }
+    let closed = node.closed();
+    let result = tokio::select! {
+        () = stopped() => Ok(()),
+        () = closed => Err(CLOSED.to_owned()),
+    };
+    node.shutdown().await;
+    result
+}
+
+/// Prints a ticket that pairs one device with `node`, on one line, so a script
+/// or a test can read it.
+async fn issue(node: &Node, pairing: &Pairing, relays: Vec<RelayUrl>) -> Result<(), String> {
     let reach = node.reach(MAPPING_WAIT).await;
 
     // A socket bound to every interface names no address a peer can dial;
@@ -185,22 +226,8 @@ async fn run() -> Result<(), String> {
         );
     }
 
-    // One line, so a script or a test can read it.
     println!("{}", pairing.issue(addr, TICKET_TTL));
-    eprintln!(
-        "serving {} from {} as {}; the ticket above pairs one device and expires in {} minutes",
-        kuri_pub::APP,
-        store.display(),
-        node.id().fmt_short(),
-        TICKET_TTL.as_secs() / 60,
-    );
-    let closed = node.closed();
-    let result = tokio::select! {
-        () = stopped() => Ok(()),
-        () = closed => Err(CLOSED.to_owned()),
-    };
-    node.shutdown().await;
-    result
+    Ok(())
 }
 
 /// Finishes when the depot is told to stop: Ctrl-C, or SIGTERM from a

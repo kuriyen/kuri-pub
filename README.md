@@ -21,15 +21,18 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 kuri-pub-depot --store DIR [--max-blob BYTES] [--share DIR]
                [--port PORT | --bind ADDR] [--port-mapping]
                [--peers FILE] [--key FILE] [--relay URL]... [--local-discovery]
+               [--pair]
 kuri-pub-depot --store DIR [--share DIR] --gateway FILE
                [--gateway-ticket TICKET | --gateway-ticket-file PATH] [--key FILE]
                [--local-discovery]
 ```
 
 `DIR` holds the blobs and the index, and is created if it is new. Listening,
-the depot prints a one-line pairing ticket for one device; behind a home's
-Kuri Link gateway, the gateway pairs the devices instead. Keep `--key` (and
-`--peers` when listening) so the depot is the same node after a restart.
+the depot prints a one-line pairing ticket for one device at every start while
+no device is paired, and once one is, only when given `--pair`: a ticket is a
+way in for whoever holds it. Behind a home's Kuri Link gateway, the gateway
+pairs the devices instead. Keep `--key` (and `--peers` when listening) so the
+depot is the same node after a restart.
 The first time behind a gateway, pass a back-end ticket from it: on the
 command line, or in a file with `--gateway-ticket-file`, which the depot
 removes once it has paired, so that one fixed command line serves every start.

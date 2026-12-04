@@ -1,22 +1,26 @@
-//! The depot program behind a gateway, run as a supervisor runs it: with the
-//! same command line at every start.
+//! The depot program run as a supervisor runs it, with the same command line
+//! at every start: behind a gateway, and listening.
 
-use std::io::{BufRead, BufReader};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io::{BufRead, BufReader, Read};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use kuri_link::{Gateway, Node, PeerSet, Relays};
+use kuri_link::{
+    CallError, FaultCode, Gateway, Node, NodeKey, PeerAddr, PeerSet, Relays, Ticket, Value,
+};
 
 const PATIENCE: Duration = Duration::from_secs(40);
 const REGISTERED: &str = "registered with the gateway";
 
-/// A running depot and the lines it writes to stderr; killed when dropped.
+/// A running depot and the lines it writes to stderr and stdout; killed when
+/// dropped.
 struct Running {
     child: Child,
     lines: Receiver<String>,
+    out: Receiver<String>,
 }
 
 impl Drop for Running {
@@ -47,35 +51,60 @@ impl Running {
             }
         }
     }
+
+    /// The ticket the depot prints.
+    fn ticket(&self) -> Ticket {
+        let line = tokio::task::block_in_place(|| self.out.recv_timeout(PATIENCE))
+            .expect("the depot prints a ticket");
+        line.parse().expect("what the depot printed is a ticket")
+    }
 }
 
-/// The depot behind a gateway, with its store, key, gateway address and
-/// ticket file all in `dir`.
-fn depot(dir: &Path) -> Running {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kuri-pub-depot"))
-        .arg("--store")
-        .arg(dir.join("store"))
-        .arg("--key")
-        .arg(dir.join("key"))
-        .arg("--gateway")
-        .arg(dir.join("gateway.addr"))
-        .arg("--gateway-ticket-file")
-        .arg(dir.join("gateway-ticket"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the depot starts");
-    let stderr = child.stderr.take().expect("piped");
+/// Every line `from` gives, as it comes.
+fn lines_of(from: impl Read + Send + 'static) -> Receiver<String> {
     let (send, lines) = channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        for line in BufReader::new(from).lines().map_while(Result::ok) {
             if send.send(line).is_err() {
                 break;
             }
         }
     });
-    Running { child, lines }
+    lines
+}
+
+/// The depot program with `args`, and the store and key in `dir`.
+fn run(dir: &Path, args: &[&str]) -> Running {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kuri-pub-depot"))
+        .arg("--store")
+        .arg(dir.join("store"))
+        .arg("--key")
+        .arg(dir.join("key"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the depot starts");
+    let lines = lines_of(child.stderr.take().expect("piped"));
+    let out = lines_of(child.stdout.take().expect("piped"));
+    Running { child, lines, out }
+}
+
+/// The depot behind a gateway, with its store, key, gateway address and
+/// ticket file all in `dir`.
+fn depot(dir: &Path) -> Running {
+    let gateway = dir.join("gateway.addr");
+    let ticket = dir.join("gateway-ticket");
+    run(
+        dir,
+        &[
+            "--gateway",
+            gateway.to_str().unwrap(),
+            "--gateway-ticket-file",
+            ticket.to_str().unwrap(),
+        ],
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -115,4 +144,93 @@ async fn a_ticket_file_pairs_the_depot_once_and_every_start_serves() {
         "{apps:?}"
     );
     node.shutdown().await;
+}
+
+/// The depot listening at `at`, keeping the devices it pairs in `dir`, with
+/// `more` flags.
+fn listening(dir: &Path, at: SocketAddr, more: &[&str]) -> Running {
+    let peers = dir.join("peers");
+    let at = at.to_string();
+    let mut args = vec!["--peers", peers.to_str().unwrap(), "--bind", &at];
+    args.extend(more);
+    run(dir, &args)
+}
+
+/// A port on the loopback that nothing holds now, so that a depot can come
+/// back at the address it had.
+fn free_loopback() -> SocketAddr {
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|socket| socket.local_addr())
+        .expect("a free port")
+}
+
+async fn device() -> Node {
+    Node::builder()
+        .secret_key(NodeKey::generate())
+        .relays(Relays::None)
+        .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .bind()
+        .await
+        .expect("the device binds")
+}
+
+async fn kinds(device: &Node, depot: &PeerAddr) -> Result<Value, CallError> {
+    let ask = async {
+        let client = device
+            .connect(depot.clone(), kuri_pub::APP)
+            .await
+            .expect("the device connects");
+        client
+            .call(kuri_pub::methods::KINDS, Value::Map(Vec::new()))
+            .await
+    };
+    tokio::time::timeout(PATIENCE, ask)
+        .await
+        .expect("an answer in time")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_depot_that_has_paired_prints_no_ticket_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = free_loopback();
+
+    let first = listening(dir.path(), at, &[]);
+    let ticket = first.ticket();
+    let paired = device().await;
+    let depot = paired.pair(&ticket).await.expect("the device pairs");
+    kinds(&paired, &depot)
+        .await
+        .expect("the paired device is served");
+    drop(first);
+
+    // The same command line again: the depot serves the device it paired,
+    // and opens no way in for another.
+    let again = listening(dir.path(), at, &[]);
+    again.wait_for("serving");
+    // A ticket is printed before that line, so it would be here by now.
+    let printed = tokio::task::block_in_place(|| again.out.recv_timeout(Duration::from_secs(1)));
+    assert!(printed.is_err(), "a ticket nobody asked for: {printed:?}");
+    kinds(&paired, &depot)
+        .await
+        .expect("the paired device is served after a restart");
+    let stranger = device().await;
+    match kinds(&stranger, &depot).await {
+        Err(CallError::Fault(fault)) => assert_eq!(fault.code, FaultCode::Denied, "{fault}"),
+        other => panic!("a device that never paired got {other:?}"),
+    }
+    drop(again);
+
+    // Asked, it prints a ticket, which pairs one more device.
+    let asked = listening(dir.path(), at, &["--pair"]);
+    let ticket = asked.ticket();
+    stranger.pair(&ticket).await.expect("the device pairs");
+    kinds(&stranger, &depot)
+        .await
+        .expect("the device paired on --pair is served");
+    kinds(&paired, &depot)
+        .await
+        .expect("the first device is served still");
+    drop(asked);
+    paired.shutdown().await;
+    stranger.shutdown().await;
 }
