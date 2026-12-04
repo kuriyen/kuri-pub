@@ -10,8 +10,10 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 > **Status:** the contract is written ([docs/contract.md](docs/contract.md)) and
 > implemented by the crate `kuri-pub`. The depot that serves it is the crate
 > `kuri-pub-depot`, a library and a binary, which also delivers versions into
-> a share (`--share DIR`). The front end is a Flutter app in `front/`, built
-> for the web first ([its README](front/README.md)).
+> a share (`--share DIR`). The crate `kuri-pub-facade` serves the same
+> contract from a host that keeps no files, by passing every request on to a
+> depot. The front end is a Flutter app in `front/`, built for the web first
+> ([its README](front/README.md)).
 
 ## Running a depot
 
@@ -56,6 +58,32 @@ Not yet:
 - **No idle timeout and no quota on uploads.** A `put` that stops sending
   holds its temporary file until its connection closes, and nothing caps the
   total a store may hold; only one blob's size is capped (`--max-blob`).
+
+## Running a facade
+
+```text
+kuri-pub-facade --depot FILE [--depot-ticket-file PATH]
+                --gateway FILE [--gateway-ticket-file PATH] --key FILE
+```
+
+A facade puts the depot's door on another host: one that runs the home's
+apps, while the files stay on the host with the disks. It serves `pub` behind
+the home's gateway and passes every request on to a depot that listens on the
+local network, answering what the depot answers, faults included. It keeps no
+files of its own, only its key (`--key`) and two addresses, the gateway's and
+the depot's, each in the file its flag names.
+
+Both addresses come from tickets. The first time, put a back-end ticket from
+the gateway and a pairing ticket the depot printed into the two ticket files:
+the facade pairs with each, keeps the address, and removes the ticket. So one
+fixed command line serves every start and names no host. Run the depot
+listening, with `--peers` and `--key`, so that it still knows the facade after
+a restart, and it needs no gateway of its own.
+
+Large files reach a PC from the depot's host directly: `deliver` copies into
+its share, which the PC reads. `get` and `put` pass through the facade as
+streams, through a fixed buffer each. While the depot is out of reach, the
+facade answers `storage` and dials it again.
 
 Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -1,0 +1,25 @@
+[package]
+name = "kuri-pub-facade"
+version = "0.0.0"
+description = "A kuri-pub facade: serves the Kuri Link app `pub` where no files are kept, passing every request to a depot."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# No store, index or share code: what the facade cannot open, it cannot keep.
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time"] }
+
+# SIGTERM, as for the depot. Fuchsia has no signals, and tokio's signal driver
+# would open a Unix socket pair there as the runtime starts, which fails.
+[target.'cfg(not(target_os = "fuchsia"))'.dependencies]
+tokio = { version = "1", features = ["signal"] }
+
+[dev-dependencies]
+kuri-pub-depot = { path = "../kuri-pub-depot" }
+ciborium = "0.2.2"
+tempfile = "3"

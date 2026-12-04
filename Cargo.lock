@@ -1829,9 +1829,22 @@ dependencies = [
  "crc32fast",
  "kuri-link",
  "kuri-pub",
+ "kuri-pub-facade",
  "libc",
  "serde",
  "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "kuri-pub-facade"
+version = "0.0.0"
+dependencies = [
+ "ciborium",
+ "kuri-link",
+ "kuri-pub",
+ "kuri-pub-depot",
  "tempfile",
  "tokio",
 ]

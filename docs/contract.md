@@ -2,7 +2,9 @@
 
 What a kuri-pub depot and its clients agree on: the values they exchange, the
 manifest that describes a version, the methods of the Kuri Link app `pub`, and
-the faults. The crate `kuri-pub` implements it; the server is `kuri-pub-depot`.
+the faults. The crate `kuri-pub` implements it; the server is `kuri-pub-depot`,
+reached directly or through a `kuri-pub-facade`, which passes every request on
+to it.
 
 Both tables (methods, manifest keys) only grow once released. A reader ignores
 what it does not know; a depot keeps it.
@@ -60,7 +62,7 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 
 ## 3. Methods of app `pub`
 
-Every caller reaching the depot has been admitted by the home's gateway. The first release makes no further distinction. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `get`.
+Every caller reaching the depot has been admitted by the home's gateway. The first release makes no further distinction. A facade may stand between the gateway and the depot: it answers each method by asking the depot the same thing and returns the answer, faults included, so a client cannot tell the two apart, except as §4 says of `storage` and the `open` notes say of a broken stream. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `get`.
 
 ### `call`
 
@@ -98,12 +100,15 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 - `get` resumes by asking again with a later `offset`. The client checks the digest over the whole file it assembled. The server reads in fixed chunks.
 - `put` streams into a temporary file in the store's own directory while hashing, with a fixed 64 KiB buffer. On end-of-stream it checks size and digest, `fsync`s the file, renames it into place, and `fsync`s the directory. On a mismatch the temporary file is removed and the result is `digest_mismatch` or `size_mismatch`. A blob already present is answered `{stored: false}` at once and the server stops reading; a client reads the result before treating a write error as the outcome. A dropped `put` leaves no partial blob. Resuming a `put` is not supported yet.
 - Size cap per blob: a depot setting, default 64 GiB (`too_large`).
+- Through a facade, a stream that fails on one side ends early on the other instead of failing. A `put` then fails its size or digest check at the depot, and a client of `get` finds the file short and asks again from where it stopped.
 
 ## 4. Faults
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
+
+A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 
 ## 5. Not in this contract
 

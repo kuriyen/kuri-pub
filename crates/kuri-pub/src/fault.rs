@@ -40,7 +40,8 @@ pub enum Code {
     TooLarge,
     /// A digest algorithm this depot does not know.
     UnsupportedAlg,
-    /// The depot's own storage failed, or the share it delivers to.
+    /// The depot's own storage failed, or the share it delivers to; from a
+    /// facade, also that the depot it passes requests to cannot be reached.
     Storage,
     /// `deliver` was asked of a depot that has no share to deliver to.
     NoShare,

@@ -1,9 +1,10 @@
 //! The depot through Kuri Link, as a client sees it.
 //!
-//! Every test runs twice: against the depot in this process
-//! (`Client::in_process`), and against a depot on a real Kuri Link node over
-//! the loopback interface, with relays off. The same service must answer the
-//! same way both ways.
+//! Every test runs three ways: against the depot in this process
+//! (`Client::in_process`); against a depot on a real Kuri Link node over the
+//! loopback interface, with relays off; and through a facade, on a node of
+//! its own, that passes every request to such a depot. The same service must
+//! answer the same way each way.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -17,6 +18,7 @@ use kuri_pub::methods::{
 };
 use kuri_pub::{Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Version};
 use kuri_pub_depot::{Depot, DepotService, Settings};
+use kuri_pub_facade::Facade;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -31,6 +33,7 @@ struct Harness {
 enum Mode {
     InProcess,
     Peer,
+    Facade,
 }
 
 async fn harness(mode: Mode, settings: Settings) -> Harness {
@@ -68,6 +71,52 @@ async fn harness(mode: Mode, settings: Settings) -> Harness {
                 client,
                 dir,
                 _nodes: vec![server, client_node],
+            }
+        }
+        Mode::Facade => {
+            let facade_key = NodeKey::generate();
+            let client_key = NodeKey::generate();
+            let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            // The depot admits the facade alone, and the facade the client.
+            let depot_node = Node::builder()
+                .relays(Relays::None)
+                .bind_addr(loopback)
+                .authorizer(Allowlist::new([facade_key.public()]))
+                .serve(kuri_pub::APP, DepotService(depot))
+                .bind()
+                .await
+                .unwrap();
+            let facade = Facade::new();
+            let facade_node = Node::builder()
+                .secret_key(facade_key)
+                .relays(Relays::None)
+                .bind_addr(loopback)
+                .authorizer(Allowlist::new([client_key.public()]))
+                .serve(kuri_pub::APP, facade.clone())
+                .bind()
+                .await
+                .unwrap();
+            facade.reach(
+                facade_node
+                    .connect(depot_node.bound_addr(), kuri_pub::APP)
+                    .await
+                    .unwrap(),
+            );
+            let client_node = Node::builder()
+                .secret_key(client_key)
+                .relays(Relays::None)
+                .bind_addr(loopback)
+                .bind()
+                .await
+                .unwrap();
+            let client = client_node
+                .connect(facade_node.bound_addr(), kuri_pub::APP)
+                .await
+                .unwrap();
+            Harness {
+                client,
+                dir,
+                _nodes: vec![depot_node, facade_node, client_node],
             }
         }
     }
@@ -199,7 +248,7 @@ async fn publish_simple(h: &Harness, version: &str) {
     assert!(h.publish(&m).await.unwrap().created);
 }
 
-macro_rules! both {
+macro_rules! every_way {
     ($($name:ident),* $(,)?) => {
         mod in_process {
             $(#[tokio::test(flavor = "multi_thread")]
@@ -209,10 +258,14 @@ macro_rules! both {
             $(#[tokio::test(flavor = "multi_thread")]
             async fn $name() { super::$name(super::Mode::Peer).await })*
         }
+        mod facade {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $name() { super::$name(super::Mode::Facade).await })*
+        }
     };
 }
 
-both!(
+every_way!(
     publish_manifest_get_round_trip,
     republishing_the_same_manifest_succeeds_and_other_content_conflicts,
     publish_needs_every_blob_at_its_size,
