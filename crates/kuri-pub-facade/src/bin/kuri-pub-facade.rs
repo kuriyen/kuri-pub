@@ -93,7 +93,7 @@ async fn run() -> Result<(), String> {
     // The depot is dialed from a node of its own, which the depot knows by
     // the same key. A node behind a gateway gives each of its connections up
     // after a few seconds without a word from the peer, which suits the
-    // gateway; a depot on a busy host goes quiet that long at times, and
+    // gateway; a depot can go quiet that long in the middle of a stream, and
     // every stream it was serving would end early.
     let to_depot = Node::builder()
         .secret_key(key)

@@ -30,7 +30,8 @@
 //! Served behind a gateway, the facade reaches its depot best from a second
 //! node that is not, with the same key: a node behind a gateway gives each of
 //! its connections up after a few seconds without a word from the peer, and a
-//! depot on a busy host can go that quiet in the middle of a stream.
+//! depot can go that quiet in the middle of a stream: one did, more than once,
+//! over a link that the stream kept full.
 //!
 //! Streams, `get` and `put`, pass through as bytes both ways, through a fixed
 //! buffer each, so the facade's memory does not grow with a blob. A stream
