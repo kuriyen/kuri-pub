@@ -64,14 +64,16 @@ if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
 data = b""
 while len(data) <= 65536 and (chunk := os.read(fd, 65537)):
     data += chunk
+if len(data) > 65536:
+    sys.exit(path + ": grew past 64 KiB while read")
 try:
     doc = tomllib.loads(data.decode("utf-8"))
 except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
     sys.exit(path + ": " + str(e))
 if kind == "recipe":
     for key in ("build", "test"):
-        if not isinstance(doc.get(key), str) or not doc[key]:
-            sys.exit(path + ": " + key + " must be a non-empty string")
+        if not isinstance(doc.get(key), str) or not doc[key] or "\0" in doc[key]:
+            sys.exit(path + ": " + key + " must be a non-empty string without NUL")
     # Each on lines of its own, so a command ending in a comment ends there.
     print("(\n" + doc["build"] + "\n) && (\n" + doc["test"] + "\n)")
 else:
