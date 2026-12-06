@@ -292,5 +292,9 @@ fn a_header_no_split_could_give_is_refused_not_a_panic() {
     let e = refused_read(&bytes);
     assert!(matches!(e, TreeError::NotCanonical(_)), "{e}");
     // Refused at the header, past the path rule: the path itself is fine.
-    assert!(e.to_string().contains("is not the one this tree's form gives"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("is not the one this tree's form gives"),
+        "{e}"
+    );
 }
