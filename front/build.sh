@@ -44,7 +44,8 @@ fi
 while read -r font; do
   if [ ! -s "$fonts/$font" ]; then
     if [ -n "${PUB_OFFLINE:-}" ]; then
-      echo "offline, and $fonts lacks $font: prepare the build environment again" >&2
+      echo "offline, and $fonts lacks $font: the prepared environment does not have" \
+        "this font; a person adds it to the base and prepares from that" >&2
       exit 1
     fi
     mkdir -p "$(dirname "$fonts/$font")"

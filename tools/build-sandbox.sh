@@ -29,8 +29,18 @@
 # builds do not see each other. The paths inside are the same as in prepare,
 # so what prepare compiled is found again: a page whose dependencies have not
 # changed builds in well under a minute. A dependency prepare never fetched
-# makes the build fail, saying what it could not find; prepare again to add
-# it.
+# makes the build fail, saying what it could not find.
+#
+# **prepare runs only on a tree a person has reviewed**: a published base
+# version, never a candidate. It is the one place where a tree's own code
+# (build scripts, proc macros, front/build.sh) runs with the network on,
+# and what it leaves in ENV is under every later build. When a candidate
+# needs a dependency the caches lack, a person decides whether it should
+# have it, adds it to the base, and prepares from that. The builder process
+# only ever calls `build`.
+#
+# A build's new artifacts live in a throwaway overlay in memory, so a
+# large tree needs the memory to match.
 #
 # Needs bubblewrap 0.10 or later (overlays) and unprivileged user namespaces.
 set -euo pipefail

@@ -55,6 +55,13 @@ environment: `prepare` builds a tree once with the network on and keeps
 what it fetched and compiled; `build` runs a tree with no network on top of
 it, every kept layer read-only under a throwaway one.
 
+`prepare` runs only on a tree a person has reviewed, a published base
+version, never on a candidate: it is the one place a tree's own code runs
+with the network on, and what it keeps is under every later build. When a
+candidate needs a dependency the caches lack, the build fails and says
+which; a person decides whether the app should have it, adds it to the
+base, and prepares from that. The builder only ever calls `build`.
+
 ## The conversation
 
 `open chat`
@@ -140,7 +147,9 @@ out = "front/build/web"                        # its files become the version's 
 
 This repository's own, for its page.
 
-Commands run in the confined work tree, offline. `out` is a relative path
+Commands run in the confined work tree, offline, each given to `bash -c`:
+the builder runs `build`, and `test` only if `build` succeeded, each on
+lines of its own, as `(build) && (test)`. `out` is a relative path
 inside the tree; every file under it becomes a manifest file at its path
 below `out`.
 
