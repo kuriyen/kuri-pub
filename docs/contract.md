@@ -51,7 +51,7 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 | `meta` | map text → text | no | Per-kind facts the depot does not interpret. Keys NFC. Open. |
 | `target` | `{os: text, arch: text}` | no | Rust's `std::env::consts::{OS, ARCH}` spellings. Absent means any. |
 | `deps` | array of `{kind, name, req: text}` | no | In a manifest with files, recorded only, and `req` is opaque. In a list (no files, some `deps`; see `files`), each `req` must be one published version of its `kind` and `name`, exactly, never a range: `deliver` (§3) reports `not_found` for a `req` that is not. |
-| `origin` | map with `type: text` | no | `"upload"` in the first release. `"source"`, `"upstream"`, `"patch"` and their fields are reserved for patches and sources; the depot refuses them until they are defined. |
+| `origin` | map with `type: text` | no | Where the files came from: `"upload"`, `"build"` or `"patch"`, as §2.1 defines them (revision 2.3, proposed). `"source"` and `"upstream"` stay reserved; the depot refuses a type it does not know. |
 | `created` | time | no | The publisher's claim. The depot's own time is `published` in the index. |
 
 **Encoding subset.** Text map keys only; no floats, no tags, no indefinite lengths, no duplicate keys; simple values only `false`, `true` and `null`. Anything else is `bad_manifest`.
@@ -59,6 +59,47 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 **Identity of a version.** `(kind, name, version)` names it. Its content is the manifest's digest, taken over the manifest re-encoded deterministically (RFC 8949 §4.2.1: shortest integers and lengths, map keys sorted bytewise by their encoding), unknown keys included. That canonical form is what the depot stores, as a blob like any other. A retry must resend **the same manifest**: a new `created` is a new manifest, and gets `conflict`.
 
 **Limits.** The manifest as received and as encoded is ≤ 256 KiB, so it fits a Kuri Link frame (1 MiB) with the call envelope. It is also what bounds the number of files: an entry takes at least 103 bytes, so a manifest holds at most about 2,500 files, and about 2,000 with typical paths.
+
+### 2.1 Origins: builds and patches (revision 2.3, proposed)
+
+A version built at home records what it was built from, so that it can be
+patched and rebuilt, and a patched version records the patch. Everything an
+origin names is a blob in the same store, so `publish` checks it as it
+checks files: present, or `missing_blobs`. The depot reads none of these
+blobs; it only checks that they are there.
+
+| `type` | Further keys | Meaning |
+|---|---|---|
+| `"upload"` | — | Uploaded as is. The default when `origin` is absent. |
+| `"build"` | `source: Digest` | The files were built from the source tree in blob `source`. |
+| `"patch"` | `base: Digest`, `patch: Digest`, `source: Digest` | Built from `source`, which is the source of the version whose manifest digest is `base`, changed by the patch record in blob `patch`. |
+
+- A version whose origin is `build` or `patch` can be patched; others
+  cannot, since there is no source to change.
+- For `patch`, `base` must be the manifest digest of a published version of
+  the same `kind` and `name`; otherwise `publish` answers `bad_manifest`.
+  So every patched version leads back, one `base` at a time, to a build.
+- **A source tree** is a POSIX tar (ustar, uncompressed) of the tree,
+  written so that the same tree always gives the same digest: entries in
+  bytewise order of their paths, regular files and directories only, mode
+  `0644` or `0755`, owner and group 0 with empty names, modification time
+  0. Paths follow the manifest's path rule. At the root of the tree a
+  recipe, `kuri-pub.build`, says how to build it (builder.md).
+- **A patch record** is a CBOR map, encoded as a manifest is (§2, the
+  encoding subset and the canonical form), stored as a blob:
+
+  | Key | Type | Required | Meaning |
+  |---|---|---|---|
+  | `format` | uint | yes | `1`. |
+  | `intent` | text | yes | What the person asked for, in their words. It is what carries a patch to a new upstream when the diff no longer applies. |
+  | `base` | Digest | yes | The manifest digest of the version it changes; the same as the origin's `base`. |
+  | `diff` | Digest | yes | A blob holding a unified diff from the base's source tree to the new one, paths relative to the root (`a/` and `b/` prefixes). |
+  | `test` | `{passed: bool, log?: Digest}` | yes | The recipe's acceptance test on the new tree; `log` is its output. |
+  | `agent` | text | no | What wrote the diff, for people. |
+  | `created` | time | no | When the patch was made. |
+
+  A reader ignores keys it does not know. A patch record carries no
+  signature, for the reason §5 gives for manifests.
 
 ## 3. Methods of app `pub`
 
@@ -106,7 +147,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
 
-`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
+`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`; and, from the builder (builder.md, proposed), `not_patchable` and `busy`.
 
 A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 
@@ -114,7 +155,7 @@ A facade answers `storage` while it cannot reach its depot, or when the depot tu
 
 - **Signatures.** When they come, they sign index entries `(kind, name, version) → digest` and channel pointers with their `seq`, as TUF's targets metadata does. A manifest never carries its own signature, since its digest would have to cover itself.
 - **A second `alg`.** Reserved for Fuchsia's Merkle root: an SHA-256 tree over 8 KiB chunks. It lets `get` verify each chunk as it arrives, and lets the depot appear as a package repository to a Fuchsia resolver.
-- **An inbox, patch origins**: not decided.
+- **An inbox**: not decided. **Patch stacks across a new upstream** (`origin` type `upstream`): not decided; §2.1 covers one patch on a build.
 - **Delivering to this device** (the bytes over `get` into the browser's machine, for small files and away from home): `get` already serves it; a resumable download helper is a client matter.
 - **Delete / garbage collection**: nothing is removed yet.
 
