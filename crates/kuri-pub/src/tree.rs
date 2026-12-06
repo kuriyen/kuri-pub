@@ -193,14 +193,15 @@ fn octal(field: &mut [u8], n: u64) {
     field[digits] = 0;
 }
 
-/// The header block of `entry`.
-fn header(entry: &Entry) -> [u8; BLOCK] {
+/// The header block of `entry`, or `None` if its path does not fit ustar's
+/// fields.
+fn header(entry: &Entry) -> Option<[u8; BLOCK]> {
     let mut h = [0u8; BLOCK];
     let name = match entry.kind {
         EntryKind::Dir => format!("{}/", entry.path),
         EntryKind::File(_) => entry.path.clone(),
     };
-    let (prefix, name) = split(&name).expect("fits was checked");
+    let (prefix, name) = split(&name)?;
     h[..name.len()].copy_from_slice(name.as_bytes());
     let mode = if entry.executable { 0o755 } else { 0o644 };
     octal(&mut h[100..108], mode);
@@ -226,7 +227,7 @@ fn header(entry: &Entry) -> [u8; BLOCK] {
     let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
     octal(&mut h[148..155], u64::from(sum));
     h[155] = b' ';
-    h
+    Some(h)
 }
 
 /// Writes the tree under `root` to `out` as a canonical ustar, and returns
@@ -244,7 +245,8 @@ pub fn write(
 /// Writes `entries`, as [`entries`] listed them under `root`.
 fn write_entries(root: &Path, entries: &[Entry], out: &mut dyn Write) -> Result<(), TreeError> {
     for e in entries {
-        out.write_all(&header(e))?;
+        let h = header(e).ok_or_else(|| refused(format!("{} does not fit ustar", e.path)))?;
+        out.write_all(&h)?;
         if let EntryKind::File(size) = e.kind {
             let mut file = fs::File::open(root.join(&e.path))?;
             let copied = io::copy(&mut (&mut file).take(size), out)?;
@@ -377,7 +379,9 @@ fn parse(h: &[u8; BLOCK]) -> Result<Entry, TreeError> {
         kind,
         executable: matches!(kind, EntryKind::Dir) || mode_field == "0000755",
     };
-    if *h != header(&entry) {
+    // A path that cannot be split is not one this form gives, whatever the
+    // fields hold: refused, never a panic.
+    if header(&entry).is_none_or(|canonical| canonical != *h) {
         return Err(not_canonical(format!(
             "the header of {} is not the one this tree's form gives it",
             entry.path
@@ -386,5 +390,5 @@ fn parse(h: &[u8; BLOCK]) -> Result<Entry, TreeError> {
     Ok(entry)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

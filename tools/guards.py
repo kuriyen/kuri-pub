@@ -166,7 +166,7 @@ M = [
  ("tree: read padding zero", "tree.rs", "                if padding.iter().any(|&b| b != 0) {", "                if false {", 0),
  ("tree: read nothing after end", "tree.rs", "            if input.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read two zero blocks", "tree.rs", "            if h != [0u8; BLOCK] {\n                return Err(not_canonical(\"one zero block", "            if false {\n                return Err(not_canonical(\"one zero block", 0),
- ("tree: read header canonical", "tree.rs", "    if *h != header(&entry) {", "    if false {", 0),
+ ("tree: read header canonical", "tree.rs", "    if header(&entry).is_none_or(|canonical| canonical != *h) {", "    if header(&entry).is_some_and(|_| false) {", 0),
  ("tree: read empty destination", "tree.rs", "    if fs::read_dir(dest)?.next().is_some() {", "    if false {", 0),
  ("tree: read keeps exec bit", "tree.rs", "                if entry.executable {\n                    fs::set_permissions", "                if false {\n                    fs::set_permissions", 0),
  ("tree: directory mode pinned", "tree.rs", "        executable: matches!(kind, EntryKind::Dir) || mode_field == \"0000755\",", "        executable: mode_field == \"0000755\",", 0),

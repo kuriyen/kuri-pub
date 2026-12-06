@@ -270,3 +270,27 @@ fn a_file_that_changes_size_while_written_is_refused() {
     let e = write_entries(src.path(), &listed, &mut Vec::new()).unwrap_err();
     assert!(e.to_string().contains("changed while it was read"), "{e}");
 }
+
+#[test]
+fn a_header_no_split_could_give_is_refused_not_a_panic() {
+    // A directory whose whole name is in the prefix: 100 bytes, one
+    // segment, and an empty name field. With its `/` it is 101 bytes and
+    // cannot be split.
+    let mut h = [0u8; BLOCK];
+    h[345..445].copy_from_slice(&[b'a'; 100]);
+    h[100..108].copy_from_slice(b"0000755\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(b"00000000000\0");
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[156] = b'5';
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let mut bytes = h.to_vec();
+    edit(&mut bytes, 0, 0..0, b"");
+    bytes.extend_from_slice(&[0u8; 2 * BLOCK]);
+    let e = refused_read(&bytes);
+    assert!(matches!(e, TreeError::NotCanonical(_)), "{e}");
+    // Refused at the header, past the path rule: the path itself is fine.
+    assert!(e.to_string().contains("is not the one this tree's form gives"), "{e}");
+}
