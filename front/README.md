@@ -14,6 +14,15 @@ refuses a node bound to it earlier. The ticket travels after the `#` of the
 page's address, which a browser never sends to the page's server, and the page
 removes it from the address bar and the history as soon as it has read it.
 
+A page that should only browse, such as a candidate served on `preview`
+(docs/builder.md), pairs with a ticket limited to the contract's read-only
+methods (§3). With Kuri Link 0.5.0's gateway:
+
+```sh
+kuri-link-gateway pair browser --app pub/kinds --app pub/list --app pub/versions \
+  --app pub/manifest --app pub/has --app pub/get
+```
+
 The page keeps its key and the home's address in the origin's local storage
 (through `shared_preferences`), so a reload reconnects without a ticket;
 clearing the site's data means pairing again.

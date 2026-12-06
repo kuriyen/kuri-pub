@@ -1,0 +1,5 @@
+# How the builder builds this tree (docs/builder.md, "The recipe").
+# Commands run at the root of the tree, offline, in tools/build-sandbox.sh.
+build = "bash front/build.sh"
+test = "cd front && flutter test --no-pub"
+out = "front/build/web"

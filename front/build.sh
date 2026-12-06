@@ -12,6 +12,10 @@
 #
 # wasm-bindgen (the CLI) must be the same version as the wasm-bindgen crate in
 # Cargo.lock: cargo install wasm-bindgen-cli --version <that version>.
+#
+# With PUB_OFFLINE set, Dart packages come only from the pub cache, as in the
+# builder's sandbox (tools/build-sandbox.sh); cargo reads CARGO_NET_OFFLINE
+# itself. The fonts then come only from FONT_CACHE.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -24,8 +28,10 @@ wasm-bindgen --target web --no-typescript --out-dir "$here/web/pkg" \
   "$target/wasm32-unknown-unknown/release/kuri_pub_ffi.wasm"
 
 cd "$here"
-flutter pub get
-flutter build web --release --no-web-resources-cdn --csp
+flutter pub get ${PUB_OFFLINE:+--offline}
+# The packages were just got; without --no-pub the build gets them again, and
+# asks pub.dev for advisories.
+flutter build web --release --no-pub --no-web-resources-cdn --csp
 
 # The fallback fonts this engine names, as paths under Google's /s/.
 grep -o -E '"[a-z0-9]+/v[0-9]+/[^"]+\.woff2"' build/web/main.dart.js | tr -d '"' | sort -u \
@@ -37,6 +43,10 @@ if [ "$count" -lt 100 ]; then
 fi
 while read -r font; do
   if [ ! -s "$fonts/$font" ]; then
+    if [ -n "${PUB_OFFLINE:-}" ]; then
+      echo "offline, and $fonts lacks $font: prepare the build environment again" >&2
+      exit 1
+    fi
     mkdir -p "$(dirname "$fonts/$font")"
     curl --proto '=https' --tlsv1.2 -fsS -o "$fonts/$font.part" "https://fonts.gstatic.com/s/$font"
     mv "$fonts/$font.part" "$fonts/$font"

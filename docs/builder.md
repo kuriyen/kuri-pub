@@ -45,15 +45,15 @@ therefore gives the agent:
 
 The model's account may carry connectors of its own, to mail, files or a
 forge; since only the model's API is reachable, they stay out of reach too.
-A first trial (a namespace sandbox, and a proxy that lets through one host)
-saw the agent try a connector proxy fourteen times and be refused each time,
-while the change itself went through.
 
 The recipe's build and test run in the same confinement, **offline**: the
 dependencies they need come from caches prepared on the machine beforehand
 and mounted read-only (a package cache, a crate registry's cache, the
 toolchains). A build that needs something the caches lack fails, and says
-what was missing; it does not fetch it.
+what was missing; it does not fetch it. `tools/build-sandbox.sh` is that
+environment: `prepare` builds a tree once with the network on and keeps
+what it fetched and compiled; `build` runs a tree with no network on top of
+it, every kept layer read-only under a throwaway one.
 
 ## The conversation
 
@@ -86,9 +86,9 @@ every request so far, one item each (contract.md §2.1).
 
 **When the stream ends.** Through a relay and a facade a broken stream
 arrives as an ordinary end, so the builder cannot tell "the person is done"
-from "the tab died", and treats both alike: it takes no more words, lets
-the step in progress finish, publishes a candidate if that step produced
-one, moves `preview`, and closes the conversation. A conversation is not
+from "the tab died", and treats both alike: it takes no more words, carries
+the change in progress through to its candidate or its failure, publishes
+the candidate if there is one, moves `preview`, and closes the conversation. A conversation is not
 resumed. A person who opens the page again finds the result where any
 front end would: `preview`, and `versions` of the app.
 
@@ -133,10 +133,12 @@ served as an untrusted page:
 `kuri-pub.build`, at the root of a source tree, in TOML:
 
 ```toml
-build = "flutter build web --release"   # run at the root of the tree
-test = "flutter test"                   # the acceptance test; exit 0 passes
-out = "build/web"                       # its files become the version's files
+build = "bash front/build.sh"                  # run at the root of the tree
+test = "cd front && flutter test --no-pub"     # the acceptance test; exit 0 passes
+out = "front/build/web"                        # its files become the version's files
 ```
+
+This repository's own, for its page.
 
 Commands run in the confined work tree, offline. `out` is a relative path
 inside the tree; every file under it becomes a manifest file at its path
