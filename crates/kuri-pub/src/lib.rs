@@ -39,6 +39,7 @@ pub mod manifest;
 pub mod methods;
 pub mod names;
 pub mod patch;
+pub mod tree;
 
 pub use digest::{Alg, Digest, ReportedDigest};
 pub use fault::{Code, Fault};

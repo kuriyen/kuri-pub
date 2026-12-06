@@ -153,6 +153,21 @@ M = [
  ("origin: upload not patchable", "manifest.rs", "        !matches!(self, Origin::Upload)", "        true", 0),
  ("origin: patch record size", "depot.rs", "            Some(size) if size > MAX_PATCH_RECORD as u64 => {", "            Some(size) if false && size > 0 => {", 1),
  ("patch: format checked", "patch.rs", "        if format != PATCH_FORMAT {", "        if false {", 0),
+ ("tree: entries sorted", "tree.rs", "    out.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));\n", "", 0),
+ ("tree: links refused", "tree.rs", "        } else {\n            return Err(refused(format!(\n                \"{path} is a symbolic link or a special file\"", "        } else if false {\n            return Err(refused(format!(\n                \"{path} is a symbolic link or a special file\"", 0),
+ ("tree: path rule", "tree.rs", "        check_path(&path).map_err(refused)?;\n", "", 0),
+ ("tree: fits ustar", "tree.rs", "            fits(&path)?;\n", "", 0),
+ ("tree: exec bit kept", "tree.rs", "    meta.permissions().mode() & 0o111 != 0", "    false", 0),
+ ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
+ ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
+ ("tree: read parent exists", "tree.rs", "            && !dirs.contains(parent)", "            && false", 0),
+ ("tree: read padding zero", "tree.rs", "                if padding.iter().any(|&b| b != 0) {", "                if false {", 0),
+ ("tree: read nothing after end", "tree.rs", "            if input.read(&mut more)? != 0 {", "            if false {", 0),
+ ("tree: read two zero blocks", "tree.rs", "            if h != [0u8; BLOCK] {\n                return Err(not_canonical(\"one zero block", "            if false {\n                return Err(not_canonical(\"one zero block", 0),
+ ("tree: read header canonical", "tree.rs", "    if *h != header(&entry) {", "    if false {", 0),
+ ("tree: read empty destination", "tree.rs", "    if fs::read_dir(dest)?.next().is_some() {", "    if false {", 0),
+ ("tree: read keeps exec bit", "tree.rs", "                if entry.executable {\n                    fs::set_permissions", "                if false {\n                    fs::set_permissions", 0),
+ ("tree: directory mode pinned", "tree.rs", "        executable: matches!(kind, EntryKind::Dir) || mode_field == \"0000755\",", "        executable: mode_field == \"0000755\",", 0),
 ]
 only = sys.argv[1:]
 bad = []
