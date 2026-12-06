@@ -382,6 +382,7 @@ fn origins_are_upload_build_and_patch_with_their_digests() {
     ]))
     .unwrap();
     assert!(m.origin().unwrap().patchable());
+    assert!(!Origin::Upload.patchable());
     assert_eq!(m.origin().unwrap().blobs().len(), 2);
     // The types still reserved, and a type without the digests it needs.
     for ty in ["source", "upstream"] {

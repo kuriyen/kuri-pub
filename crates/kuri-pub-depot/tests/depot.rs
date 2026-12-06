@@ -16,6 +16,7 @@ use kuri_pub::methods::{
     ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
     SetChannelReply, VersionsArgs, VersionsPage,
 };
+use kuri_pub::patch::MAX_PATCH_RECORD;
 use kuri_pub::{
     Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
     Version,
@@ -456,6 +457,31 @@ async fn a_patch_needs_a_published_base_and_a_record_that_agrees(mode: Mode) {
         .unwrap_err();
     assert_eq!(e.code, Code::BadManifest, "{e}");
     assert!(e.detail.contains("cannot be patched"), "{e}");
+
+    // Nor one that says outright it was uploaded.
+    let said = ManifestBuilder::new(&kind(), &name(), &Version::new("0.8").unwrap())
+        .origin(&Origin::Upload)
+        .build()
+        .unwrap();
+    h.publish(&said).await.unwrap();
+    let rec = h
+        .put(&record(said.digest(), &diff, None).encode().unwrap())
+        .await;
+    let e = h
+        .publish(&patched("0.8+p1", said.digest(), &rec, &source))
+        .await
+        .unwrap_err();
+    assert!(e.detail.contains("cannot be patched"), "{e}");
+
+    // A record too large to be one is refused by its size, not read.
+    let huge = h.put(&vec![0xa0; MAX_PATCH_RECORD + 1]).await;
+    let e = h
+        .publish(&patched("1.0+p1", &base, &huge, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+    // The depot's own words, not the record reader's: the blob was not read.
+    assert!(e.detail.contains("origin.patch"), "{e}");
 
     // The record's base must be the origin's.
     let other = h.put(b"other base").await;

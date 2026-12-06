@@ -62,7 +62,7 @@ M = [
  ("manifest: unsigned", "manifest.rs", "u64::try_from(*i).map_err(|_| bad(format!(\"{what} is negative\")))", "Ok(u64::try_from(*i).unwrap_or(0))", 0),
  ("manifest: meta NFC", "manifest.rs", "if !unicode_normalization::is_nfc(k) {", "if false {", 0),
  ("manifest: unsupported alg kept", "manifest.rs", "Code::UnsupportedAlg => fault,", "Code::UnsupportedAlg => bad(fault.detail),", 0),
- ("manifest: origin upload only", "manifest.rs", "other => return Err(bad(format!(\"origin type {other:?} is not defined yet\"))),", "_ => Some(Origin::Upload),", 0),
+ ("manifest: origin upload only", "manifest.rs", "other => Err(bad(format!(\"origin type {other:?} is not defined\"))),", "_ => Ok(Origin::Upload),", 0),
  ("manifest: paths checked", "manifest.rs", "check_path(path).map_err(bad)?;", "", 0),
  ("manifest: paths together", "manifest.rs", "check_paths_together(files.iter().map(|f| f.path.as_str())).map_err(bad)?;", "", 0),
  ("manifest: digest keys exact", "manifest.rs", "if let Some(extra) = d.keys().find(|k| !matches!(**k, \"alg\" | \"hex\")) {", "if let Some(extra) = d.keys().find(|_| false) {", 0),
@@ -150,6 +150,8 @@ M = [
  ("origin: build needs source", "manifest.rs", "            source: digest(\"source\")?,\n        }),", "            source: digest(\"source\").unwrap_or(Digest::sha256(b\"\")),\n        }),", 0),
  ("patch: intent not empty", "patch.rs", "            Some(Value::Array(items)) if !items.is_empty() => items", "            Some(Value::Array(items)) => items", 0),
  ("origin: patch base patchable", "depot.rs", "        if !base_manifest.origin().is_some_and(Origin::patchable) {", "        if false {", 1),
+ ("origin: upload not patchable", "manifest.rs", "        !matches!(self, Origin::Upload)", "        true", 0),
+ ("origin: patch record size", "depot.rs", "            Some(size) if size > MAX_PATCH_RECORD as u64 => {", "            Some(size) if false && size > 0 => {", 1),
  ("patch: format checked", "patch.rs", "        if format != PATCH_FORMAT {", "        if false {", 0),
 ]
 only = sys.argv[1:]
