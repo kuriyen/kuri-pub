@@ -64,9 +64,10 @@ A CBOR map with text keys. A reader ignores keys it does not know. The depot **k
 
 A version built at home records what it was built from, so that it can be
 patched and rebuilt, and a patched version records the patch. Everything an
-origin names is a blob in the same store, so `publish` checks it as it
-checks files: present, or `missing_blobs`. The depot reads none of these
-blobs; it only checks that they are there.
+origin names, directly or through its patch record, is a blob in the same
+store, and `publish` checks all of it as it checks files: present, or
+`missing_blobs`. The depot does not read a source tree or a diff. It does
+read a patch record, which is small, to check what it names (below).
 
 | `type` | Further keys | Meaning |
 |---|---|---|
@@ -79,19 +80,30 @@ blobs; it only checks that they are there.
 - For `patch`, `base` must be the manifest digest of a published version of
   the same `kind` and `name`; otherwise `publish` answers `bad_manifest`.
   So every patched version leads back, one `base` at a time, to a build.
+- For `patch`, the depot decodes the patch record (at most 256 KiB, the
+  manifest's encoding subset) and checks that its `format` is known, that
+  its `base` equals the origin's `base`, and that the blobs it names
+  (`diff`, and `test.log` when present) are in the store. A record that
+  fails is `bad_manifest`; a missing blob is `missing_blobs`. So everything
+  a published version leads to can be reached from the index, which is what
+  a later collection (§5) walks.
 - **A source tree** is a POSIX tar (ustar, uncompressed) of the tree,
   written so that the same tree always gives the same digest: entries in
   bytewise order of their paths, regular files and directories only, mode
   `0644` or `0755`, owner and group 0 with empty names, modification time
-  0. Paths follow the manifest's path rule. At the root of the tree a
-  recipe, `kuri-pub.build`, says how to build it (builder.md).
+  0. Paths follow the manifest's path rule, and must also fit ustar's own
+  fields (a name of at most 100 bytes after a prefix of at most 155): a
+  tree with a longer path is refused when the tree is made, not encoded
+  some other way. A symbolic link, device or other special file in the
+  tree is refused, never followed. At the root of the tree a recipe,
+  `kuri-pub.build`, says how to build it (builder.md).
 - **A patch record** is a CBOR map, encoded as a manifest is (§2, the
   encoding subset and the canonical form), stored as a blob:
 
   | Key | Type | Required | Meaning |
   |---|---|---|---|
   | `format` | uint | yes | `1`. |
-  | `intent` | text | yes | What the person asked for, in their words. It is what carries a patch to a new upstream when the diff no longer applies. |
+  | `intent` | array of text, at least one | yes | What the person asked for, in their words, one item for each thing they said, in order. **Cumulative**: a record whose diff holds every change asked for so far holds every request so far, since the intent is what carries a patch to a new upstream when the diff no longer applies. |
   | `base` | Digest | yes | The manifest digest of the version it changes; the same as the origin's `base`. |
   | `diff` | Digest | yes | A blob holding a unified diff from the base's source tree to the new one, paths relative to the root (`a/` and `b/` prefixes). |
   | `test` | `{passed: bool, log?: Digest}` | yes | The recipe's acceptance test on the new tree; `log` is its output. |
@@ -147,7 +159,9 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
 
-`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`; and, from the builder (builder.md, proposed), `not_patchable` and `busy`.
+`bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
+
+The builder's app, `pub-build`, has codes of its own; builder.md lists them.
 
 A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 

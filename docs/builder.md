@@ -2,30 +2,52 @@
 
 The builder changes a version at a person's request and rebuilds it. The
 person talks to it from a front end, in their own words; an agent on the
-build machine writes the change, builds and tests it, and publishes the
-result as a candidate. The person looks at the candidate and decides whether
-it stays. Nothing here is released; it is the shape proposed for the
-contract's revision 2.3 (contract.md §2.1).
+build machine writes the change, and the builder builds it, tests it, and
+publishes the result as a candidate. The person looks at the candidate and
+decides whether it stays. Nothing here is released; it is the shape proposed
+for the contract's revision 2.3 (contract.md §2.1).
 
-## Where it runs
+## Where it runs, and who holds which key
 
 On a machine at home that has the agent installed and the toolchains of the
 app it changes: not on the storage host and not on a facade, which keep no
 work trees. Which machine, and which agent, is configuration.
 
-The builder is a back end behind the home's gateway, like a depot or a
-facade, under its own Kuri Link app name, `pub-build`, so that the gateway
-can let a device browse without letting it ask for changes. For the depot it
-is an ordinary client of `pub`: it reads the base version's source with
-`get` and publishes the candidate with `put` and `publish`.
+The builder is two Kuri Link nodes in one process, with two keys:
+- **Its back end**, behind the home's gateway, serves the app `pub-build`.
+  The gateway pairs it as a back end (`pair back-end`), as it does a depot
+  or a facade.
+- **Its client**, a second node that is not behind the gateway, pairs with
+  the gateway as a device and calls `pub` through it: `get` for the base's
+  source, then `put`, `publish` and `set_channel` for the candidate. A node
+  behind a gateway puts a short idle timeout on every connection it makes,
+  which a facade already had to avoid in the same way.
 
-**The agent is confined.** A request from a front end ends up as text an
-agent acts on, so whoever holds a key the gateway admits to `pub-build` can
-make the agent run commands. The builder therefore gives the agent a fresh
-work tree holding only the base version's source, and nothing else of the
-machine: no credentials, no other files, no network except what the agent
-needs to reach its model. The recipe's build and test run in the same
-confinement.
+**The agent holds no Kuri Link key.** It never talks to the depot or the
+gateway: it reads and writes files in its work tree and nothing else. Every
+`put`, `publish` and `set_channel` is the builder process's own.
+
+**Allowing browsing without allowing changes** needs the gateway to grant a
+device some apps and not others. Kuri Link's authorizer is asked about the
+app and the method of every request, but the gateway's own program admits
+every paired device to every app and method today, so this is new work in
+the gateway, not in this repository.
+
+## The agent's confinement
+
+A request from a front end ends up as text the agent acts on, so whoever
+can talk to `pub-build` can make the agent run commands. The builder
+therefore gives the agent:
+- a fresh work tree holding only the base version's source tree;
+- no credentials but its model's;
+- no network but its model's API;
+- nothing else of the machine's files.
+
+The recipe's build and test run in the same confinement, **offline**: the
+dependencies they need come from caches prepared on the machine beforehand
+and mounted read-only (a package cache, a crate registry's cache, the
+toolchains). A build that needs something the caches lack fails, and says
+what was missing; it does not fetch it.
 
 ## The conversation
 
@@ -33,32 +55,47 @@ confinement.
 
 | Args | Client → server | Server → client |
 |---|---|---|
-| `{kind, name, version}` | CBOR messages `{say: text}` | CBOR events, below, then end-of-stream when the client ends its side |
+| `{kind, name, version}` | messages `{say: text}` | events, below, then end-of-stream after the client's side ends |
 
-Faults at accept: `bad_name`, `not_found`, `not_patchable` (the version's
-origin is not `build` or `patch`), `busy` (the builder takes one
-conversation at a time).
+Faults at accept: `bad_name`, `not_found`, `not_patchable`, `busy`.
 
-Events:
+**Framing.** Each direction is a CBOR sequence (RFC 8742): items back to
+back, each a map, each at most 64 KiB encoded. A `say` holds at most 16 KiB
+of text. A reader ignores keys it does not know, and an event none of whose
+keys it knows; so events can be added without breaking an older front end.
+
+Events (one key each):
 - `{say: text}`: the agent's words to the person.
 - `{step: text}`: what the builder is doing (`writing`, `building`,
   `testing`, `publishing`), for a progress line.
 - `{candidate: {version, manifest: Digest, patch: Digest, channel: text}}`:
-  a candidate was published and the builder moved `channel` to it.
+  a candidate was published, and the builder moved `channel` to it.
 - `{failed: text}`: the build or the test failed; the conversation goes on.
 
-The person may keep talking after a candidate ("the button is too small"):
-each further change is another patch record and another candidate, whose
-`base` is still the version the conversation opened, so one candidate holds
-everything asked for so far.
+**One conversation, one growing patch.** The person may keep talking after
+a candidate ("the button is too small"). Each further change is another
+patch record and another candidate whose `base` is still the version the
+conversation opened. Its diff holds every change so far, and its `intent`
+every request so far, one item each (contract.md §2.1).
+
+**When the stream ends.** Through a relay and a facade a broken stream
+arrives as an ordinary end, so the builder cannot tell "the person is done"
+from "the tab died", and treats both alike: it takes no more words, lets
+the step in progress finish, publishes a candidate if that step produced
+one, moves `preview`, and closes the conversation. A conversation is not
+resumed. A person who opens the page again finds the result where any
+front end would: `preview`, and `versions` of the app.
 
 ## Candidates and the person's decision
 
-- A candidate is an ordinary version: same kind and name, version
-  `<base>+p<n>` with the first `n` not yet taken, `origin` `patch`
-  (contract.md §2.1). Publishing it changes nothing anyone uses.
-- The builder then moves one channel, `preview` by default, to it. That is
-  the only channel it moves.
+- A candidate is an ordinary version: same kind and name, `origin` `patch`
+  (contract.md §2.1), version `<base>+p<n>` with the first `n` not yet
+  taken for that base. Versions stack as written: patching `1.0+p2` gives
+  `1.0+p2+p1`. Should the result pass the 64 bytes a version may hold, the
+  builder refuses the conversation at accept with `not_patchable`, saying
+  why; there is no other rule.
+- Publishing a candidate changes nothing anyone uses. The builder then
+  moves one channel, `preview` by default, to it, and no other.
 - **The person decides.** To keep a candidate, the front end moves the
   channel people use (`stable`) to it with `set_channel` on `pub`, passing
   `expect`. To drop it, it does nothing: the version and its patch stay in
@@ -66,6 +103,24 @@ everything asked for so far.
   back later is `set_channel` to an older version.
 - Whatever serves an app (a page's web server, an installer) follows a
   channel, so `preview` can be looked at before `stable` moves.
+
+### When the app is a web page
+
+A candidate page is code a model wrote and no person has read, so it is
+served as an untrusted page:
+1. **`preview` is served from another origin** (another host name) than
+   `stable`, so it shares no storage with the page in use and cannot read
+   that page's key.
+2. **The preview page pairs on its own, read-only**: the methods contract.md
+   §3 lists as a read-only grant, and no access to `pub-build`. (This needs
+   the gateway's per-app grants, above.)
+3. **Keeping a candidate, and the conversation, happen on the page in
+   use**, never on the candidate.
+4. **The page's Content Security Policy comes from the server, as a
+   response header**, not from a `<meta>` inside the page, which is part of
+   what the agent can change. The header limits `connect-src` to the
+   home's relay. Once a candidate is kept it holds the page's key, and this
+   header is what still stands between that key and anywhere else.
 
 ## The recipe
 
@@ -77,5 +132,15 @@ test = "flutter test"                   # the acceptance test; exit 0 passes
 out = "build/web"                       # its files become the version's files
 ```
 
-Commands run in the confined work tree. `out` is a relative path inside the
-tree; every file under it becomes a manifest file at its path below `out`.
+Commands run in the confined work tree, offline. `out` is a relative path
+inside the tree; every file under it becomes a manifest file at its path
+below `out`.
+
+## Faults of `pub-build`
+
+As in contract.md §4, a fault is Kuri Link's `App` with `<code>: <detail>`.
+`bad_name` and `not_found` mean what they mean there, about the version the
+conversation opens. Its own:
+- `not_patchable`: the version's origin is neither `build` nor `patch`, or
+  the next candidate's version would pass 64 bytes.
+- `busy`: the builder holds one conversation at a time.
