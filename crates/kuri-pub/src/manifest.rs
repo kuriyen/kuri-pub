@@ -60,12 +60,46 @@ pub struct Dep {
     pub req: String,
 }
 
-/// Where a version came from. Only uploads are defined; sources, upstreams
-/// and patches are reserved, and refused until they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a version came from (contract §2.1). `source` and `upstream` are
+/// reserved, and refused until they are defined.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// Published as it is.
     Upload,
+    /// Built from the source tree in blob `source`.
+    Build {
+        /// The source tree: a deterministic ustar.
+        source: Digest,
+    },
+    /// Built from `source`, which is the source of the version whose
+    /// manifest digest is `base`, changed by the patch record in blob
+    /// `patch`.
+    Patch {
+        /// The manifest digest of the version changed.
+        base: Digest,
+        /// The patch record ([`crate::PatchRecord`]).
+        patch: Digest,
+        /// The changed source tree.
+        source: Digest,
+    },
+}
+
+impl Origin {
+    /// The blobs this origin names itself, which a depot checks are stored.
+    /// A patch record names more blobs of its own.
+    pub fn blobs(&self) -> Vec<&Digest> {
+        match self {
+            Origin::Upload => Vec::new(),
+            Origin::Build { source } => vec![source],
+            Origin::Patch { patch, source, .. } => vec![patch, source],
+        }
+    }
+
+    /// Whether a version of this origin can be patched: it says what it was
+    /// built from.
+    pub fn patchable(&self) -> bool {
+        !matches!(self, Origin::Upload)
+    }
 }
 
 /// A manifest inside the contract, with its canonical encoding and digest.
@@ -95,13 +129,13 @@ impl PartialEq for Manifest {
 
 impl Eq for Manifest {}
 
-fn bad(detail: impl Into<String>) -> Fault {
+pub(crate) fn bad(detail: impl Into<String>) -> Fault {
     Fault::new(Code::BadManifest, detail)
 }
 
 /// A rule broken inside a manifest is `bad_manifest`, whichever type caught
 /// it; an unknown digest algorithm stays `unsupported_alg`.
-fn inside(fault: Fault) -> Fault {
+pub(crate) fn inside(fault: Fault) -> Fault {
     match fault.code {
         Code::UnsupportedAlg => fault,
         _ => bad(fault.detail),
@@ -110,7 +144,7 @@ fn inside(fault: Fault) -> Fault {
 
 /// A map's entries by key. The value was checked to be in the subset, so
 /// keys are text and distinct.
-fn fields<'a>(v: &'a Value, what: &str) -> Result<BTreeMap<&'a str, &'a Value>, Fault> {
+pub(crate) fn fields<'a>(v: &'a Value, what: &str) -> Result<BTreeMap<&'a str, &'a Value>, Fault> {
     let Value::Map(entries) = v else {
         return Err(bad(format!("{what} is not a map")));
     };
@@ -120,7 +154,11 @@ fn fields<'a>(v: &'a Value, what: &str) -> Result<BTreeMap<&'a str, &'a Value>, 
         .collect())
 }
 
-fn text<'a>(map: &BTreeMap<&str, &'a Value>, key: &str, what: &str) -> Result<&'a str, Fault> {
+pub(crate) fn text<'a>(
+    map: &BTreeMap<&str, &'a Value>,
+    key: &str,
+    what: &str,
+) -> Result<&'a str, Fault> {
     match map.get(key) {
         Some(Value::Text(t)) => Ok(t),
         Some(_) => Err(bad(format!("{what}.{key} is not text"))),
@@ -128,7 +166,7 @@ fn text<'a>(map: &BTreeMap<&str, &'a Value>, key: &str, what: &str) -> Result<&'
     }
 }
 
-fn uint(v: &Value, what: &str) -> Result<u64, Fault> {
+pub(crate) fn uint(v: &Value, what: &str) -> Result<u64, Fault> {
     match v {
         Value::Integer(i) => u64::try_from(*i).map_err(|_| bad(format!("{what} is negative"))),
         _ => Err(bad(format!("{what} is not an unsigned integer"))),
@@ -211,13 +249,7 @@ impl Manifest {
                 .collect::<Result<_, Fault>>()?,
             Some(_) => return Err(bad("deps is not an array")),
         };
-        let origin = match top.get("origin") {
-            None => None,
-            Some(v) => match text(&fields(v, "origin")?, "type", "origin")? {
-                "upload" => Some(Origin::Upload),
-                other => return Err(bad(format!("origin type {other:?} is not defined yet"))),
-            },
-        };
+        let origin = top.get("origin").map(|v| read_origin(v)).transpose()?;
         let created = top.get("created").map(|v| uint(v, "created")).transpose()?;
 
         let digest = Digest::sha256(&bytes);
@@ -278,13 +310,37 @@ impl Manifest {
         &self.deps
     }
     /// Where it came from, if the publisher said.
-    pub fn origin(&self) -> Option<Origin> {
-        self.origin
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
     }
     /// When the publisher says it was made, in milliseconds since the Unix
     /// epoch. A depot's own time is `published`, in its index.
     pub fn created(&self) -> Option<u64> {
         self.created
+    }
+}
+
+/// An origin: its `type`, and the digests that type needs. Other keys are
+/// kept and not read, as everywhere in a manifest.
+fn read_origin(v: &Value) -> Result<Origin, Fault> {
+    let o = fields(v, "origin")?;
+    let digest = |key: &str| {
+        let d = o
+            .get(key)
+            .ok_or_else(|| bad(format!("origin has no {key}")))?;
+        read_digest(d, &format!("origin.{key}"))
+    };
+    match text(&o, "type", "origin")? {
+        "upload" => Ok(Origin::Upload),
+        "build" => Ok(Origin::Build {
+            source: digest("source")?,
+        }),
+        "patch" => Ok(Origin::Patch {
+            base: digest("base")?,
+            patch: digest("patch")?,
+            source: digest("source")?,
+        }),
+        other => Err(bad(format!("origin type {other:?} is not defined"))),
     }
 }
 
@@ -317,7 +373,7 @@ fn read_files(v: Option<&Value>) -> Result<Vec<File>, Fault> {
 }
 
 /// `{alg, hex}`, exactly those two keys, as [`Digest`] reads it on the wire.
-fn read_digest(v: &Value, path: &str) -> Result<Digest, Fault> {
+pub(crate) fn read_digest(v: &Value, path: &str) -> Result<Digest, Fault> {
     let d = fields(v, "a digest")?;
     if let Some(extra) = d.keys().find(|k| !matches!(**k, "alg" | "hex")) {
         return Err(bad(format!("the digest of {path:?} has the key {extra:?}")));
@@ -395,9 +451,22 @@ impl ManifestBuilder {
     }
 
     /// Sets `origin`.
-    pub fn origin(mut self, origin: Origin) -> Self {
-        let Origin::Upload = origin;
-        let map = vec![(t("type"), t("upload"))];
+    pub fn origin(mut self, origin: &Origin) -> Self {
+        let d = |d: &Digest| Value::serialized(d).expect("a digest serializes");
+        let map = match origin {
+            Origin::Upload => vec![(t("type"), t("upload"))],
+            Origin::Build { source } => vec![(t("type"), t("build")), (t("source"), d(source))],
+            Origin::Patch {
+                base,
+                patch,
+                source,
+            } => vec![
+                (t("type"), t("patch")),
+                (t("base"), d(base)),
+                (t("patch"), d(patch)),
+                (t("source"), d(source)),
+            ],
+        };
         self.entries.push((t("origin"), Value::Map(map)));
         self
     }

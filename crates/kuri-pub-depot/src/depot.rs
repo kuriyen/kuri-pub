@@ -18,7 +18,8 @@ use kuri_pub::methods::{
     VersionsPage,
 };
 use kuri_pub::names::{MAX_NAME, MAX_VERSION, check_paths_together};
-use kuri_pub::{Code, Digest, Fault, Manifest, ReportedDigest, cbor};
+use kuri_pub::patch::MAX_PATCH_RECORD;
+use kuri_pub::{Code, Digest, Fault, Manifest, Origin, PatchRecord, ReportedDigest, cbor};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
@@ -255,16 +256,28 @@ impl Depot {
                 None => missing.push(format!("{} ({})", f.digest, f.path)),
             }
         }
+        let files_missing = missing.len();
+        if let Some(origin) = manifest.origin() {
+            self.check_origin(&manifest, origin, &mut missing)?;
+        }
         if !missing.is_empty() {
-            return Err(Fault::new(
-                Code::MissingBlobs,
+            let detail = if missing.len() == files_missing {
                 format!(
                     "{} of {} files not stored: {}",
                     missing.len(),
                     manifest.files().len(),
                     bounded(&missing)
-                ),
-            ));
+                )
+            } else {
+                format!(
+                    "{} blobs not stored ({} of {} files): {}",
+                    missing.len(),
+                    files_missing,
+                    manifest.files().len(),
+                    bounded(&missing)
+                )
+            };
+            return Err(Fault::new(Code::MissingBlobs, detail));
         }
         let digest = manifest.digest().clone();
         let mut index = self.index();
@@ -299,6 +312,81 @@ impl Depot {
             digest: digest.into(),
             created: true,
         })
+    }
+
+    /// Checks what a manifest's origin names (contract §2.1): its blobs are
+    /// stored, and for a patch, that `base` is a published version of the
+    /// same kind and name, and that the patch record reads, names the same
+    /// base, and has its own blobs stored. A missing blob is added to
+    /// `missing`; anything else wrong is `bad_manifest`.
+    fn check_origin(
+        &self,
+        manifest: &Manifest,
+        origin: &Origin,
+        missing: &mut Vec<String>,
+    ) -> Result<(), Fault> {
+        let bad = |detail: String| Fault::new(Code::BadManifest, detail);
+        for d in origin.blobs() {
+            if self.store.size(d).map_err(storage)?.is_none() {
+                missing.push(format!("{d} (origin)"));
+            }
+        }
+        let Origin::Patch { base, patch, .. } = origin else {
+            return Ok(());
+        };
+        let not_published = || {
+            bad(format!(
+                "origin.base {base} is not a published version of {} {}",
+                manifest.kind(),
+                manifest.name()
+            ))
+        };
+        let base_manifest = match self.published(base) {
+            Ok(m) => m,
+            Err(f) if f.code == Code::NotFound => return Err(not_published()),
+            Err(f) => return Err(f),
+        };
+        if base_manifest.kind() != manifest.kind() || base_manifest.name() != manifest.name() {
+            return Err(not_published());
+        }
+        // So every patched version leads back, one base at a time, to a build.
+        if !base_manifest.origin().is_some_and(Origin::patchable) {
+            return Err(bad(format!(
+                "origin.base {base} ({}) was not built from a source, so it cannot be patched",
+                base_manifest.version()
+            )));
+        }
+        match self.store.size(patch).map_err(storage)? {
+            // Already counted missing above.
+            None => return Ok(()),
+            Some(size) if size > MAX_PATCH_RECORD as u64 => {
+                return Err(bad(format!(
+                    "origin.patch {patch} is {size} bytes, over {MAX_PATCH_RECORD}"
+                )));
+            }
+            Some(_) => {}
+        }
+        let bytes = self.store.read(patch).map_err(storage)?;
+        let actual = Digest::sha256(&bytes);
+        if actual != *patch {
+            return Err(Fault::new(
+                Code::DigestMismatch,
+                format!("the store's blob {patch} hashes to {actual}"),
+            ));
+        }
+        let record = PatchRecord::decode(&bytes)?;
+        if record.base != *base {
+            return Err(bad(format!(
+                "the patch record's base {} is not origin.base {base}",
+                record.base
+            )));
+        }
+        for d in record.blobs() {
+            if self.store.size(d).map_err(storage)?.is_none() {
+                missing.push(format!("{d} (patch record)"));
+            }
+        }
+        Ok(())
     }
 
     fn set_channel(&self, args: Value) -> Result<SetChannelReply, Fault> {

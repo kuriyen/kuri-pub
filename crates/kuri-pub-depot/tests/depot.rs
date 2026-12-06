@@ -16,7 +16,10 @@ use kuri_pub::methods::{
     ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
     SetChannelReply, VersionsArgs, VersionsPage,
 };
-use kuri_pub::{Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Version};
+use kuri_pub::{
+    Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
+    Version,
+};
 use kuri_pub_depot::{Depot, DepotService, Settings};
 use kuri_pub_facade::Facade;
 use serde::Serialize;
@@ -189,6 +192,22 @@ impl Harness {
         Ok(out)
     }
 
+    async fn manifest_digest(&self, version: &str) -> Digest {
+        let got: ManifestReply = self
+            .call(
+                methods::MANIFEST,
+                ManifestArgs {
+                    kind: kind(),
+                    name: name(),
+                    version: Some(Version::new(version).unwrap()),
+                    channel: None,
+                },
+            )
+            .await
+            .unwrap();
+        got.digest.known().unwrap()
+    }
+
     async fn publish(&self, m: &Manifest) -> Result<PublishReply, Fault> {
         self.call(
             methods::PUBLISH,
@@ -292,7 +311,193 @@ every_way!(
     deliver_checks_the_store_before_writing,
     deliver_takes_only_published_manifests,
     deliver_does_not_read_a_blob_too_large_for_a_manifest,
+    a_build_and_its_patch_publish_with_everything_they_name,
+    a_patch_needs_a_published_base_and_a_record_that_agrees,
 );
+
+/// A version built from a source tree, as a builder publishes it.
+async fn publish_build(h: &Harness, version: &str) -> (Manifest, Digest) {
+    let source = h.put(format!("source of {version}").as_bytes()).await;
+    h.put(version.as_bytes()).await;
+    let m = ManifestBuilder::new(&kind(), &name(), &Version::new(version).unwrap())
+        .file(
+            "index.html",
+            &Digest::sha256(version.as_bytes()),
+            version.len() as u64,
+        )
+        .origin(&Origin::Build {
+            source: source.clone(),
+        })
+        .build()
+        .unwrap();
+    (m, source)
+}
+
+fn record(base: &Digest, diff: &Digest, log: Option<&Digest>) -> PatchRecord {
+    PatchRecord {
+        intent: vec!["make the button larger".into()],
+        base: base.clone(),
+        diff: diff.clone(),
+        passed: true,
+        log: log.cloned(),
+        agent: None,
+        created: None,
+    }
+}
+
+fn patched(version: &str, base: &Digest, patch: &Digest, source: &Digest) -> Manifest {
+    ManifestBuilder::new(&kind(), &name(), &Version::new(version).unwrap())
+        .file(
+            "index.html",
+            &Digest::sha256(version.as_bytes()),
+            version.len() as u64,
+        )
+        .origin(&Origin::Patch {
+            base: base.clone(),
+            patch: patch.clone(),
+            source: source.clone(),
+        })
+        .build()
+        .unwrap()
+}
+
+async fn a_build_and_its_patch_publish_with_everything_they_name(mode: Mode) {
+    let h = harness(mode, Settings::default()).await;
+    // A build needs its source stored.
+    let (m, source) = publish_build(&h, "1.0").await;
+    assert!(h.publish(&m).await.unwrap().created);
+    let base = m.digest().clone();
+    let got: ManifestReply = h
+        .call(
+            methods::MANIFEST,
+            ManifestArgs {
+                kind: kind(),
+                name: name(),
+                version: Some(Version::new("1.0").unwrap()),
+                channel: None,
+            },
+        )
+        .await
+        .unwrap();
+    let read_back = Manifest::from_value(got.manifest).unwrap();
+    assert_eq!(read_back.origin(), Some(&Origin::Build { source }));
+
+    // A patch: its record, the record's diff and log, and the new source.
+    h.put(b"1.0+p1").await;
+    let new_source = h.put(b"source of 1.0+p1").await;
+    let diff = Digest::sha256(b"--- a/x\n+++ b/x\n");
+    let log = Digest::sha256(b"10 tests passed");
+    let rec = record(&base, &diff, Some(&log));
+    let rec_bytes = rec.encode().unwrap();
+    let patch = h.put(&rec_bytes).await;
+    let p = patched("1.0+p1", &base, &patch, &new_source);
+    let e = h.publish(&p).await.unwrap_err();
+    assert_eq!(e.code, Code::MissingBlobs, "the diff and the log: {e}");
+    assert!(e.detail.contains("patch record"), "{e}");
+    h.put(b"--- a/x\n+++ b/x\n").await;
+    h.put(b"10 tests passed").await;
+    assert!(h.publish(&p).await.unwrap().created);
+}
+
+async fn a_patch_needs_a_published_base_and_a_record_that_agrees(mode: Mode) {
+    let h = harness(mode, Settings::default()).await;
+    // A build whose source is not stored.
+    let unstored = ManifestBuilder::new(&kind(), &name(), &Version::new("0").unwrap())
+        .origin(&Origin::Build {
+            source: Digest::sha256(b"nowhere"),
+        })
+        .build()
+        .unwrap();
+    assert_eq!(
+        h.publish(&unstored).await.unwrap_err().code,
+        Code::MissingBlobs
+    );
+
+    let (m, _) = publish_build(&h, "1.0").await;
+    h.publish(&m).await.unwrap();
+    let base = m.digest().clone();
+    h.put(b"1.0+p1").await;
+    let source = h.put(b"new source").await;
+    let diff = h.put(b"a diff").await;
+
+    // The base must be a published version of the same kind and name.
+    let rec = h.put(&record(&diff, &diff, None).encode().unwrap()).await;
+    let e = h
+        .publish(&patched("1.0+p1", &diff, &rec, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+
+    // Nor one of another name, even one built from a source.
+    let other_name = Name::new("Other Mod").unwrap();
+    let other_src = h.put(b"other source").await;
+    let other = ManifestBuilder::new(&kind(), &other_name, &Version::new("1.0").unwrap())
+        .origin(&Origin::Build { source: other_src })
+        .build()
+        .unwrap();
+    h.publish(&other).await.unwrap();
+    let rec = h
+        .put(&record(other.digest(), &diff, None).encode().unwrap())
+        .await;
+    let e = h
+        .publish(&patched("1.0+p1", other.digest(), &rec, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+    assert!(e.detail.contains("not a published version"), "{e}");
+
+    // An uploaded version has no source to patch.
+    publish_simple(&h, "0.9").await;
+    let upload = h.manifest_digest("0.9").await;
+    let rec = h.put(&record(&upload, &diff, None).encode().unwrap()).await;
+    let e = h
+        .publish(&patched("0.9+p1", &upload, &rec, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+    assert!(e.detail.contains("cannot be patched"), "{e}");
+
+    // The record's base must be the origin's.
+    let other = h.put(b"other base").await;
+    let rec = h.put(&record(&other, &diff, None).encode().unwrap()).await;
+    let e = h
+        .publish(&patched("1.0+p1", &base, &rec, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+
+    // The record must read as one.
+    let junk = h.put(b"not a record").await;
+    let e = h
+        .publish(&patched("1.0+p1", &base, &junk, &source))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+
+    // A type not defined is refused.
+    let v = map(&[(
+        "manifest",
+        map(&[
+            ("format", Value::Integer(1.into())),
+            ("kind", Value::Text("mod.bg3".into())),
+            ("name", Value::Text("Better Camera".into())),
+            ("version", Value::Text("2".into())),
+            ("files", Value::Array(vec![])),
+            ("origin", map(&[("type", Value::Text("upstream".into()))])),
+        ]),
+    )]);
+    let f = h.raw::<Value>(methods::PUBLISH, v).await.unwrap_err();
+    assert_eq!(f.code, Code::BadManifest);
+
+    // With everything right, it publishes.
+    let rec = h.put(&record(&base, &diff, None).encode().unwrap()).await;
+    assert!(
+        h.publish(&patched("1.0+p1", &base, &rec, &source))
+            .await
+            .unwrap()
+            .created
+    );
+}
 
 async fn publish_manifest_get_round_trip(mode: Mode) {
     let h = harness(mode, Settings::default()).await;

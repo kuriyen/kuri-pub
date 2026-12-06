@@ -78,7 +78,8 @@ read a patch record, which is small, to check what it names (below).
 - A version whose origin is `build` or `patch` can be patched; others
   cannot, since there is no source to change.
 - For `patch`, `base` must be the manifest digest of a published version of
-  the same `kind` and `name`; otherwise `publish` answers `bad_manifest`.
+  the same `kind` and `name` whose own origin is `build` or `patch`;
+  otherwise `publish` answers `bad_manifest`.
   So every patched version leads back, one `base` at a time, to a build.
 - For `patch`, the depot decodes the patch record (at most 256 KiB, the
   manifest's encoding subset) and checks that its `format` is known, that

@@ -141,6 +141,16 @@ M = [
  ("index: failed append cut back", "index.rs", "if let Err(cut) = self.cut_back() {", "if let Err(cut) = Ok::<(), io::Error>(()) {", 1),
  ("index: writes stop when not cut back", "index.rs", "if let Some(why) = &self.broken {", "if let Some(why) = None::<&String> {", 1),
  ("index: damage before whole records refused", "index.rs", "None if end >= file_len => break,", "None => break,", 1),
+ ("origin: build source stored", "depot.rs", "            if self.store.size(d).map_err(storage)?.is_none() {\n                missing.push(format!(\"{d} (origin)\"));", "            if false {\n                missing.push(format!(\"{d} (origin)\"));", 1),
+ ("origin: patch base not found", "depot.rs", "            Err(f) if f.code == Code::NotFound => return Err(not_published()),\n", "", 1),
+ ("origin: patch base same name", "depot.rs", "        if base_manifest.kind() != manifest.kind() || base_manifest.name() != manifest.name() {", "        if false {", 1),
+ ("origin: patch record read", "depot.rs", "        let record = PatchRecord::decode(&bytes)?;", "        let Ok(record) = PatchRecord::decode(&bytes) else { return Ok(()) };", 1),
+ ("origin: record base agrees", "depot.rs", "        if record.base != *base {", "        if false {", 1),
+ ("origin: record blobs stored", "depot.rs", "                missing.push(format!(\"{d} (patch record)\"));", "", 1),
+ ("origin: build needs source", "manifest.rs", "            source: digest(\"source\")?,\n        }),", "            source: digest(\"source\").unwrap_or(Digest::sha256(b\"\")),\n        }),", 0),
+ ("patch: intent not empty", "patch.rs", "            Some(Value::Array(items)) if !items.is_empty() => items", "            Some(Value::Array(items)) => items", 0),
+ ("origin: patch base patchable", "depot.rs", "        if !base_manifest.origin().is_some_and(Origin::patchable) {", "        if false {", 1),
+ ("patch: format checked", "patch.rs", "        if format != PATCH_FORMAT {", "        if false {", 0),
 ]
 only = sys.argv[1:]
 bad = []

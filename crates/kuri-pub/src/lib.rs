@@ -38,9 +38,11 @@ pub mod fault;
 pub mod manifest;
 pub mod methods;
 pub mod names;
+pub mod patch;
 
 pub use digest::{Alg, Digest, ReportedDigest};
 pub use fault::{Code, Fault};
 pub use manifest::{Dep, File, Manifest, ManifestBuilder, Origin, Target};
 pub use methods::APP;
 pub use names::{Channel, Kind, Name, Version};
+pub use patch::PatchRecord;

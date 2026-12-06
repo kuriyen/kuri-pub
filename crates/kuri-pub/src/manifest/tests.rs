@@ -85,7 +85,7 @@ fn unknown_keys_are_kept_and_covered_by_the_digest() {
     assert_eq!(m.meta()["game"], "bg3");
     assert_eq!(m.target().unwrap().os, "windows");
     assert_eq!(m.deps()[0].name.as_str(), "Script Extender");
-    assert_eq!(m.origin(), Some(Origin::Upload));
+    assert_eq!(m.origin(), Some(&Origin::Upload));
     assert_eq!(m.created(), Some(1_764_054_000_000));
     let top = fields(m.value(), "manifest").unwrap();
     assert!(top.contains_key("x-future"));
@@ -115,7 +115,7 @@ fn every_field_through_the_builder() {
     .meta([("game", "bg3"), ("title", "Better Camp")])
     .target("windows", "x86_64")
     .deps(&deps)
-    .origin(Origin::Upload)
+    .origin(&Origin::Upload)
     .created(1_764_054_000_000)
     .build()
     .unwrap();
@@ -363,20 +363,50 @@ fn deps_are_checked() {
 }
 
 #[test]
-fn only_upload_origins_are_defined() {
-    let origin = |ty: &str| with("origin", Some(map(vec![("type", t(ty))])));
-    Manifest::from_value(origin("upload")).unwrap();
-    for ty in ["source", "upstream", "patch"] {
+fn origins_are_upload_build_and_patch_with_their_digests() {
+    let origin = |entries: Vec<(&str, Value)>| with("origin", Some(map(entries)));
+    let d = |b: u8| Value::serialized(&Digest::sha256(&[b])).unwrap();
+    Manifest::from_value(origin(vec![("type", t("upload"))])).unwrap();
+    let m = Manifest::from_value(origin(vec![("type", t("build")), ("source", d(1))])).unwrap();
+    assert_eq!(
+        m.origin(),
+        Some(&Origin::Build {
+            source: Digest::sha256(&[1])
+        })
+    );
+    let m = Manifest::from_value(origin(vec![
+        ("type", t("patch")),
+        ("base", d(1)),
+        ("patch", d(2)),
+        ("source", d(3)),
+    ]))
+    .unwrap();
+    assert!(m.origin().unwrap().patchable());
+    assert_eq!(m.origin().unwrap().blobs().len(), 2);
+    // The types still reserved, and a type without the digests it needs.
+    for ty in ["source", "upstream"] {
         assert!(
-            refused(origin(ty)).detail.contains("not defined yet"),
+            refused(origin(vec![("type", t(ty))]))
+                .detail
+                .contains("not defined"),
             "{ty}"
         );
     }
     assert!(
-        refused(with("origin", Some(map(vec![]))))
+        refused(origin(vec![("type", t("build"))]))
             .detail
-            .contains("no type")
+            .contains("no source")
     );
+    assert!(
+        refused(origin(vec![
+            ("type", t("patch")),
+            ("base", d(1)),
+            ("source", d(3))
+        ]))
+        .detail
+        .contains("no patch")
+    );
+    assert!(refused(origin(vec![])).detail.contains("no type"));
 }
 
 #[test]
