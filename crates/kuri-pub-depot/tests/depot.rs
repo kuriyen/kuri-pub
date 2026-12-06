@@ -398,6 +398,15 @@ async fn a_build_and_its_patch_publish_with_everything_they_name(mode: Mode) {
     h.put(b"--- a/x\n+++ b/x\n").await;
     h.put(b"10 tests passed").await;
     assert!(h.publish(&p).await.unwrap().created);
+
+    // A patch on that patch: its base was itself patched, so it can be.
+    h.put(b"1.0+p2").await;
+    let source2 = h.put(b"source of 1.0+p2").await;
+    let rec2 = h
+        .put(&record(p.digest(), &diff, None).encode().unwrap())
+        .await;
+    let p2 = patched("1.0+p2", p.digest(), &rec2, &source2);
+    assert!(h.publish(&p2).await.unwrap().created);
 }
 
 async fn a_patch_needs_a_published_base_and_a_record_that_agrees(mode: Mode) {

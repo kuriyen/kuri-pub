@@ -37,7 +37,7 @@ pub struct PatchRecord {
 
 impl PatchRecord {
     /// Reads a patch record from its bytes: CBOR inside the manifest's
-    /// subset, at most [`MAX_PATCH_RECORD`] bytes. Every fault is
+    /// subset and in its canonical form, at most [`MAX_PATCH_RECORD`] bytes. Every fault is
     /// `bad_manifest`, since a record is checked when the manifest that names
     /// it is published, except an unknown digest algorithm, which stays
     /// `unsupported_alg`.
@@ -49,6 +49,11 @@ impl PatchRecord {
             )));
         }
         let value = cbor::decode(bytes).map_err(|e| bad(format!("patch record has {e}")))?;
+        // A record is stored as it was written, so the same record in
+        // another encoding would be another blob.
+        if cbor::encode(&value).map_err(|e| bad(format!("patch record has {e}")))? != bytes {
+            return Err(bad("patch record is not in the canonical form"));
+        }
         PatchRecord::from_value(&value)
     }
 
@@ -228,6 +233,17 @@ mod tests {
             let e = PatchRecord::decode(&bytes).unwrap_err();
             assert_eq!(e.code, Code::BadManifest, "{e}");
         }
+        // The same record with its keys in another order: another encoding.
+        let Value::Map(mut map) = record().to_value() else {
+            unreachable!()
+        };
+        let canonical = cbor::encode(&Value::Map(map.clone())).unwrap();
+        map.reverse();
+        let mut other = Vec::new();
+        ciborium::into_writer(&Value::Map(map), &mut other).unwrap();
+        assert_ne!(other, canonical);
+        let e = PatchRecord::decode(&other).unwrap_err();
+        assert!(e.detail.contains("canonical"), "{e}");
         assert_eq!(
             PatchRecord::decode(&vec![0; MAX_PATCH_RECORD + 1])
                 .unwrap_err()

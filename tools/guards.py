@@ -151,6 +151,8 @@ M = [
  ("patch: intent not empty", "patch.rs", "            Some(Value::Array(items)) if !items.is_empty() => items", "            Some(Value::Array(items)) => items", 0),
  ("origin: patch base patchable", "depot.rs", "        if !base_manifest.origin().is_some_and(Origin::patchable) {", "        if false {", 1),
  ("origin: upload not patchable", "manifest.rs", "        !matches!(self, Origin::Upload)", "        true", 0),
+ ("origin: patch patchable", "manifest.rs", "        !matches!(self, Origin::Upload)", "        matches!(self, Origin::Build { .. })", 0),
+ ("patch: canonical form", "patch.rs", "        if cbor::encode(&value).map_err(|e| bad(format!(\"patch record has {e}\")))? != bytes {", "        if false {", 0),
  ("origin: patch record size", "depot.rs", "            Some(size) if size > MAX_PATCH_RECORD as u64 => {", "            Some(size) if false && size > 0 => {", 1),
  ("patch: format checked", "patch.rs", "        if format != PATCH_FORMAT {", "        if false {", 0),
  ("tree: entries sorted", "tree.rs", "    out.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));\n", "", 0),
@@ -171,6 +173,9 @@ M = [
 ]
 only = sys.argv[1:]
 bad = []
+# A name that matches nothing would leave "all killed" true of nothing.
+for name in sorted(set(only) - {m[0] for m in M}):
+    bad.append(f"{name}: no such mutation"); print("NONAME", name)
 for name, f, old, new, crate in M:
     if only and name not in only: continue
     S, args = CRATES[crate]

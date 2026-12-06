@@ -82,7 +82,8 @@ read a patch record, which is small, to check what it names (below).
   otherwise `publish` answers `bad_manifest`.
   So every patched version leads back, one `base` at a time, to a build.
 - For `patch`, the depot decodes the patch record (at most 256 KiB, the
-  manifest's encoding subset) and checks that its `format` is known, that
+  manifest's encoding subset, in its canonical form, so that one record
+  has one digest) and checks that its `format` is known, that
   its `base` equals the origin's `base`, and that the blobs it names
   (`diff`, and `test.log` when present) are in the store. A record that
   fails is `bad_manifest`; a missing blob is `missing_blobs`. So everything
@@ -127,7 +128,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 | `versions` | `{kind, name, after?: version, limit?: uint}` | `{items: [{version, manifest: Digest, published: time}], next?: version}`, publish order | `bad_name`, `not_found` |
 | `manifest` | `{kind, name, version}` **or** `{kind, name, channel}` | `{version, digest: Digest, manifest, seq?: uint}`; `seq` present when asked by channel | `bad_name`, `not_found` |
 | `has` | `{digests: [Digest]}` (≤ 1024) | `[bool]`, same order | `unsupported_alg`, `too_large` |
-| `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg` |
+| `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg`, `digest_mismatch`, `storage` |
 | `set_channel` | `{kind, name, channel, version, expect?: uint}` | `{previous: version or null, seq: uint}` | `bad_name`, `not_found` (version), `channel_moved` |
 | `deliver` | `{manifests: [Digest] (1 to 1024), layout?: "tree" or "flat"}` | `{items: [{kind, name, version, manifest: Digest, dir: text, files: uint, copied: uint, bytes: uint}]}`, in the order reached | `bad_name`, `not_found`, `conflict`, `too_large`, `digest_mismatch`, `storage`, `no_share` |
 
