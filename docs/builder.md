@@ -43,6 +43,12 @@ therefore gives the agent:
 - no network but its model's API;
 - nothing else of the machine's files.
 
+The model's account may carry connectors of its own, to mail, files or a
+forge; since only the model's API is reachable, they stay out of reach too.
+A first trial (a namespace sandbox, and a proxy that lets through one host)
+saw the agent try a connector proxy fourteen times and be refused each time,
+while the change itself went through.
+
 The recipe's build and test run in the same confinement, **offline**: the
 dependencies they need come from caches prepared on the machine beforehand
 and mounted read-only (a package cache, a crate registry's cache, the
