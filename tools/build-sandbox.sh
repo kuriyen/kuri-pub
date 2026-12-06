@@ -45,35 +45,49 @@ env_dir=$2
 tree=$(readlink -f "$3")
 [ -d "$tree" ] || usage
 shift 3
-# Reads a small regular file of the tree as data: not a link, not a device,
-# at most 64 KiB, so a tree cannot point the reader at something endless.
-read_small() {
+# Reads a TOML file of the tree as data and prints what KIND needs from it:
+# the recipe's commands, or the toolchain's channel. Not a link, not a FIFO
+# or device, at most 64 KiB, opened, checked, read and parsed in one process,
+# so a tree can neither point the reader at something endless nor have
+# bytes dropped on the way to the parser.
+read_toml() {
   python3 -I -c '
-import os, stat, sys
+import os, re, stat, sys, tomllib
+path, kind = sys.argv[1], sys.argv[2]
 try:
-    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 except OSError as e:
-    sys.exit(sys.argv[1] + ": " + e.strerror + " (a link is not followed)")
+    sys.exit(path + ": " + e.strerror + " (a link is not followed)")
 st = os.fstat(fd)
 if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
-    sys.exit(sys.argv[1] + ": not a regular file of at most 64 KiB")
-sys.stdout.buffer.write(os.read(fd, 65537))
-' "$1"
+    sys.exit(path + ": not a regular file of at most 64 KiB")
+data = b""
+while len(data) <= 65536 and (chunk := os.read(fd, 65537)):
+    data += chunk
+try:
+    doc = tomllib.loads(data.decode("utf-8"))
+except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+    sys.exit(path + ": " + str(e))
+if kind == "recipe":
+    for key in ("build", "test"):
+        if not isinstance(doc.get(key), str) or not doc[key]:
+            sys.exit(path + ": " + key + " must be a non-empty string")
+    # Each on lines of its own, so a command ending in a comment ends there.
+    print("(\n" + doc["build"] + "\n) && (\n" + doc["test"] + "\n)")
+else:
+    # By channel only: a `path` would have rustup run a program from the
+    # tree, on the host, outside the sandbox.
+    t = doc.get("toolchain", {})
+    c = t.get("channel")
+    if "path" in t or not isinstance(c, str) or not re.fullmatch(r"[0-9A-Za-z.\-]{1,64}", c):
+        sys.exit(path + ": a toolchain channel, and no path, is needed")
+    print(c)
+' "$1" "$2"
 }
 
 if [ $# -eq 0 ]; then
-  [ -f "$tree/kuri-pub.build" ] || { echo "$tree has no kuri-pub.build" >&2; exit 1; }
   # The recipe is TOML; read it as data with Python's own parser.
-  recipe_text=$(read_small "$tree/kuri-pub.build")
-  recipe=$(python3 -I -c '
-import sys, tomllib
-r = tomllib.loads(sys.argv[1])
-for key in ("build", "test"):
-    if not isinstance(r.get(key), str) or not r[key]:
-        sys.exit(f"kuri-pub.build: {key} must be a non-empty string")
-# Each on lines of its own, so a command ending in a comment ends there.
-print("(\n" + r["build"] + "\n) && (\n" + r["test"] + "\n)")
-' "$recipe_text")
+  recipe=$(read_toml "$tree/kuri-pub.build" recipe)
   set -- bash -c "$recipe"
 fi
 
@@ -95,15 +109,7 @@ case $mode in
     wasm_bindgen=$(command -v wasm-bindgen) || { echo "no wasm-bindgen on PATH" >&2; exit 1; }
     # The toolchain the tree names, by channel only: a `path` there would
     # have rustup run a program from the tree, here, outside the sandbox.
-    toolchain_text=$(read_small "$tree/rust-toolchain.toml")
-    channel=$(python3 -I -c '
-import re, sys, tomllib
-t = tomllib.loads(sys.argv[1]).get("toolchain", {})
-c = t.get("channel")
-if "path" in t or not isinstance(c, str) or not re.fullmatch(r"[0-9A-Za-z.\-]{1,64}", c):
-    sys.exit("rust-toolchain.toml: a toolchain channel, and no path, is needed")
-print(c)
-' "$toolchain_text")
+    channel=$(read_toml "$tree/rust-toolchain.toml" toolchain)
     rust=$(cd / && rustc "+$channel" --print sysroot)
     {
       echo "flutter_sdk=$(dirname "$(dirname "$(readlink -f "$flutter")")")"
