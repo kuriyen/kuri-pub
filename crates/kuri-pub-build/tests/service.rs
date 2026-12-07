@@ -1,0 +1,400 @@
+//! `pub-build` on Kuri Link nodes over loopback, relays off: a depot, the
+//! builder as its client, and a person's front end as the builder's client.
+//! The agent and the sandbox are stand-ins; what is real is the service,
+//! the conversation's stream, and every call to the depot.
+
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kuri_link::{Allowlist, CallError, Client, Duplex, Node, NodeKey, Relays, Value};
+use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
+use kuri_pub::methods::{self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult};
+use kuri_pub::{
+    Channel, Code, Digest, Fault, Kind, ManifestBuilder, Name, Origin, PatchRecord, Version,
+};
+use kuri_pub_build::depot::Depot as DepotClient;
+use kuri_pub_build::service::{Builder, Settings, Tools};
+use kuri_pub_build::work::{Agent, Built, Sandbox};
+use kuri_pub_depot::{Depot, DepotService, Settings as DepotSettings};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn loopback() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+}
+
+/// Writes the person's words into `page.txt`; says so. Words starting
+/// `fail` make the build fail; `same` changes nothing.
+struct Writer;
+
+impl Agent for Writer {
+    fn name(&self) -> String {
+        "writer".into()
+    }
+    fn change(
+        &mut self,
+        tree: &Path,
+        intent: &[String],
+        say: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let last = intent.last().unwrap();
+        if last != "same" {
+            fs::write(tree.join("page.txt"), intent.join("\n")).unwrap();
+        }
+        say(&format!("wrote {last}"));
+        Ok(())
+    }
+}
+
+/// Copies the page to `out/index.txt`, failing if its last line starts
+/// with `fail`.
+struct Copy;
+
+impl Sandbox for Copy {
+    fn build(&mut self, tree: &Path) -> Result<Built, String> {
+        let page = fs::read_to_string(tree.join("page.txt")).unwrap();
+        fs::create_dir_all(tree.join("out")).unwrap();
+        fs::write(tree.join("out/index.txt"), &page).unwrap();
+        Ok(Built {
+            passed: !page.lines().last().unwrap_or("").starts_with("fail"),
+            log: b"copied\n".to_vec(),
+        })
+    }
+}
+
+struct Fakes;
+
+impl Tools for Fakes {
+    fn agent(&self) -> Box<dyn Agent + Send> {
+        Box::new(Writer)
+    }
+    fn sandbox(&self) -> Box<dyn Sandbox + Send> {
+        Box::new(Copy)
+    }
+}
+
+struct Home {
+    _dir: tempfile::TempDir,
+    _depot: Node,
+    _builder: Node,
+    _person: Node,
+    _look: Node,
+    /// The person's client of `pub-build`.
+    person: Client,
+    /// A client of the depot, to look.
+    look: Client,
+}
+
+fn kind() -> Kind {
+    Kind::new("app").unwrap()
+}
+
+fn name() -> Name {
+    Name::new("page").unwrap()
+}
+
+async fn put(client: &Client, bytes: &[u8]) -> Digest {
+    let digest = Digest::sha256(bytes);
+    let args = PutArgs {
+        digest: digest.clone(),
+        size: bytes.len() as u64,
+    };
+    let mut io = client
+        .open(methods::PUT, Value::serialized(&args).unwrap())
+        .await
+        .unwrap();
+    // A depot that holds the blob answers first and stops reading: its
+    // answer, not the write's failure, is the outcome.
+    let _ = io.send.write_all(bytes).await;
+    let _ = io.send.shutdown().await;
+    let mut reply = Vec::new();
+    io.recv.read_to_end(&mut reply).await.unwrap();
+    ciborium::from_reader::<PutResult, _>(reply.as_slice())
+        .unwrap()
+        .into_result()
+        .unwrap();
+    digest
+}
+
+/// Publishes `version` of the page, built from a source tree of a recipe
+/// and `page.txt`, or uploaded with no source.
+async fn publish_base(client: &Client, version: &str, built: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("kuri-pub.build"),
+        "build = \"b\"\ntest = \"t\"\nout = \"out\"\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("page.txt"), "base\n").unwrap();
+    let mut tree = Vec::new();
+    kuri_pub::tree::write(dir.path(), &|_, _| false, &mut tree).unwrap();
+    let source = put(client, &tree).await;
+    let page = put(client, b"base\n").await;
+    let origin = if built {
+        Origin::Build { source }
+    } else {
+        Origin::Upload
+    };
+    let manifest = ManifestBuilder::new(&kind(), &name(), &Version::new(version).unwrap())
+        .file("index.txt", &page, 5)
+        .origin(&origin)
+        .build()
+        .unwrap();
+    client
+        .call(
+            methods::PUBLISH,
+            Value::serialized(&PublishArgs {
+                manifest: manifest.value().clone(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+async fn home() -> Home {
+    let dir = tempfile::tempdir().unwrap();
+    let (depot_key, builder_key, person_key, look_key) = (
+        NodeKey::generate(),
+        NodeKey::generate(),
+        NodeKey::generate(),
+        NodeKey::generate(),
+    );
+    let depot = Depot::open(&dir.path().join("depot"), DepotSettings::default()).unwrap();
+    let depot_node = Node::builder()
+        .secret_key(depot_key)
+        .relays(Relays::None)
+        .bind_addr(loopback())
+        .authorizer(Allowlist::new([builder_key.public(), look_key.public()]))
+        .serve(kuri_pub::APP, DepotService(Arc::new(depot)))
+        .bind()
+        .await
+        .unwrap();
+    let builder = Builder::new(Settings {
+        state: dir.path().join("builder"),
+        channel: Channel::new("preview").unwrap(),
+        tools: Arc::new(Fakes),
+    });
+    let builder_node = Node::builder()
+        .secret_key(builder_key)
+        .relays(Relays::None)
+        .bind_addr(loopback())
+        .authorizer(Allowlist::new([person_key.public()]))
+        .serve(chat::APP, builder.clone())
+        .bind()
+        .await
+        .unwrap();
+    builder.reach(DepotClient(
+        builder_node
+            .connect(depot_node.bound_addr(), kuri_pub::APP)
+            .await
+            .unwrap(),
+    ));
+    let person_node = Node::builder()
+        .secret_key(person_key)
+        .relays(Relays::None)
+        .bind_addr(loopback())
+        .bind()
+        .await
+        .unwrap();
+    let person = person_node
+        .connect(builder_node.bound_addr(), chat::APP)
+        .await
+        .unwrap();
+    let look_node = Node::builder()
+        .secret_key(look_key)
+        .relays(Relays::None)
+        .bind_addr(loopback())
+        .bind()
+        .await
+        .unwrap();
+    let look = look_node
+        .connect(depot_node.bound_addr(), kuri_pub::APP)
+        .await
+        .unwrap();
+    publish_base(&look, "1.0", true).await;
+    publish_base(&look, "0.9", false).await;
+    Home {
+        _dir: dir,
+        _depot: depot_node,
+        _builder: builder_node,
+        _person: person_node,
+        _look: look_node,
+        person,
+        look,
+    }
+}
+
+async fn open(client: &Client, version: &str) -> Result<Duplex, CallError> {
+    let args = ChatArgs {
+        kind: kind(),
+        name: name(),
+        version: Version::new(version).unwrap(),
+    };
+    client
+        .open(chat::CHAT, Value::serialized(&args).unwrap())
+        .await
+}
+
+fn fault_of(e: CallError) -> Fault {
+    match e {
+        CallError::Fault(f) => Fault::parse(&f.message),
+        other => panic!("{other}"),
+    }
+}
+
+/// Says each of `words`, ends the person's side, and reads every event to
+/// the end of the builder's.
+async fn converse(mut io: Duplex, words: &[&str]) -> Vec<Event> {
+    for w in words {
+        let item = Message { say: (*w).into() }.encode().unwrap();
+        io.send.write_all(&item).await.unwrap();
+    }
+    io.send.shutdown().await.unwrap();
+    let mut items = Items::new();
+    let mut events = Vec::new();
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let n = io.recv.read(&mut buf).await.unwrap();
+        if n == 0 {
+            assert!(!items.is_partial());
+            return events;
+        }
+        items.push(&buf[..n]);
+        while let Some(v) = items.take_item().unwrap() {
+            events.extend(Event::read(&v).unwrap());
+        }
+    }
+}
+
+async fn manifest_at(look: &Client, version: Option<&str>, channel: Option<&str>) -> ManifestReply {
+    look.call(
+        methods::MANIFEST,
+        Value::serialized(&ManifestArgs {
+            kind: kind(),
+            name: name(),
+            version: version.map(|v| Version::new(v).unwrap()),
+            channel: channel.map(|c| Channel::new(c).unwrap()),
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap()
+    .deserialized()
+    .unwrap()
+}
+
+async fn blob(look: &Client, digest: &Digest) -> Vec<u8> {
+    let args = methods::GetArgs {
+        digest: digest.clone(),
+        offset: None,
+    };
+    let mut io = look
+        .open(methods::GET, Value::serialized(&args).unwrap())
+        .await
+        .unwrap();
+    io.send.shutdown().await.unwrap();
+    let mut out = Vec::new();
+    io.recv.read_to_end(&mut out).await.unwrap();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_publishes_its_candidates() {
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        let io = open(&h.person, "1.0").await.unwrap();
+        let events = converse(io, &["one", "fail now", "same", "two"]).await;
+        let step = |s: &str| Event::Step(s.into());
+        let say = |s: &str| Event::Say(s.into());
+        let mut expect = vec![
+            step("writing"),
+            say("wrote one"),
+            step("building"),
+            step("publishing"),
+        ];
+        let Event::Candidate(first) = &events[4] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (first.version.as_str(), first.channel.as_str()),
+            ("1.0+p1", "preview")
+        );
+        assert_eq!(events[..4], expect[..]);
+        expect = vec![step("writing"), say("wrote fail now"), step("building")];
+        assert_eq!(events[5..8], expect[..]);
+        assert!(
+            matches!(&events[8], Event::Failed(why) if why.contains("copied")),
+            "{events:?}"
+        );
+        // "same" changes nothing beyond the failed attempt's own change,
+        // which is still in the tree; so it builds and fails again.
+        let rest = &events[9..];
+        let Some(Event::Candidate(second)) = rest.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(second.version, "1.0+p2");
+
+        // Published, `preview` on the last, and the record holds every request.
+        let at_preview = manifest_at(&h.look, None, Some("preview")).await;
+        assert_eq!(at_preview.version, "1.0+p2");
+        let m = kuri_pub::Manifest::from_value(at_preview.manifest).unwrap();
+        let Some(Origin::Patch { base, patch, .. }) = m.origin() else {
+            panic!()
+        };
+        let base_reply = manifest_at(&h.look, Some("1.0"), None).await;
+        assert_eq!(base, &base_reply.digest.known().unwrap());
+        let record = PatchRecord::decode(&blob(&h.look, patch).await).unwrap();
+        assert_eq!(record.intent, ["one", "fail now", "same", "two"]);
+        assert_eq!(
+            blob(&h.look, &m.files()[0].digest).await,
+            b"one\nfail now\nsame\ntwo"
+        );
+        assert_eq!(&second.manifest.known().unwrap(), m.digest());
+    })
+    .await
+    .expect("within patience");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_chat_refuses() {
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        let code = |e| fault_of(e).code;
+        assert_eq!(
+            code(open(&h.person, "2.0").await.err().unwrap()),
+            Code::NotFound
+        );
+        assert_eq!(
+            code(open(&h.person, "0.9").await.err().unwrap()),
+            Code::NotPatchable
+        );
+        let bad = h
+            .person
+            .open(chat::CHAT, Value::serialized(&("x",)).unwrap())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(code(bad), Code::BadName);
+        assert!(matches!(
+            h.person.call(chat::CHAT, Value::Null).await,
+            Err(CallError::Fault(_))
+        ));
+
+        // One conversation at a time; the next may open once it ends.
+        let first = open(&h.person, "1.0").await.unwrap();
+        assert_eq!(
+            code(open(&h.person, "1.0").await.err().unwrap()),
+            Code::Busy
+        );
+        converse(first, &[]).await;
+        let again = open(&h.person, "1.0").await.unwrap();
+        converse(again, &[]).await;
+    })
+    .await
+    .expect("within patience");
+}

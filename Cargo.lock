@@ -1828,12 +1828,15 @@ name = "kuri-pub-build"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "kuri-link",
  "kuri-pub",
+ "kuri-pub-depot",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "similar",
  "tempfile",
+ "tokio",
  "toml",
 ]
 

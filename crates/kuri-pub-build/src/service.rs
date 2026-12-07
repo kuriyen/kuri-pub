@@ -1,0 +1,335 @@
+//! The Kuri Link app `pub-build` (builder.md, "The conversation"): one
+//! method, `chat`, opened on one version. The person's words come in; the
+//! agent's words, progress, and each candidate or failure go out.
+//!
+//! A conversation is three tasks: one reads the person's words, one works
+//! through them in order, and one writes the events. Through a relay and a
+//! facade a broken stream arrives as an ordinary end, so the end of the
+//! person's side is taken as "done" either way: no more words are read,
+//! the words already received are worked through to their candidates or
+//! failures, and the conversation closes.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
+use kuri_pub::{Channel, Code, Fault, Manifest, Origin};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use crate::blobs::Blobs;
+use crate::candidate::next_version;
+use crate::depot::{Depot, MAX_SOURCE};
+use crate::work::{Agent, Outcome, Sandbox, Work};
+
+/// Makes the agent and the sandbox for each attempt.
+pub trait Tools: Send + Sync + 'static {
+    /// The agent, for one attempt.
+    fn agent(&self) -> Box<dyn Agent + Send>;
+    /// The sandbox, for one attempt.
+    fn sandbox(&self) -> Box<dyn Sandbox + Send>;
+}
+
+/// What a builder needs.
+pub struct Settings {
+    /// Where conversations and blobs are kept.
+    pub state: PathBuf,
+    /// The channel moved to each candidate: `preview`.
+    pub channel: Channel,
+    /// The agent and the sandbox.
+    pub tools: Arc<dyn Tools>,
+}
+
+/// The app `pub-build`. Cheap to clone; every clone is the same builder.
+#[derive(Clone)]
+pub struct Builder {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    settings: Settings,
+    depot: Mutex<Option<Depot>>,
+    busy: AtomicBool,
+    opened: AtomicU64,
+}
+
+fn failed(f: Fault) -> AppError {
+    AppError::Failed(f.to_string())
+}
+
+/// Holds the builder's one conversation; let go when dropped.
+struct Busy(Arc<Inner>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Builder {
+    /// A builder with no depot yet: it refuses every conversation with
+    /// `storage` until [`Builder::reach`] hands it one.
+    pub fn new(settings: Settings) -> Builder {
+        Builder {
+            inner: Arc::new(Inner {
+                settings,
+                depot: Mutex::new(None),
+                busy: AtomicBool::new(false),
+                opened: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    /// Uses `depot` from now on: a client of `pub` through the gateway.
+    pub fn reach(&self, depot: Depot) {
+        *self.inner.depot.lock().unwrap_or_else(|p| p.into_inner()) = Some(depot);
+    }
+
+    fn depot(&self) -> Result<Depot, Fault> {
+        self.inner
+            .depot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or_else(|| Fault::new(Code::Storage, "this builder has not reached a depot yet"))
+    }
+
+    /// Everything `chat` checks before it accepts: the version, that it can
+    /// be patched, and its source, fetched.
+    async fn open(&self, args: Value) -> Result<(Work, Depot, Busy), Fault> {
+        let args: ChatArgs = args
+            .deserialized()
+            .map_err(|e| Fault::new(Code::BadName, format!("chat: {e}")))?;
+        if self
+            .inner
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(Fault::new(
+                Code::Busy,
+                "the builder holds a conversation already",
+            ));
+        }
+        let busy = Busy(self.inner.clone());
+        let depot = self.depot()?;
+        let base = depot
+            .manifest(&args.kind, &args.name, &args.version)
+            .await?;
+        let source = match base.origin() {
+            Some(Origin::Build { source } | Origin::Patch { source, .. }) => source.clone(),
+            _ => {
+                return Err(Fault::new(
+                    Code::NotPatchable,
+                    format!("{} {} has no source to change", args.name, args.version),
+                ));
+            }
+        };
+        // The first candidate's version must fit; later ones are checked as
+        // they come, against what is published then.
+        next_version(base.version(), &Default::default())?;
+        let state = &self.inner.settings.state;
+        let blobs = Blobs::new(&state.join("blobs"))
+            .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
+        if !blobs.path(&source).exists() {
+            depot.fetch(&source, MAX_SOURCE, &blobs).await?;
+        }
+        let n = self.inner.opened.fetch_add(1, Ordering::SeqCst);
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let dir = state.join("conversations").join(format!("{ms}-{n}"));
+        std::fs::create_dir_all(dir.parent().unwrap())
+            .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
+        let work = Work::open(&dir, blobs, base)?;
+        Ok((work, depot, busy))
+    }
+}
+
+impl Service for Builder {
+    fn call(
+        self: Arc<Self>,
+        _caller: Caller,
+        method: String,
+        _args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move { Err(AppError::NoSuchMethod(method)) })
+    }
+
+    fn accept_open(
+        self: Arc<Self>,
+        _caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<OpenHandler, AppError>> {
+        Box::pin(async move {
+            if method != chat::CHAT {
+                return Err(AppError::NoSuchMethod(method));
+            }
+            let (work, depot, busy) = self.open(args).await.map_err(failed)?;
+            let inner = self.inner.clone();
+            let run: OpenHandler =
+                Box::new(move |io| Box::pin(converse(io, work, depot, inner, busy)));
+            Ok(run)
+        })
+    }
+
+    fn method_names(&self) -> Vec<String> {
+        vec![chat::CHAT.to_owned()]
+    }
+}
+
+/// Runs one conversation to its end.
+async fn converse(io: Duplex, work: Work, depot: Depot, inner: Arc<Inner>, busy: Busy) {
+    let Duplex { send, recv } = io;
+    let (said_tx, said_rx) = mpsc::unbounded_channel::<String>();
+    let (event_tx, event_rx) = mpsc::unbounded_channel::<Event>();
+    let read = read_words(recv, said_tx);
+    let work_through = work_through(said_rx, event_tx, work, depot, inner);
+    let write = write_events(send, event_rx);
+    tokio::join!(read, work_through, write);
+    drop(busy);
+}
+
+/// Reads the person's words until their side ends or breaks a rule.
+async fn read_words(
+    mut recv: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+    said: mpsc::UnboundedSender<String>,
+) {
+    let mut items = Items::new();
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = match recv.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        items.push(&buf[..n]);
+        loop {
+            match items.take_item() {
+                Ok(Some(value)) => match Message::read(&value) {
+                    Ok(Some(m)) => {
+                        if said.send(m.say).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => return,
+                },
+                Ok(None) => break,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// Works through what the person said, in order, one attempt each.
+async fn work_through(
+    mut said: mpsc::UnboundedReceiver<String>,
+    events: mpsc::UnboundedSender<Event>,
+    mut work: Work,
+    depot: Depot,
+    inner: Arc<Inner>,
+) {
+    let settings = &inner.settings;
+    while let Some(words) = said.recv().await {
+        let base = work.base().clone();
+        let version = match depot.versions(base.kind(), base.name()).await {
+            Ok(taken) => next_version(base.version(), &taken),
+            Err(f) => Err(f),
+        };
+        let version = match version {
+            Ok(v) => v,
+            Err(f) => {
+                let _ = events.send(Event::Failed(f.to_string()));
+                continue;
+            }
+        };
+        let (agent, sandbox) = (settings.tools.agent(), settings.tools.sandbox());
+        let tx = events.clone();
+        let ran = tokio::task::spawn_blocking(move || {
+            let (mut agent, mut sandbox) = (agent, sandbox);
+            let outcome = work.attempt(&words, &version, &mut *agent, &mut *sandbox, &mut |e| {
+                let _ = tx.send(e);
+            });
+            (work, outcome)
+        })
+        .await;
+        let outcome;
+        (work, outcome) = match ran {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _ = events.send(Event::Failed(format!("the builder failed: {e}")));
+                return;
+            }
+        };
+        match outcome {
+            Ok(Outcome::Made(made)) => {
+                let _ = events.send(Event::Step("publishing".into()));
+                match publish(
+                    &depot,
+                    &work,
+                    &made.manifest,
+                    &made.blobs,
+                    &settings.channel,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        let _ = events.send(Event::candidate(
+                            made.manifest.version(),
+                            made.manifest.digest(),
+                            &made.patch,
+                            settings.channel.as_str(),
+                        ));
+                    }
+                    Err(f) => {
+                        let _ = events.send(Event::Failed(format!("publishing: {f}")));
+                    }
+                }
+            }
+            Ok(Outcome::Unchanged) => {
+                let _ = events.send(Event::Step("unchanged".into()));
+            }
+            Ok(Outcome::Failed(why)) => {
+                let _ = events.send(Event::Failed(why));
+            }
+            Err(e) => {
+                let _ = events.send(Event::Failed(format!("the builder failed: {e}")));
+                return;
+            }
+        }
+    }
+}
+
+async fn publish(
+    depot: &Depot,
+    work: &Work,
+    manifest: &Manifest,
+    blobs: &[kuri_pub::Digest],
+    channel: &Channel,
+) -> Result<(), Fault> {
+    depot.put_missing(work.blobs(), blobs).await?;
+    depot.publish(manifest).await?;
+    depot.move_channel(manifest, channel).await
+}
+
+/// Writes the events as they come, and ends the builder's side after the
+/// last.
+async fn write_events(
+    mut send: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+    mut events: mpsc::UnboundedReceiver<Event>,
+) {
+    while let Some(event) = events.recv().await {
+        let Ok(bytes) = event.encode() else { continue };
+        if send.write_all(&bytes).await.is_err() {
+            // The person's side is gone; the work goes on to its end, and
+            // its result is where any front end finds it.
+            while events.recv().await.is_some() {}
+            return;
+        }
+    }
+    let _ = send.shutdown().await;
+}

@@ -10,10 +10,12 @@
 pub mod agent;
 pub mod blobs;
 pub mod candidate;
+pub mod depot;
 pub mod diff;
 pub mod proc;
 #[cfg(unix)]
 pub mod proxy;
 pub mod recipe;
 pub mod sandbox;
+pub mod service;
 pub mod work;

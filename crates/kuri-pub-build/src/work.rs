@@ -170,6 +170,16 @@ impl Work {
         self.dir.join("work")
     }
 
+    /// The version the conversation opened.
+    pub fn base(&self) -> &Manifest {
+        &self.base
+    }
+
+    /// Where the candidate's blobs are kept.
+    pub fn blobs(&self) -> &Blobs {
+        &self.blobs
+    }
+
     /// Every request so far.
     pub fn intent(&self) -> &[String] {
         &self.intent
