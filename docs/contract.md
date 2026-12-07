@@ -190,7 +190,7 @@ Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
-The builder's app, `pub-build`, has codes of its own; builder.md lists them.
+The builder's app, `pub-build`, has codes of its own, `not_patchable` and `busy`; builder.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
 
 A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 

@@ -74,7 +74,7 @@ base, and prepares from that. The builder only ever calls `build`.
 
 ## The conversation
 
-`open chat`
+`open chat` on the app `pub-build`
 
 | Args | Client → server | Server → client |
 |---|---|---|
@@ -83,9 +83,14 @@ base, and prepares from that. The builder only ever calls `build`.
 Faults at accept: `bad_name`, `not_found`, `not_patchable`, `busy`.
 
 **Framing.** Each direction is a CBOR sequence (RFC 8742): items back to
-back, each a map, each at most 64 KiB encoded. A `say` holds at most 16 KiB
-of text. A reader ignores keys it does not know, and an event none of whose
-keys it knows; so events can be added without breaking an older front end.
+back, each a map inside the manifest's encoding subset (contract.md §2),
+each at most 64 KiB encoded. A `say` holds at most 16 KiB of text; the
+builder cuts longer words of the agent's into several. A reader ignores
+keys it does not know, and an item none of whose keys it knows; so items
+can be added without breaking an older reader. An event with more than one
+key the reader knows is refused, and so is any item that breaks these
+rules: the stream cannot refuse one item and go on, so the reader stops
+there, and the conversation ends. `kuri_pub::chat` is this section in code.
 
 Events (one key each):
 - `{say: text}`: the agent's words to the person.

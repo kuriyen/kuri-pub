@@ -141,6 +141,22 @@ pub fn decode(bytes: &[u8]) -> Result<Value, SubsetError> {
     Ok(value)
 }
 
+/// Reads the first value inside the subset from `bytes`, for a sequence of
+/// values back to back (RFC 8742), and says how many bytes it took. `None`
+/// when the bytes end inside that value, so more are needed.
+pub fn decode_first(bytes: &[u8]) -> Result<Option<(Value, usize)>, SubsetError> {
+    let mut r = Reader { bytes, at: 0 };
+    match r.value(0) {
+        Ok(value) => Ok(Some((value, r.at))),
+        Err(e) if e == CUT_SHORT => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The bytes end inside a value: from [`decode`], a fault; from
+/// [`decode_first`], a call for more.
+const CUT_SHORT: &str = "the bytes end inside a value";
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -152,7 +168,7 @@ impl Reader<'_> {
             .ok()
             .and_then(|n| self.at.checked_add(n))
             .filter(|end| *end <= self.bytes.len())
-            .ok_or("the bytes end inside a value")?;
+            .ok_or(CUT_SHORT)?;
         let s = &self.bytes[self.at..end];
         self.at = end;
         Ok(s)

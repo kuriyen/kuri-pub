@@ -33,6 +33,7 @@
 #![warn(missing_docs)]
 
 pub mod cbor;
+pub mod chat;
 pub mod digest;
 pub mod fault;
 pub mod manifest;

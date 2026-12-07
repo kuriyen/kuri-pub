@@ -45,13 +45,18 @@ pub enum Code {
     Storage,
     /// `deliver` was asked of a depot that has no share to deliver to.
     NoShare,
+    /// From `pub-build`: the version cannot be patched, having no source,
+    /// or its next candidate's version would be too long (builder.md).
+    NotPatchable,
+    /// From `pub-build`: the builder already holds a conversation.
+    Busy,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 13] = [
+pub const CODES: [Code; 15] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -65,6 +70,8 @@ pub const CODES: [Code; 13] = [
     Code::UnsupportedAlg,
     Code::Storage,
     Code::NoShare,
+    Code::NotPatchable,
+    Code::Busy,
 ];
 
 impl Code {
@@ -84,6 +91,8 @@ impl Code {
             Code::UnsupportedAlg => "unsupported_alg",
             Code::Storage => "storage",
             Code::NoShare => "no_share",
+            Code::NotPatchable => "not_patchable",
+            Code::Busy => "busy",
             Code::Unknown(code) => code,
         }
     }

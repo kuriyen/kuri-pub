@@ -1,0 +1,283 @@
+//! The builder's conversation (builder.md, "The conversation"): the Kuri
+//! Link app [`APP`], its one method [`CHAT`], and the items each side sends.
+//!
+//! Each direction of the stream is a CBOR sequence (RFC 8742): items back to
+//! back, each a map inside the manifest's subset, each at most [`MAX_ITEM`]
+//! bytes encoded. The front end sends [`Message`]s; the builder sends
+//! [`Event`]s. A reader ignores keys it does not know, and an item none of
+//! whose keys it knows, so either side can add to what it sends without
+//! breaking an older reader.
+//!
+//! A broken item ends the conversation: the stream has no way to refuse one
+//! and go on, so reading fails with a [`ChatError`] and the reader stops.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use ciborium::Value;
+use serde::{Deserialize, Serialize};
+
+use crate::cbor;
+use crate::digest::{Digest, ReportedDigest};
+use crate::names::{Kind, Name, Version};
+
+/// The Kuri Link app a builder serves.
+pub const APP: &str = "pub-build";
+
+/// The method that opens a conversation about one version: `open`, with
+/// [`ChatArgs`].
+pub const CHAT: &str = "chat";
+
+/// The largest item, encoded, in either direction.
+pub const MAX_ITEM: usize = 64 * 1024;
+
+/// The most text one `say` holds, in bytes of UTF-8.
+pub const MAX_SAY: usize = 16 * 1024;
+
+/// The arguments of [`CHAT`]: the version the conversation changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatArgs {
+    /// Its kind.
+    pub kind: Kind,
+    /// Its name.
+    pub name: Name,
+    /// Its version.
+    pub version: Version,
+}
+
+/// Why a conversation's stream cannot be read on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatError(pub String);
+
+impl fmt::Display for ChatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "conversation: {}", self.0)
+    }
+}
+
+impl std::error::Error for ChatError {}
+
+fn err(why: impl Into<String>) -> ChatError {
+    ChatError(why.into())
+}
+
+/// What the front end sends: the person's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    /// At most [`MAX_SAY`] bytes.
+    pub say: String,
+}
+
+/// A published candidate, as an [`Event::Candidate`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    /// Its version, as the builder reports it.
+    pub version: String,
+    /// Its manifest's digest.
+    pub manifest: ReportedDigest,
+    /// The digest of its patch record.
+    pub patch: ReportedDigest,
+    /// The channel the builder moved to it.
+    pub channel: String,
+}
+
+/// What the builder sends. Each is a map of one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The agent's words to the person, at most [`MAX_SAY`] bytes.
+    Say(String),
+    /// What the builder is doing (`writing`, `building`, `testing`,
+    /// `publishing`), for a progress line.
+    Step(String),
+    /// A candidate was published, and the builder moved its channel to it.
+    Candidate(Candidate),
+    /// The build or the test failed; the conversation goes on.
+    Failed(String),
+}
+
+impl Message {
+    /// The item that carries it, or an error if the text is too long.
+    pub fn encode(&self) -> Result<Vec<u8>, ChatError> {
+        say_fits(&self.say)?;
+        item(&[("say", Value::Text(self.say.clone()))])
+    }
+
+    /// Reads a message; `None` for an item without a `say`, which a newer
+    /// front end may send.
+    pub fn read(value: &Value) -> Result<Option<Message>, ChatError> {
+        let map = keys(value)?;
+        match map.get("say") {
+            None => Ok(None),
+            Some(Value::Text(say)) => {
+                say_fits(say)?;
+                Ok(Some(Message { say: say.clone() }))
+            }
+            Some(_) => Err(err("say is not text")),
+        }
+    }
+}
+
+/// Text longer than a `say` holds, cut into pieces that each do, at
+/// character boundaries.
+pub fn say_pieces(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while rest.len() > MAX_SAY {
+        let mut at = MAX_SAY;
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        pieces.push(&rest[..at]);
+        rest = &rest[at..];
+    }
+    if !rest.is_empty() || pieces.is_empty() {
+        pieces.push(rest);
+    }
+    pieces
+}
+
+impl Event {
+    /// The candidate event for a published version.
+    pub fn candidate(version: &Version, manifest: &Digest, patch: &Digest, channel: &str) -> Event {
+        Event::Candidate(Candidate {
+            version: version.as_str().to_owned(),
+            manifest: manifest.clone().into(),
+            patch: patch.clone().into(),
+            channel: channel.to_owned(),
+        })
+    }
+
+    /// The item that carries it, or an error if it is too large.
+    pub fn encode(&self) -> Result<Vec<u8>, ChatError> {
+        match self {
+            Event::Say(text) => {
+                say_fits(text)?;
+                item(&[("say", Value::Text(text.clone()))])
+            }
+            Event::Step(text) => item(&[("step", Value::Text(text.clone()))]),
+            Event::Failed(text) => item(&[("failed", Value::Text(text.clone()))]),
+            Event::Candidate(c) => {
+                let value = Value::serialized(c).map_err(|e| err(e.to_string()))?;
+                item(&[("candidate", value)])
+            }
+        }
+    }
+
+    /// Reads an event; `None` for one none of whose keys this reader knows.
+    /// An item with more than one key it knows is refused: an event is one
+    /// key, and a reader must not pick among them.
+    pub fn read(value: &Value) -> Result<Option<Event>, ChatError> {
+        let map = keys(value)?;
+        let known: Vec<&str> = ["say", "step", "candidate", "failed"]
+            .into_iter()
+            .filter(|k| map.contains_key(k))
+            .collect();
+        let [key] = known[..] else {
+            return match known.len() {
+                0 => Ok(None),
+                _ => Err(err(format!("an event with the keys {known:?}, not one"))),
+            };
+        };
+        let v = map[key];
+        let text = || match v {
+            Value::Text(t) => Ok(t.clone()),
+            _ => Err(err(format!("{key} is not text"))),
+        };
+        Ok(Some(match key {
+            "say" => {
+                let t = text()?;
+                say_fits(&t)?;
+                Event::Say(t)
+            }
+            "step" => Event::Step(text()?),
+            "failed" => Event::Failed(text()?),
+            _ => Event::Candidate(
+                v.deserialized()
+                    .map_err(|e| err(format!("candidate: {e}")))?,
+            ),
+        }))
+    }
+}
+
+fn say_fits(text: &str) -> Result<(), ChatError> {
+    if text.len() > MAX_SAY {
+        return Err(err(format!(
+            "a say of {} bytes, over {MAX_SAY}",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
+fn item(entries: &[(&str, Value)]) -> Result<Vec<u8>, ChatError> {
+    let map = Value::Map(
+        entries
+            .iter()
+            .map(|(k, v)| (Value::Text((*k).to_owned()), v.clone()))
+            .collect(),
+    );
+    let bytes = cbor::encode(&map).map_err(err)?;
+    if bytes.len() > MAX_ITEM {
+        return Err(err(format!(
+            "an item of {} bytes, over {MAX_ITEM}",
+            bytes.len()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn keys(value: &Value) -> Result<BTreeMap<&str, &Value>, ChatError> {
+    let Value::Map(entries) = value else {
+        return Err(err("an item that is not a map"));
+    };
+    Ok(entries
+        .iter()
+        .filter_map(|(k, v)| k.as_text().map(|k| (k, v)))
+        .collect())
+}
+
+/// Cuts a received byte stream into items. Feed it what arrives with
+/// [`Items::push`]; take whole items with [`Items::take_item`].
+#[derive(Debug, Default)]
+pub struct Items {
+    buf: Vec<u8>,
+}
+
+impl Items {
+    /// An empty reader.
+    pub fn new() -> Items {
+        Items::default()
+    }
+
+    /// Adds bytes as they arrive.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The next whole item, `None` if more bytes are needed, or an error if
+    /// what arrived is not an item or is longer than [`MAX_ITEM`].
+    pub fn take_item(&mut self) -> Result<Option<Value>, ChatError> {
+        // Look no further than one item may reach, so a length that claims
+        // more than that is refused rather than waited for.
+        let window = &self.buf[..self.buf.len().min(MAX_ITEM)];
+        match cbor::decode_first(window).map_err(err)? {
+            Some((value, used)) => {
+                self.buf.drain(..used);
+                Ok(Some(value))
+            }
+            None if window.len() == MAX_ITEM => {
+                Err(err(format!("an item longer than {MAX_ITEM} bytes")))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Whether bytes of an unfinished item are held: at the end of the
+    /// stream, that item was cut short.
+    pub fn is_partial(&self) -> bool {
+        !self.buf.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;
