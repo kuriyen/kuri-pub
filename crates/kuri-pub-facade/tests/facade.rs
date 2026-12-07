@@ -29,6 +29,17 @@ fn loopback() -> SocketAddr {
 
 /// A node at `at` serving `service` as `pub` to the holder of `admits` alone.
 async fn serving(service: impl Service, admits: PeerId, key: NodeKey, at: SocketAddr) -> Node {
+    try_serving(service, admits, key, at)
+        .await
+        .expect("the node binds")
+}
+
+async fn try_serving(
+    service: impl Service,
+    admits: PeerId,
+    key: NodeKey,
+    at: SocketAddr,
+) -> Result<Node, kuri_link::Error> {
     Node::builder()
         .secret_key(key)
         .relays(Relays::None)
@@ -37,7 +48,6 @@ async fn serving(service: impl Service, admits: PeerId, key: NodeKey, at: Socket
         .serve(kuri_pub::APP, service)
         .bind()
         .await
-        .expect("the node binds")
 }
 
 /// A client with `key` of `pub` on `node`, and the client's own node.
@@ -58,9 +68,9 @@ async fn client_of(node: &Node, key: NodeKey) -> (Node, Client) {
 
 /// A depot on `dir`, as `key`, for the facade with `facade`'s key.
 ///
-/// A depot shut down a moment ago may still hold `dir`: its node's
-/// shutdown returns before the task serving a stream has dropped the
-/// depot, and the store is free only then. A depot's host restarting is a
+/// A depot shut down a moment ago may still hold `dir`, and its address:
+/// its node's shutdown returns before the task serving a stream has
+/// dropped the depot, and the store and the socket are free only then. A depot's host restarting is a
 /// new process, which never sees this; a test reopening the store in the
 /// same process waits for it.
 async fn depot_node(dir: &Path, facade: &NodeKey, key: NodeKey, at: SocketAddr) -> Node {
@@ -76,7 +86,17 @@ async fn depot_node(dir: &Path, facade: &NodeKey, key: NodeKey, at: SocketAddr) 
             opened => break opened.expect("the depot opens"),
         }
     };
-    serving(DepotService(Arc::new(depot)), facade.public(), key, at).await
+    // Its port, too, is free only once the node shut down a moment ago has
+    // let go of its socket.
+    let service = DepotService(Arc::new(depot));
+    loop {
+        match try_serving(service.clone(), facade.public(), key.clone(), at).await {
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(25)).await
+            }
+            bound => break bound.expect("the node binds"),
+        }
+    }
 }
 
 /// A facade's node, the facade on it reaching the depot at `depot`, and a
