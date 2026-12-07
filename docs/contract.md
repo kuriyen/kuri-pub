@@ -90,15 +90,42 @@ read a patch record, which is small, to check what it names (below).
   a published version leads to can be reached from the index, which is what
   a later collection (§5) walks.
 - **A source tree** is a POSIX tar (ustar, uncompressed) of the tree,
-  written so that the same tree always gives the same digest: entries in
-  bytewise order of their paths, regular files and directories only, mode
-  `0644` or `0755`, owner and group 0 with empty names, modification time
-  0. Paths follow the manifest's path rule, and must also fit ustar's own
-  fields (a name of at most 100 bytes after a prefix of at most 155): a
-  tree with a longer path is refused when the tree is made, not encoded
-  some other way. A symbolic link, device or other special file in the
-  tree is refused, never followed. At the root of the tree a recipe,
-  `kuri-pub.build`, says how to build it (builder.md).
+  written so that the same tree always gives the same bytes, and so the
+  same digest. Another implementation that follows this list gives the
+  same bytes as `kuri_pub::tree`:
+  - **Entries.** Every regular file and every directory under the root,
+    empty directories included; not the root itself. A symbolic link,
+    device or other special file in the tree is refused, never followed.
+    At the root a recipe, `kuri-pub.build`, says how to build the tree
+    (builder.md).
+  - **Paths.** Relative to the root, `/` between segments, following the
+    manifest's path rule; no two of them, files or directories, the same
+    once lowercased. A directory's name is its path with a `/` after it.
+  - **Order.** Bytewise order of paths, a directory's compared without
+    its `/`, so a directory comes before what it holds.
+  - **Name and prefix.** A name of at most 100 bytes goes whole in the
+    name field, the prefix field empty. A longer one is split at the last
+    `/` (for a directory, not its own) that leaves a non-empty prefix of
+    at most 155 bytes and a name of at most 100; the `/` itself is in
+    neither field. A name with no such split is refused when the tree is
+    made, not encoded some other way.
+  - **Header fields.** Text fields are padded with NUL to their width.
+    Numeric fields are octal, zero-padded to their width less one byte,
+    then a NUL: mode `0000755` for a directory and for a file any of whose
+    execute bits is set, `0000644` for any other file; owner and group
+    `0000000`; size in 11 digits, 0 for a directory; modification time
+    `00000000000`; device major and minor `0000000`. Type `0` for a file,
+    `5` for a directory. Link name, owner name and group name empty. Magic
+    `ustar` and a NUL, version `00`. Every byte not named is zero.
+  - **Checksum.** The sum of the header's 512 bytes, unsigned, taken with
+    the checksum field as 8 spaces; written as 6 octal digits, a NUL and a
+    space.
+  - **Content.** A file's bytes follow its header, padded with zero bytes
+    to a multiple of 512. The archive ends with two zero blocks of 512
+    bytes, and nothing after them.
+
+  The tree is read back only in this form: an archive that differs from
+  it in any byte is refused, not repaired.
 - **A patch record** is a CBOR map, encoded as a manifest is (§2, the
   encoding subset and the canonical form), stored as a blob:
 
