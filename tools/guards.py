@@ -251,6 +251,8 @@ M = [
  ("follow: a list is refused", "follow.rs", "        if m.files().is_empty() {", "        if false {", 4),
  ("follow config: roots distinct", "config.rs", "            if follows.iter().any(|o| o.root == root) {", "            if false {", 4),
  ("follow program: a used ticket is removed", "bin/kuri-pub-follow.rs", "                keep(&home_file, &addr)?;\n                used(&path)?;", "                keep(&home_file, &addr)?;", 4),
+ ("channel program: the current is marked", "bin/kuri-pub-channel.rs", "let mark = if Some(&v) == at.as_ref() { \" <-\" } else { \"\" };", "let mark = \"\";", 3),
+ ("channel program: expects where it looked", "bin/kuri-pub-channel.rs", "let expect = Some(now.as_ref().and_then(|f| f.seq).unwrap_or(0));", "let expect = Some(0);", 3),
  ("service: one conversation at a time", "service.rs", "            .is_err()\n        {\n            return Err(Fault::new(\n                Code::Busy,", "            .is_err() && false\n        {\n            return Err(Fault::new(\n                Code::Busy,", 2),
  ("service: preview moves", "service.rs", "    depot.set_channel(manifest, channel, None).await?;\n", "", 2),
  ("client: a fetch resumes", "lib.rs", "                offset: Some(have),", "                offset: Some(0),", 3),

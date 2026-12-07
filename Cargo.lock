@@ -1891,6 +1891,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuri-pub-follow"
+version = "0.0.0"
+dependencies = [
+ "kuri-link",
+ "kuri-pub",
+ "kuri-pub-client",
+ "kuri-pub-depot",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

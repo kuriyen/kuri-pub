@@ -112,7 +112,16 @@ impl Pub {
 
     /// Every version the name has.
     pub async fn versions(&self, kind: &Kind, name: &Name) -> Result<BTreeSet<String>, Fault> {
-        let mut all = BTreeSet::new();
+        Ok(self
+            .versions_in_order(kind, name)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
+    /// Every version the name has, in the order they were published.
+    pub async fn versions_in_order(&self, kind: &Kind, name: &Name) -> Result<Vec<String>, Fault> {
+        let mut all = Vec::new();
         let mut after = None;
         loop {
             let page: VersionsPage = self
