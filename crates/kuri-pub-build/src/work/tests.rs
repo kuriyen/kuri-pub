@@ -796,3 +796,35 @@ fn a_directory_in_the_recipes_place_fails_the_attempt_only() {
     );
     assert!(why.contains("touches"), "{why}");
 }
+
+#[test]
+fn a_base_whose_recipe_is_a_directory_fails_each_attempt_only() {
+    let f = fixture(true);
+    // The base's source, again, with a directory in the recipe's place.
+    let src = f.root.join("odd");
+    fs::create_dir_all(src.join(RECIPE)).unwrap();
+    fs::write(src.join(RECIPE).join("x"), "x").unwrap();
+    fs::write(src.join("page.txt"), "old\n").unwrap();
+    let mut packed = Vec::new();
+    tree::write(&src, &|_, _| false, &mut packed).unwrap();
+    let (source, _) = f.blobs.add(&packed).unwrap();
+    let base = ManifestBuilder::new(f.base.kind(), f.base.name(), &v("1.0"))
+        .file("index.txt", &Digest::sha256(b"old\n"), 4)
+        .origin(&Origin::Build { source })
+        .build()
+        .unwrap();
+    let mut work = Work::open(&f.root.join("conv2"), f.blobs.clone(), base).unwrap();
+    for said in ["a", "b"] {
+        let why = failed(
+            work.attempt(
+                said,
+                &v("1.0+p1"),
+                &mut Fake(set_page("new\n")),
+                &mut copy(),
+                &mut |_| {},
+            )
+            .unwrap(),
+        );
+        assert!(why.contains("cannot be read"), "{why}");
+    }
+}

@@ -285,6 +285,7 @@ M = [
  ("credentials: a key file not JSON", "secrets.rs", "                    .map(str::to_owned),", "                    .map(str::to_owned)\n                    .filter(|_| false),", 2),
  ("credentials: not in a failure's reason", "work.rs", "            Outcome::Failed(why) if secrets.found_in(why.as_bytes()) => {", "            Outcome::Failed(why) if why.is_empty() => {", 2),
  ("work: a recipe that cannot be read is a change", "work.rs", "            Err(e) => Some(Err(e.kind())),", "            Err(e) => panic!(\"{e}\"),", 2),
+ ("work: a recipe that is a directory fails the attempt", "work.rs", "            Err(e) => Err(format!(\"{RECIPE} cannot be read: {e}\")),", "            Err(e) => return Err(e.into()),", 2),
  ("work: the recipe is the base's", "work.rs", "        if theirs != base {", "        if false {", 2),
  ("work: a packed tree has a bound", "work.rs", "        if (self.bytes.len() + b.len()) as u64 > self.max {", "        if false {", 2),
  ("proxy: the most connections", "proxy.rs", "                if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {", "                if false {", 2),

@@ -360,7 +360,9 @@ impl Work {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Err(format!("the tree has no {RECIPE}"))
             }
-            Err(e) => return Err(e.into()),
+            // A directory, say, which a tree may hold: the tree's fault,
+            // not the builder's, so the conversation goes on.
+            Err(e) => Err(format!("{RECIPE} cannot be read: {e}")),
         };
         let recipe = match recipe {
             Ok(r) => r,
