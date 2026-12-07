@@ -198,8 +198,16 @@ bad = []
 # A name that matches nothing would leave "all killed" true of nothing.
 for name in sorted(set(only) - {m[0] for m in M}):
     bad.append(f"{name}: no such mutation"); print("NONAME", name)
+# Every crate's tests must pass as they are: a test that is already red
+# would "kill" every mutation.
+for crate in sorted({m[4] for m in M if not only or m[0] in only}):
+    r = subprocess.run(["cargo", "test", "-q", *CRATES[crate][1]], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"the tests of {CRATES[crate][0]} fail before any mutation:\n{(r.stdout + r.stderr)[-2000:]}")
+ran = 0
 for name, f, old, new, crate in M:
     if only and name not in only: continue
+    ran += 1
     S, args = CRATES[crate]
     p = S / f; src = p.read_text()
     n = src.count(old)
@@ -213,4 +221,4 @@ for name, f, old, new, crate in M:
         else: print("killed  ", name)
     finally:
         p.write_text(src)
-print("\n".join(bad) or "all killed", f"({len(M)} mutations)")
+print("\n".join(bad) or "all killed", f"({ran} of {len(M)} mutations run)")

@@ -103,11 +103,11 @@ fn binary_files_are_named_not_carried() {
     put(b.path(), "img.png", &[0x89, 0, 2]);
     put(b.path(), "latin1.txt", &[b'a', 0xe9]);
     // Valid UTF-8, but a NUL makes it binary.
-    put(b.path(), "nul.txt", b"a\0b\n");
+    put(b.path(), "zero.txt", b"a\0b\n");
     let d = String::from_utf8(diff_trees(a.path(), b.path()).unwrap()).unwrap();
     assert!(d.contains("Binary files a/img.png and b/img.png differ\n"));
     assert!(d.contains("new file mode 100644\nBinary files /dev/null and b/latin1.txt differ\n"));
-    assert!(d.contains("Binary files /dev/null and b/nul.txt differ\n"));
+    assert!(d.contains("Binary files /dev/null and b/zero.txt differ\n"));
     assert!(!d.contains("---"));
 }
 
