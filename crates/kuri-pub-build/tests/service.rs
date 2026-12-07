@@ -51,12 +51,15 @@ impl Agent for Writer {
 }
 
 /// Copies the page to `out/index.txt`, failing if its last line starts
-/// with `fail`.
+/// with `fail`; a last line `break` is a sandbox that cannot run at all.
 struct Copy;
 
 impl Sandbox for Copy {
     fn build(&mut self, tree: &Path) -> Result<Built, String> {
         let page = fs::read_to_string(tree.join("page.txt")).unwrap();
+        if page.lines().last() == Some("break") {
+            return Err("the sandbox is not ready".into());
+        }
         fs::create_dir_all(tree.join("out")).unwrap();
         fs::write(tree.join("out/index.txt"), &page).unwrap();
         Ok(Built {
@@ -240,6 +243,17 @@ async fn open(client: &Client, version: &str) -> Result<Duplex, CallError> {
         .await
 }
 
+/// Opens a conversation once the builder is free, and ends it.
+async fn open_when_free(client: &Client) {
+    loop {
+        match open(client, "1.0").await.map_err(fault_of) {
+            Ok(io) => break drop(io),
+            Err(f) if f.code == Code::Busy => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(f) => panic!("{f}"),
+        }
+    }
+}
+
 fn fault_of(e: CallError) -> Fault {
     match e {
         CallError::Fault(f) => Fault::parse(&f.message),
@@ -357,15 +371,7 @@ async fn a_conversation_publishes_its_candidates() {
         assert_eq!(&second.manifest.known().unwrap(), m.digest());
 
         // Its trees go once it ends; the builder is free only after that.
-        loop {
-            match open(&h.person, "1.0").await.map_err(fault_of) {
-                Ok(io) => break drop(io),
-                Err(f) if f.code == Code::Busy => {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                Err(f) => panic!("{f}"),
-            }
-        }
+        open_when_free(&h.person).await;
         let conversations = h.dir.path().join("builder/conversations");
         let left: Vec<_> = fs::read_dir(&conversations).unwrap().collect();
         assert!(left.len() <= 1, "{left:?}");
@@ -408,6 +414,42 @@ async fn what_chat_refuses() {
         converse(first, &[]).await;
         let again = open(&h.person, "1.0").await.unwrap();
         converse(again, &[]).await;
+    })
+    .await
+    .expect("within patience");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_that_fails_is_not_held_by_a_person_who_stays() {
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        let mut io = open(&h.person, "1.0").await.unwrap();
+        let item = Message {
+            say: "break".into(),
+        }
+        .encode()
+        .unwrap();
+        io.send.write_all(&item).await.unwrap();
+        // The person's side stays open; the builder's ends all the same.
+        let mut items = Items::new();
+        let mut events = Vec::new();
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let n = io.recv.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            items.push(&buf[..n]);
+            while let Some(v) = items.take_item().unwrap() {
+                events.extend(Event::read(&v).unwrap());
+            }
+        }
+        assert!(
+            matches!(events.last(), Some(Event::Failed(why)) if why.contains("not ready")),
+            "{events:?}"
+        );
+        open_when_free(&h.person).await;
+        drop(io);
     })
     .await
     .expect("within patience");

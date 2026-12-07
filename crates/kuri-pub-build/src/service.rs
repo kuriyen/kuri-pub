@@ -145,7 +145,7 @@ impl Builder {
         std::fs::create_dir_all(dir.parent().unwrap())
             .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
         let work = Work::open(&dir, blobs, base).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = crate::tidy::remove(&dir);
         })?;
         Ok((work, depot, busy))
     }
@@ -195,11 +195,13 @@ async fn converse(io: Duplex, work: Work, depot: Depot, inner: Arc<Inner>, busy:
     let work_through = work_through(said_rx, event_tx, work, depot, inner);
     let write = write_events(send, event_rx);
     tokio::join!(read, work_through, write);
-    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+    let _ = tokio::task::spawn_blocking(move || crate::tidy::remove(&dir)).await;
     drop(busy);
 }
 
-/// Reads the person's words until their side ends or breaks a rule.
+/// Reads the person's words until their side ends or breaks a rule, or
+/// nothing works through them any more: a builder that failed must not
+/// stay held by a person who keeps their side open.
 async fn read_words(
     mut recv: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
     said: mpsc::UnboundedSender<String>,
@@ -207,9 +209,12 @@ async fn read_words(
     let mut items = Items::new();
     let mut buf = vec![0u8; 16 * 1024];
     loop {
-        let n = match recv.read(&mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
+        let n = tokio::select! {
+            read = recv.read(&mut buf) => match read {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            },
+            () = said.closed() => return,
         };
         items.push(&buf[..n]);
         loop {
@@ -231,6 +236,26 @@ async fn read_words(
 }
 
 /// Works through what the person said, in order, one attempt each.
+/// A `failed` event for `why`, cut to [`chat::MAX_SAY`] bytes so that it
+/// always fits its item: the head, which says what failed, and the tail,
+/// where a log says why.
+fn failure(why: String) -> Event {
+    const HEAD: usize = 2 * 1024;
+    const CUT: &str = "\n[…]\n";
+    if why.len() <= chat::MAX_SAY {
+        return Event::Failed(why);
+    }
+    let mut head = HEAD;
+    while !why.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = why.len() - (chat::MAX_SAY - HEAD - CUT.len());
+    while !why.is_char_boundary(tail) {
+        tail += 1;
+    }
+    Event::Failed(format!("{}{CUT}{}", &why[..head], &why[tail..]))
+}
+
 async fn work_through(
     mut said: mpsc::UnboundedReceiver<String>,
     events: mpsc::UnboundedSender<Event>,
@@ -248,7 +273,7 @@ async fn work_through(
         let version = match version {
             Ok(v) => v,
             Err(f) => {
-                let _ = events.send(Event::Failed(f.to_string()));
+                let _ = events.send(failure(f.to_string()));
                 continue;
             }
         };
@@ -266,7 +291,7 @@ async fn work_through(
         (work, outcome) = match ran {
             Ok(pair) => pair,
             Err(e) => {
-                let _ = events.send(Event::Failed(format!("the builder failed: {e}")));
+                let _ = events.send(failure(format!("the builder failed: {e}")));
                 return;
             }
         };
@@ -291,7 +316,7 @@ async fn work_through(
                         ));
                     }
                     Err(f) => {
-                        let _ = events.send(Event::Failed(format!("publishing: {f}")));
+                        let _ = events.send(failure(format!("publishing: {f}")));
                     }
                 }
             }
@@ -299,10 +324,10 @@ async fn work_through(
                 let _ = events.send(Event::Step("unchanged".into()));
             }
             Ok(Outcome::Failed(why)) => {
-                let _ = events.send(Event::Failed(why));
+                let _ = events.send(failure(why));
             }
             Err(e) => {
-                let _ = events.send(Event::Failed(format!("the builder failed: {e}")));
+                let _ = events.send(failure(format!("the builder failed: {e}")));
                 return;
             }
         }
@@ -328,7 +353,12 @@ async fn write_events(
     mut events: mpsc::UnboundedReceiver<Event>,
 ) {
     while let Some(event) = events.recv().await {
-        let Ok(bytes) = event.encode() else { continue };
+        // Every event the builder makes fits; one that did not would be a
+        // bug here, and the person still learns that something failed.
+        let bytes = event
+            .encode()
+            .or_else(|_| failure("an event too large to send".into()).encode());
+        let Ok(bytes) = bytes else { continue };
         if send.write_all(&bytes).await.is_err() {
             // The person's side is gone; the work goes on to its end, and
             // its result is where any front end finds it.
@@ -337,4 +367,29 @@ async fn write_events(
         }
     }
     let _ = send.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_always_fits_its_item() {
+        for why in [
+            "short".to_owned(),
+            format!("the agent stopped:\n{}", "é".repeat(40 * 1024)),
+            "x".repeat(chat::MAX_ITEM * 2),
+        ] {
+            let event = failure(why.clone());
+            event.encode().expect("it fits");
+            let Event::Failed(said) = event else { panic!() };
+            assert!(said.len() <= chat::MAX_SAY);
+            assert_eq!(said.get(..5), why.get(..5), "the head is kept");
+            assert_eq!(
+                said.get(said.len() - 4..),
+                why.get(why.len() - 4..),
+                "the tail is kept"
+            );
+        }
+    }
 }
