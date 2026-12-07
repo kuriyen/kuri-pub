@@ -1,5 +1,7 @@
 //! Where a channel points, and moving it: the way back when a kept page
-//! breaks the page that would move it back (P10 point 8).
+//! is broken. The page is where a person keeps a candidate; once a broken
+//! one is kept, the page cannot move `stable` back, so this does it from a
+//! home machine.
 //!
 //! ```text
 //! kuri-pub-channel STATE KIND NAME CHANNEL [VERSION]

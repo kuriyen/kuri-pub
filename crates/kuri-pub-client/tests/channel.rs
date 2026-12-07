@@ -1,4 +1,4 @@
-//! `kuri-pub-channel`, the way back outside the page (P10 point 8), between
+//! `kuri-pub-channel`, the way back when a kept page is broken, between
 //! a real gateway and a depot behind it: paired from a ticket once, it
 //! says where `stable` points and moves it back to the version before.
 

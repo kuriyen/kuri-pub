@@ -1,4 +1,4 @@
-// Runs kuri-pub's M1 end to end on this machine, as README.md describes: an
+// Runs kuri-pub's first milestone end to end on this machine, as README.md describes: an
 // iroh-relay that asks a kuri-link-gateway whom to carry, a depot behind the
 // gateway with a share, a publisher paired on the home network that publishes
 // two mods and a list, the page served on loopback with a strict

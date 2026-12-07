@@ -5,7 +5,7 @@
 //! sandbox are stand-in scripts named by the configuration, as the real
 //! ones are; what is real is the program, both nodes, and the gateway.
 //!
-//! The second test is the first loop's acceptance (P10 point 8) on loopback:
+//! The second test is the whole loop on loopback, ending with the way back:
 //! the page is followed at `stable` and `preview`, a candidate is asked for,
 //! looked at on `preview`, kept, and found broken, and `stable` is moved back
 //! from a home machine, outside the page.

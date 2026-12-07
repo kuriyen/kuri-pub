@@ -1,6 +1,7 @@
-//! A kuri-pub follower (P10 point 7 in zerg-docs' `architecture/kuri-pub.md`):
-//! a small resident client of `pub`, run next to a web server, that keeps
-//! what the server serves at the version a channel points at.
+//! A kuri-pub follower: a small resident client of `pub`, run next to a web
+//! server, that keeps what the server serves at the version a channel
+//! points at, so that a page built by the builder can be looked at on
+//! `preview` before it is kept, and is live on `stable` once it is.
 //!
 //! For each channel it follows, its `root` is a symbolic link the web
 //! server serves through, into `<root>.versions/<digest>`, one directory
