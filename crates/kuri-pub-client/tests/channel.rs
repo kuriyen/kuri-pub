@@ -86,6 +86,15 @@ async fn it_says_where_stable_points_and_moves_it_back() {
             .pair_gateway(&gateway.pairing().issue(at.clone(), MINUTE))
             .await
             .unwrap();
+        // Paired is not yet registered: the gateway forwards `pub` to the
+        // depot only once it is, and a phone that asks before is told the
+        // app is not served.
+        depot_node
+            .registration()
+            .expect("behind a gateway")
+            .wait_for(|r| matches!(r, kuri_link::Registration::Registered))
+            .await
+            .expect("the depot registers");
         let phone = Node::builder()
             .relays(Relays::None)
             .bind_addr(loopback())

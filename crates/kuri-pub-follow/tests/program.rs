@@ -110,6 +110,15 @@ impl Home {
             .pair_gateway(&gateway.pairing().issue(gateway_node.bound_addr(), MINUTE))
             .await
             .expect("the depot pairs as a back end");
+        // Paired is not yet registered: the gateway forwards `pub` to the
+        // depot only once it is, and a phone that asks before is told the
+        // app is not served.
+        depot_node
+            .registration()
+            .expect("behind a gateway")
+            .wait_for(|r| matches!(r, kuri_link::Registration::Registered))
+            .await
+            .expect("the depot registers");
         Home {
             phones,
             gateway_node,
