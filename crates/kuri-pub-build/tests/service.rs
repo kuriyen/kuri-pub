@@ -15,9 +15,9 @@ use kuri_pub::methods::{self, ManifestArgs, ManifestReply, PublishArgs, PutArgs,
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, ManifestBuilder, Name, Origin, PatchRecord, Version,
 };
-use kuri_pub_build::depot::Depot as DepotClient;
 use kuri_pub_build::service::{Builder, Settings, Tools};
 use kuri_pub_build::work::{Agent, Built, Sandbox};
+use kuri_pub_client::Pub as DepotClient;
 use kuri_pub_depot::{Depot, DepotService, Settings as DepotSettings};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

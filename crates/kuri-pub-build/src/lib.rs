@@ -12,7 +12,6 @@ pub mod blobs;
 pub mod candidate;
 #[cfg(unix)]
 pub mod config;
-pub mod depot;
 pub mod diff;
 pub mod proc;
 #[cfg(unix)]

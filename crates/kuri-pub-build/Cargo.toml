@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 kuri-pub = { path = "../kuri-pub" }
+kuri-pub-client = { path = "../kuri-pub-client" }
 kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
 ciborium = "0.2.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "fs", "signal"] }

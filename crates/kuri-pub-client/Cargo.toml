@@ -1,0 +1,22 @@
+[package]
+name = "kuri-pub-client"
+version = "0.0.0"
+description = "A client of the Kuri Link app `pub`, as a builder and a follower use it, and the tickets and addresses a program reaches a home's gateway by."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
+ciborium = "0.2.2"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "fs"] }
+
+[dev-dependencies]
+kuri-pub-depot = { path = "../kuri-pub-depot" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

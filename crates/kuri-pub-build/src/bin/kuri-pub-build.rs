@@ -36,13 +36,14 @@ async fn main() {
 
 #[cfg(unix)]
 mod unix {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
-    use kuri_link::{Node, PeerAddr, Registration, Relays, Ticket};
+    use kuri_link::{Node, PeerAddr, Registration, Relays};
     use kuri_pub_build::config::Config;
-    use kuri_pub_build::depot::Depot;
     use kuri_pub_build::service::Builder;
+    use kuri_pub_client::Pub;
+    use kuri_pub_client::home::{Found, find, keep, used};
 
     /// How long to wait before dialing a home that was out of reach again.
     const RETRY: Duration = Duration::from_secs(5);
@@ -158,7 +159,7 @@ mod unix {
                     match reached {
                         Ok(pub_client) => {
                             home_at = pub_client.peer_addr_updates();
-                            builder.reach(Depot(pub_client));
+                            builder.reach(Pub(pub_client));
                             eprintln!("reached {} through the gateway", kuri_pub::APP);
                         }
                         Err(e) => {
@@ -193,70 +194,6 @@ mod unix {
         node.shutdown().await;
         client.shutdown().await;
         result
-    }
-
-    /// How a peer is found at start: by a ticket to pair with it first, or
-    /// at the address kept from before.
-    enum Found {
-        Ticket(Box<Ticket>, PathBuf),
-        Kept(PeerAddr),
-    }
-
-    impl Found {
-        fn addr(&self) -> &PeerAddr {
-            match self {
-                Found::Ticket(ticket, _) => &ticket.addr,
-                Found::Kept(addr) => addr,
-            }
-        }
-    }
-
-    /// The ticket at `ticket` if there is one, since a ticket waiting there
-    /// is for pairing again; else the address kept at `file`.
-    fn find(file: &Path, ticket: &Path) -> Result<Found, String> {
-        match std::fs::read_to_string(ticket) {
-            Ok(text) => {
-                return text
-                    .trim()
-                    .parse()
-                    .map(|t| Found::Ticket(Box::new(t), ticket.to_owned()))
-                    .map_err(|e| format!("{}: {e}", ticket.display()));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", ticket.display())),
-        }
-        let text = std::fs::read_to_string(file).map_err(|e| {
-            format!(
-                "{}: {e}; leave a ticket from the gateway at {} to pair",
-                file.display(),
-                ticket.display()
-            )
-        })?;
-        text.trim()
-            .parse()
-            .map(Found::Kept)
-            .map_err(|e| format!("{}: {e}", file.display()))
-    }
-
-    /// Keeps `addr` in `file`, whole or not at all.
-    fn keep(file: &Path, addr: &PeerAddr) -> Result<(), String> {
-        let mut next = file.as_os_str().to_owned();
-        next.push(".next");
-        let next = PathBuf::from(next);
-        std::fs::write(&next, format!("{addr}\n"))
-            .and_then(|()| std::fs::rename(&next, file))
-            .map_err(|e| format!("{}: {e}", file.display()))
-    }
-
-    /// Removes a ticket that has paired: it pairs one device, once.
-    fn used(path: &Path) -> Result<(), String> {
-        std::fs::remove_file(path).map_err(|e| {
-            format!(
-                "paired, but removing the used ticket {} failed: {e}; \
-                 remove it, or the next start tries it again",
-                path.display()
-            )
-        })
     }
 
     fn registered(registration: &Registration) -> String {

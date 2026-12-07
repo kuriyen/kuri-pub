@@ -12,11 +12,40 @@ Failed appends are injected in the index's own unit tests. Nor the arm in
 `Share::place` that sends only `no_hard_links` errors to the rename: no
 filesystem a test can make refuses hard links. `no_hard_links` is tested.
 """
-import subprocess, sys, pathlib
+import os, signal, subprocess, sys, pathlib
+
+# How long one mutation's tests may take. A mutation that makes a test
+# hang is reported as such, not as killed: the test should have a time
+# limit of its own and fail.
+LIMIT = 900
+
+# A supervisor's SIGTERM (or `timeout`) must still put the mutated file
+# back: by default Python dies without running `finally`.
+def _terminated(signum, frame):
+    raise SystemExit(f"stopped by signal {signum}")
+signal.signal(signal.SIGTERM, _terminated)
+
+
+def cargo_test(args):
+    """Runs `cargo test -q ARGS` in a process group of its own, which is
+    killed whole after LIMIT seconds. Returns (exit status or None, output)."""
+    child = subprocess.Popen(["cargo", "test", "-q", *args], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        out, _ = child.communicate(timeout=LIMIT)
+        return child.returncode, out
+    except subprocess.TimeoutExpired:
+        return None, ""
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
 CRATES = {
     0: (pathlib.Path("crates/kuri-pub/src"), ["-p", "kuri-pub", "--lib"]),
     1: (pathlib.Path("crates/kuri-pub-depot/src"), ["-p", "kuri-pub-depot"]),
     2: (pathlib.Path("crates/kuri-pub-build/src"), ["-p", "kuri-pub-build"]),
+    # The builder's tests use the client too, so they run with it.
+    3: (pathlib.Path("crates/kuri-pub-client/src"), ["-p", "kuri-pub-client", "-p", "kuri-pub-build"]),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
@@ -196,7 +225,7 @@ M = [
  ("proxy: only what is allowed", "proxy.rs", "    if method != \"CONNECT\" || !allow.iter().any(|a| a == target) {", "    if method != \"CONNECT\" {", 2),
  ("agent-sandbox: no network", "../../../tools/agent-sandbox.sh", "  --die-with-parent --new-session --unshare-all \\\n", "  --die-with-parent --new-session --unshare-all --share-net \\\n", 2),
  ("agent-sandbox: none of the machine's files", "../../../tools/agent-sandbox.sh", "  --ro-bind /usr /usr --symlink usr/bin /bin", "  --ro-bind / / --ro-bind /usr /usr --symlink usr/bin /bin", 2),
- ("build program: reaches pub", "bin/kuri-pub-build.rs", "builder.reach(Depot(pub_client));", "let _ = Depot(pub_client);", 2),
+ ("build program: reaches pub", "bin/kuri-pub-build.rs", "builder.reach(Pub(pub_client));", "let _ = Pub(pub_client);", 2),
  ("build program: a used ticket is removed", "bin/kuri-pub-build.rs", "keep(&home_file, &addr)?;\n                used(&path)?;", "keep(&home_file, &addr)?;", 2),
  ("build program: the gateway's address is kept", "bin/kuri-pub-build.rs", "keep(&gateway_file, &addr)?;\n", "", 2),
  ("config: relative to its file", "config.rs", "            if p.is_relative() {", "            if p.is_relative() && false {", 2),
@@ -214,7 +243,12 @@ M = [
  ("work: a closed build tree goes", "work.rs", "        crate::tidy::remove(&build)?;\n\n        let mut blobs", "        fs::remove_dir_all(&build)?;\n\n        let mut blobs", 2),
  ("work: a closed last build goes", "work.rs", "        crate::tidy::remove(&build)?;\n        fs::create_dir(&build)?;", "        if build.exists() {\n            fs::remove_dir_all(&build)?;\n        }\n        fs::create_dir(&build)?;", 2),
  ("service: one conversation at a time", "service.rs", "            .is_err()\n        {\n            return Err(Fault::new(\n                Code::Busy,", "            .is_err() && false\n        {\n            return Err(Fault::new(\n                Code::Busy,", 2),
- ("service: preview moves", "service.rs", "    depot.move_channel(manifest, channel).await\n", "    Ok(())\n", 2),
+ ("service: preview moves", "service.rs", "    depot.set_channel(manifest, channel, None).await?;\n", "", 2),
+ ("client: a fetch resumes", "lib.rs", "                offset: Some(have),", "                offset: Some(0),", 3),
+ ("client: a fetch is checked", "lib.rs", "        if len != size || hashed != *digest {", "        if len != size {", 3),
+ ("client: a fetch gives up", "lib.rs", "                if stalls >= STALLS {", "                if false {", 3),
+ ("client: a whole fetch is bounded", "lib.rs", "            if bytes.len() as u64 > max {", "            if false {", 3),
+ ("client: set_channel passes expect", "lib.rs", "                expect,\n", "                expect: None,\n", 3),
  ("service: versions from the depot", "service.rs", "            Ok(taken) => next_version(base.version(), &taken),", "            Ok(_) => next_version(base.version(), &Default::default()),", 2),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
@@ -235,9 +269,9 @@ for name in sorted(set(only) - {m[0] for m in M}):
 # Every crate's tests must pass as they are: a test that is already red
 # would "kill" every mutation.
 for crate in sorted({m[4] for m in M if not only or m[0] in only}):
-    r = subprocess.run(["cargo", "test", "-q", *CRATES[crate][1]], capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f"the tests of {CRATES[crate][0]} fail before any mutation:\n{(r.stdout + r.stderr)[-2000:]}")
+    status, out = cargo_test(CRATES[crate][1])
+    if status != 0:
+        sys.exit(f"the tests of {CRATES[crate][0]} fail before any mutation:\n{out[-2000:]}")
 ran = 0
 for name, f, old, new, crate in M:
     if only and name not in only: continue
@@ -248,9 +282,9 @@ for name, f, old, new, crate in M:
     if n < 1: bad.append(f"{name}: pattern not found"); print("NOPATTERN", name); continue
     p.write_text(src.replace(old, new, 1))
     try:
-        r = subprocess.run(["cargo", "test", "-q", *args], capture_output=True, text=True)
-        out = r.stdout + r.stderr
-        if r.returncode == 0: bad.append(f"{name}: SURVIVED"); print("SURVIVED", name)
+        status, out = cargo_test(args)
+        if status is None: bad.append(f"{name}: HUNG, a test has no time limit"); print("HUNG    ", name)
+        elif status == 0: bad.append(f"{name}: SURVIVED"); print("SURVIVED", name)
         elif "error[" in out and "test result" not in out: bad.append(f"{name}: did not compile"); print("NOCOMPILE", name, out[out.find('error['):][:300])
         else: print("killed  ", name)
     finally:

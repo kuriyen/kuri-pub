@@ -1830,6 +1830,7 @@ dependencies = [
  "ciborium",
  "kuri-link",
  "kuri-pub",
+ "kuri-pub-client",
  "kuri-pub-depot",
  "serde",
  "serde_json",
@@ -1838,6 +1839,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "kuri-pub-client"
+version = "0.0.0"
+dependencies = [
+ "ciborium",
+ "kuri-link",
+ "kuri-pub",
+ "kuri-pub-depot",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

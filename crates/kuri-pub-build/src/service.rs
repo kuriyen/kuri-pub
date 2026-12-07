@@ -22,8 +22,11 @@ use tokio::sync::mpsc;
 
 use crate::blobs::Blobs;
 use crate::candidate::next_version;
-use crate::depot::{Depot, MAX_SOURCE};
 use crate::work::{Agent, Outcome, Sandbox, Work};
+use kuri_pub_client::Pub as Depot;
+
+/// The largest source tree fetched: a page's source is a few megabytes.
+pub const MAX_SOURCE: u64 = 512 << 20;
 
 /// Makes the agent and the sandbox for each attempt.
 pub trait Tools: Send + Sync + 'static {
@@ -135,7 +138,10 @@ impl Builder {
         let blobs = Blobs::new(&state.join("blobs"))
             .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
         if !blobs.path(&source).exists() {
-            depot.fetch(&source, MAX_SOURCE, &blobs).await?;
+            let bytes = depot.fetch_whole(&source, MAX_SOURCE).await?;
+            blobs
+                .add(&bytes)
+                .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
         }
         let n = self.inner.opened.fetch_add(1, Ordering::SeqCst);
         let ms = SystemTime::now()
@@ -341,9 +347,10 @@ async fn publish(
     blobs: &[kuri_pub::Digest],
     channel: &Channel,
 ) -> Result<(), Fault> {
-    depot.put_missing(work.blobs(), blobs).await?;
+    depot.put_missing(blobs, |d| work.blobs().path(d)).await?;
     depot.publish(manifest).await?;
-    depot.move_channel(manifest, channel).await
+    depot.set_channel(manifest, channel, None).await?;
+    Ok(())
 }
 
 /// Writes the events as they come, and ends the builder's side after the
