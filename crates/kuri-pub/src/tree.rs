@@ -16,6 +16,16 @@
 //!
 //! [`read`] accepts only what [`write`] writes, so a tree that reads is one
 //! whose digest is its content's.
+//!
+//! **Nobody else writes the tree while it is read or made.** [`write`] lists
+//! the tree, then opens each file by its path; [`read`] makes each entry by
+//! its path. A link swapped in between, for a directory above an entry,
+//! would be followed. So the builder packs a work tree only after every
+//! process of the agent's and the recipe's has exited, and unpacks one
+//! before the agent starts (builder.md). Within that, "never followed"
+//! holds; as a second line, a file is opened without following a link at
+//! its own name, and is written only if what was opened is a regular file
+//! of the size listed.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -248,7 +258,20 @@ fn write_entries(root: &Path, entries: &[Entry], out: &mut dyn Write) -> Result<
         let h = header(e).ok_or_else(|| refused(format!("{} does not fit ustar", e.path)))?;
         out.write_all(&h)?;
         if let EntryKind::File(size) = e.kind {
-            let mut file = fs::File::open(root.join(&e.path))?;
+            let mut file = open_listed(&root.join(&e.path)).map_err(|err| {
+                if is_link_refused(&err) {
+                    refused(format!(
+                        "{} became a symbolic link after it was listed",
+                        e.path
+                    ))
+                } else {
+                    TreeError::Io(err)
+                }
+            })?;
+            let opened = file.metadata()?;
+            if !opened.is_file() || opened.len() != size {
+                return Err(refused(format!("{} changed while it was read", e.path)));
+            }
             let copied = io::copy(&mut (&mut file).take(size), out)?;
             let mut more = [0u8; 1];
             if copied != size || file.read(&mut more)? != 0 {
@@ -259,6 +282,33 @@ fn write_entries(root: &Path, entries: &[Entry], out: &mut dyn Write) -> Result<
     }
     out.write_all(&[0u8; 2 * BLOCK])?;
     Ok(())
+}
+
+/// Opens a listed file for reading, refusing a link at its name, and
+/// without waiting on a pipe put there since it was listed.
+#[cfg(unix)]
+fn open_listed(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_listed(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path)
+}
+
+/// Whether opening failed because the name is a link (`O_NOFOLLOW`).
+#[cfg(unix)]
+fn is_link_refused(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(not(unix))]
+fn is_link_refused(_: &io::Error) -> bool {
+    false
 }
 
 fn pad(size: u64) -> usize {

@@ -298,3 +298,61 @@ fn a_header_no_split_could_give_is_refused_not_a_panic() {
         "{e}"
     );
 }
+
+#[test]
+fn a_file_swapped_for_a_link_after_listing_is_refused() {
+    let src = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    sample(src.path());
+    let listed = entries(src.path(), &none).unwrap();
+    // The same size as the listed file, so only the link gives it away.
+    fs::write(outside.path().join("secret"), b"between").unwrap();
+    fs::remove_file(src.path().join("a-z")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret"), src.path().join("a-z")).unwrap();
+    let mut out = Vec::new();
+    let e = write_entries(src.path(), &listed, &mut out).unwrap_err();
+    assert!(matches!(e, TreeError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("became a symbolic link"), "{e}");
+}
+
+#[test]
+fn a_file_swapped_for_something_else_after_listing_is_refused() {
+    let src = tempfile::tempdir().unwrap();
+    sample(src.path());
+    let listed = entries(src.path(), &none).unwrap();
+    fs::remove_file(src.path().join("a-z")).unwrap();
+    fs::create_dir(src.path().join("a-z")).unwrap();
+    let e = write_entries(src.path(), &listed, &mut Vec::new()).unwrap_err();
+    assert!(e.to_string().contains("changed while it was read"), "{e}");
+    // A pipe is refused without waiting for a writer: a write that would
+    // wait is left behind on its thread, and fails the test.
+    fs::remove_dir(src.path().join("a-z")).unwrap();
+    let made = Command::new("mkfifo").arg(src.path().join("a-z")).status();
+    if made.is_ok_and(|s| s.success()) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = src.path().to_owned();
+        std::thread::spawn(move || {
+            let got = write_entries(&root, &listed, &mut Vec::new());
+            let _ = tx.send(got.map(|_| ()).map_err(|e| e.to_string()));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a pipe waited for a writer");
+        let e = got.unwrap_err();
+        assert!(e.contains("changed while it was read"), "{e}");
+    }
+}
+
+/// A file that grows after it is opened. Linux's `/proc` gives one without a
+/// race: a file there says it holds 0 bytes, and reads as more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_grows_after_it_is_opened_is_refused() {
+    let listed = [Entry {
+        path: "status".to_owned(),
+        kind: EntryKind::File(0),
+        executable: false,
+    }];
+    let e = write_entries(Path::new("/proc/self"), &listed, &mut Vec::new()).unwrap_err();
+    assert!(e.to_string().contains("changed while it was read"), "{e}");
+}

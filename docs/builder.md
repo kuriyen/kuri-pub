@@ -46,6 +46,16 @@ therefore gives the agent:
 The model's account may carry connectors of its own, to mail, files or a
 forge; since only the model's API is reachable, they stay out of reach too.
 
+**The work tree has one writer at a time.** The builder unpacks the base's
+source tree into the work tree before the agent starts, and packs the
+candidate's tree only after every process of the agent's and the recipe's
+has exited (the confinement's processes are gone with it). Packing reads
+the tree by its paths, as the builder process, which can see the machine's
+files; a process still running in the tree could swap a directory for a
+link to them, and their contents would leave home in the source blob. So
+nothing in the tree runs while it is read, and `kuri_pub::tree` relies on
+it.
+
 The recipe's build and test run in the same confinement, **offline**: the
 dependencies they need come from caches prepared on the machine beforehand
 and mounted read-only (a package cache, a crate registry's cache, the
