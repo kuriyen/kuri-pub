@@ -230,9 +230,9 @@ impl Work {
             .add(&diff_trees(&self.dir.join("base"), &work)?)?;
 
         let build = self.dir.join("build");
-        if build.exists() {
-            fs::remove_dir_all(&build)?;
-        }
+        // The last attempt's build may have closed a directory to its
+        // owner; `tidy` opens it again.
+        crate::tidy::remove(&build)?;
         fs::create_dir(&build)?;
         tree::read(&mut &packed[..], &build)?;
         // Read before anything runs in `build`: unpacked by `tree::read`, it
@@ -326,7 +326,7 @@ impl Work {
             Ok(m) => m,
             Err(f) => return Ok(Outcome::Failed(format!("the candidate's manifest: {f}"))),
         };
-        fs::remove_dir_all(&build)?;
+        crate::tidy::remove(&build)?;
 
         let mut blobs: Vec<Digest> = files.into_iter().map(|(_, d, _)| d).collect();
         blobs.extend([source, patch.clone(), diff, log]);

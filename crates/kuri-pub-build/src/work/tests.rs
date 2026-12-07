@@ -466,3 +466,47 @@ fn what_the_base_lacks_the_candidate_lacks() {
         assert!(!keys.contains(&key), "{key} in {keys:?}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_closes_its_own_directories_does_not_end_the_conversation() {
+    use std::os::unix::fs::PermissionsExt;
+    let close = |tree: &Path| {
+        let shut = tree.join("cache/inner");
+        fs::create_dir_all(&shut).unwrap();
+        fs::write(shut.join("f"), "x").unwrap();
+        for d in [shut.clone(), tree.join("cache")] {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+    };
+    let f = fixture(true);
+    let mut work = open(&f);
+    let mut failing = Copy {
+        passed: false,
+        then: Box::new(close),
+    };
+    failed(
+        work.attempt(
+            "a",
+            &v("1.0+p1"),
+            &mut Fake(set_page("a\n")),
+            &mut failing,
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    let mut passing = Copy {
+        passed: true,
+        then: Box::new(close),
+    };
+    made(
+        work.attempt(
+            "b",
+            &v("1.0+p1"),
+            &mut Fake(set_page("b\n")),
+            &mut passing,
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+}

@@ -164,6 +164,12 @@ fn what_the_agent_leaves_at_run_io_cannot_stop_the_builder() {
             "rm -f /run/io/answer.json; ln -s /dev/zero /run/io/answer.json",
             false,
         ),
+        // An answer over the bound, though a regular file: valid once
+        // trimmed, so only the bound refuses it.
+        (
+            &*format!("{answer}; head -c {} /dev/zero | tr '\\0' ' '", MAX_ANSWER),
+            false,
+        ),
         // A directory closed to its owner, then an ordinary run.
         (
             &*format!(
