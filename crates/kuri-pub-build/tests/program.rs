@@ -4,6 +4,11 @@
 //! with it and finds the candidate in the depot. The agent and the build
 //! sandbox are stand-in scripts named by the configuration, as the real
 //! ones are; what is real is the program, both nodes, and the gateway.
+//!
+//! The second test is the first loop's acceptance (P10 point 8) on loopback:
+//! the page is followed at `stable` and `preview`, a candidate is asked for,
+//! looked at on `preview`, kept, and found broken, and `stable` is moved back
+//! from a home machine, outside the page.
 
 #![cfg(unix)]
 
@@ -19,7 +24,9 @@ use kuri_link::{Client, Gateway, Node, Pairing, PeerSet, Relays, Value};
 use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
 use kuri_pub::methods::{self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult};
 use kuri_pub::{Channel, Digest, Kind, ManifestBuilder, Name, Origin, Version};
+use kuri_pub_client::Pub;
 use kuri_pub_depot::{Depot, DepotService, Settings};
+use kuri_pub_follow::follow::Follow;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -227,7 +234,7 @@ fn name() -> Name {
 }
 
 /// Publishes page 1.0, built from a source tree.
-async fn publish_base(depot: &Client) {
+async fn publish_base(depot: &Client) -> kuri_pub::Manifest {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("kuri-pub.build"),
@@ -254,6 +261,7 @@ async fn publish_base(depot: &Client) {
         )
         .await
         .unwrap();
+    manifest
 }
 
 /// Opens `chat` on page 1.0, says `words`, and reads every event.
@@ -352,4 +360,70 @@ async fn tickets_pair_both_nodes_once_and_a_phone_converses_through_the_gateway(
         "{events:?}"
     );
     assert_eq!(preview(&depot).await, "1.0+p2");
+}
+
+/// What a follower of `channel` under `www` serves now, after one look.
+async fn served(depot: &Pub, www: &Path, channel: &str) -> String {
+    let follow = Follow {
+        kind: kind(),
+        name: name(),
+        channel: Channel::new(channel).unwrap(),
+        root: www.join(channel),
+    };
+    follow.once(depot).await.unwrap();
+    std::fs::read_to_string(follow.root.join("index.txt")).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_looked_at_kept_and_taken_back_from_outside_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path());
+    let home = Home::new().await;
+    home.tickets(dir.path());
+    let running = builder(&dir.path().join("build.toml"));
+    running.wait_for(&[REGISTERED, REACHED]);
+
+    // The page in use, 1.0, on `stable`, as its server serves it.
+    let (_page, depot, chat_client) = home.phone().await;
+    let base = publish_base(&depot).await;
+    let depot = Pub(depot);
+    let stable = Channel::new("stable").unwrap();
+    depot.set_channel(&base, &stable, Some(0)).await.unwrap();
+    let www = dir.path().join("www");
+    std::fs::create_dir(&www).unwrap();
+    assert_eq!(served(&depot, &www, "stable").await, "base\n");
+
+    // Asked for from the page; looked at on `preview`; `stable` untouched.
+    let events = converse(&chat_client, &["broken"]).await;
+    let Some(Event::Candidate(candidate)) = events.last() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(served(&depot, &www, "preview").await, "broken\n");
+    assert_eq!(served(&depot, &www, "stable").await, "base\n");
+
+    // Kept, as the page's Keep does: from where `stable` was just seen.
+    let kept = depot
+        .manifest(&kind(), &name(), &Version::new(&candidate.version).unwrap())
+        .await
+        .unwrap();
+    let seen = depot.on_channel(&kind(), &name(), &stable).await.unwrap();
+    depot.set_channel(&kept, &stable, seen.seq).await.unwrap();
+    assert_eq!(served(&depot, &www, "stable").await, "broken\n");
+
+    // The page is broken, its Keep and its conversation with it. From a
+    // home machine, paired on its own, `stable` goes back to 1.0.
+    let (_machine, outside, _) = home.phone().await;
+    let outside = Pub(outside);
+    let seen = outside.on_channel(&kind(), &name(), &stable).await.unwrap();
+    assert_eq!(seen.manifest.version().as_str(), "1.0+p1");
+    outside.set_channel(&base, &stable, seen.seq).await.unwrap();
+    assert_eq!(served(&depot, &www, "stable").await, "base\n");
+    // The candidate and its patch stay in the depot.
+    assert!(
+        depot
+            .versions(&kind(), &name())
+            .await
+            .unwrap()
+            .contains("1.0+p1")
+    );
 }

@@ -274,6 +274,7 @@ M = [
  ("follow config: a root as its components", "config.rs", "resolve(f.root).components().collect();", "resolve(f.root);", 4),
  ("follow: a good tick ends a failure", "lib.rs", "            self.0.remove(&what);\n", "", 4),
  ("client: set_channel passes expect", "lib.rs", "                expect,\n", "                expect: None,\n", 3),
+ ("build config: candidates go to preview", "config.rs", "    \"preview\".into()", "    \"stable\".into()", 2),
  ("service: versions from the depot", "service.rs", "            Ok(taken) => next_version(base.version(), &taken),", "            Ok(_) => next_version(base.version(), &Default::default()),", 2),
  ("front: a say has a bound", "builder.dart", "  if (utf8.encode(text).length > maxSay) {", "  if (false) {", 5),
  ("front: an event has one known key", "builder.dart", "  if (known.length > 1) {", "  if (false) {", 5),
