@@ -359,6 +359,12 @@ fn a_file_that_grows_after_it_is_opened_is_refused() {
 
 #[test]
 fn paths_that_differ_only_in_case_are_refused() {
+    // Where case is not told apart the twins cannot be made to begin with.
+    let probe = tempfile::tempdir().unwrap();
+    fs::write(probe.path().join("a"), b"").unwrap();
+    if probe.path().join("A").exists() {
+        return;
+    }
     for (a, b) in [("README", "readme"), ("Src/x", "src/y"), ("doc", "Doc/z")] {
         let src = tempfile::tempdir().unwrap();
         for p in [a, b] {
