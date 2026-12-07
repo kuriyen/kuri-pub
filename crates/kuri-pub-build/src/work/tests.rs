@@ -350,6 +350,37 @@ fn what_fails_says_why_and_the_conversation_goes_on() {
         .unwrap(),
     );
     assert!(why.contains("no directory at out"), "{why}");
+    // The recipe names its output through a link the build made, to a
+    // directory outside the tree.
+    let outside = f.root.join("outside");
+    fs::create_dir_all(outside.join("inner")).unwrap();
+    fs::write(outside.join("inner/secret"), "the machine's\n").unwrap();
+    let mut through = Copy {
+        passed: true,
+        then: Box::new(move |tree: &Path| {
+            std::os::unix::fs::symlink(&outside, tree.join("a")).unwrap()
+        }),
+    };
+    let why = failed(
+        work.attempt(
+            "e2",
+            &v("1.0+p1"),
+            &mut Fake(|tree: &Path, _: &[String]| {
+                let recipe = RECIPE_TEXT.replace("out = \"out\"", "out = \"a/inner\"");
+                fs::write(tree.join(RECIPE), recipe).unwrap();
+                fs::write(tree.join("page.txt"), "e2\n").unwrap();
+                Ok(())
+            }),
+            &mut through,
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert!(why.contains("no directory at a/inner"), "{why}");
+    assert!(
+        !f.blobs.path(&Digest::sha256(b"the machine's\n")).exists(),
+        "nothing outside the tree is read"
+    );
     // The agent breaks the recipe, or removes it.
     let why = failed(
         work.attempt(

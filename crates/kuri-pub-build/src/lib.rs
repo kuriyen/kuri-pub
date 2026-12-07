@@ -20,4 +20,5 @@ pub mod proxy;
 pub mod recipe;
 pub mod sandbox;
 pub mod service;
+pub mod tidy;
 pub mod work;

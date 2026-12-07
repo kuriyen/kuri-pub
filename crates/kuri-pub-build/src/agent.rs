@@ -17,6 +17,10 @@ use crate::work::Agent;
 /// The most of the agent's own output kept to say why it failed.
 const MAX_LOG: usize = 64 * 1024;
 
+/// The largest answer read. Claude Code's is its last message and a few
+/// counts; the agent can write anything at `/run/io`, so it is bounded.
+pub const MAX_ANSWER: u64 = 1024 * 1024;
+
 /// What the agent may do inside its confinement. The confinement is the
 /// limit that matters; this keeps it to the work a change needs.
 pub const TOOLS: &str = "Read,Edit,Write,Glob,Grep,Bash";
@@ -32,7 +36,8 @@ pub struct ClaudeCode {
     pub credentials: PathBuf,
     /// The way out, which lets through the model's API only.
     pub proxy: Proxy,
-    /// Where each run's prompt and answer are passed, outside any tree.
+    /// Where each run's prompt and answer are passed, outside any tree:
+    /// a directory of its own for each run, made under this one.
     pub io: PathBuf,
     /// How long one change may take.
     pub limit: Duration,
@@ -77,11 +82,27 @@ impl Agent for ClaudeCode {
         intent: &[String],
         say: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
-        let io = &self.io;
-        if io.exists() {
-            fs::remove_dir_all(io).map_err(|e| e.to_string())?;
-        }
-        fs::create_dir_all(io).map_err(|e| e.to_string())?;
+        // A run of its own: whatever the last one left at /run/io, which
+        // the agent may write, cannot stop this one.
+        fs::create_dir_all(&self.io).map_err(|e| e.to_string())?;
+        let io = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(&self.io)
+            .map_err(|e| e.to_string())?;
+        let result = self.run(tree, io.path(), intent, say);
+        let _ = crate::tidy::remove(&io.keep());
+        result
+    }
+}
+
+impl ClaudeCode {
+    fn run(
+        &self,
+        tree: &Path,
+        io: &Path,
+        intent: &[String],
+        say: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
         fs::write(io.join("prompt"), prompt(intent)).map_err(|e| e.to_string())?;
         let mut cmd = Command::new("bash");
         cmd.arg(&self.script)
@@ -97,8 +118,8 @@ impl Agent for ClaudeCode {
                  < /run/io/prompt > /run/io/answer.json"
             ));
         let ran = proc::run(cmd, self.limit, MAX_LOG).map_err(|e| e.to_string())?;
-        let answer = fs::read_to_string(io.join("answer.json")).unwrap_or_default();
-        let answer: Option<Answer> = serde_json::from_str(answer.trim()).ok();
+        let answer = read_answer(&io.join("answer.json"));
+        let answer: Option<Answer> = answer.and_then(|a| serde_json::from_str(a.trim()).ok());
         match answer {
             Some(a) if ran.passed() && !a.is_error => {
                 if !a.result.is_empty() {
@@ -113,6 +134,17 @@ impl Agent for ClaudeCode {
             )),
         }
     }
+}
+
+/// The answer at `path`, if it is a regular file of at most [`MAX_ANSWER`]
+/// bytes. The confinement has ended (its processes die with it), so
+/// nothing changes the file between this look and the read.
+fn read_answer(path: &Path) -> Option<String> {
+    let m = fs::symlink_metadata(path).ok()?;
+    if !m.is_file() || m.len() > MAX_ANSWER {
+        return None;
+    }
+    fs::read_to_string(path).ok()
 }
 
 #[cfg(test)]

@@ -128,3 +128,67 @@ fn an_agent_that_fails_says_why() {
         assert!(e.contains(why), "{e}");
     }
 }
+
+#[test]
+fn what_the_agent_leaves_at_run_io_cannot_stop_the_builder() {
+    if !can_confine() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    let program = dir.path().join("fake-agent");
+    let credentials = dir.path().join("credentials.json");
+    fs::write(&credentials, "{}").unwrap();
+    let proxy = Proxy::start(&dir.path().join("proxy.sock"), vec![]).unwrap();
+    let io = dir.path().join("io");
+    let agent = ClaudeCode {
+        script: PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/agent-sandbox.sh"
+        )),
+        program: program.clone(),
+        credentials,
+        proxy,
+        io: io.clone(),
+        limit: Duration::from_secs(60),
+    };
+    let answer = r#"echo '{"is_error":false,"result":"ok"}'"#;
+    for (script, works) in [
+        // In place of its answer, a pipe nobody writes, or endless zeros.
+        (
+            "rm -f /run/io/answer.json; mkfifo /run/io/answer.json",
+            false,
+        ),
+        (
+            "rm -f /run/io/answer.json; ln -s /dev/zero /run/io/answer.json",
+            false,
+        ),
+        // A directory closed to its owner, then an ordinary run.
+        (
+            &*format!(
+                "{answer}; mkdir -p /run/io/x/y; touch /run/io/x/y/f; chmod 000 /run/io/x/y /run/io/x"
+            ),
+            true,
+        ),
+        (answer, true),
+    ] {
+        fs::write(&program, format!("#!/usr/bin/bash\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = agent.clone();
+        let t = tree.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(a.change(&t, &["x".into()], &mut |_| {}));
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{script}: the builder hangs"));
+        assert_eq!(got.is_ok(), works, "{script}: {got:?}");
+    }
+    assert_eq!(
+        fs::read_dir(&io).unwrap().count(),
+        0,
+        "each run's directory goes"
+    );
+}

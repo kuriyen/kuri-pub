@@ -259,13 +259,18 @@ impl Work {
             )));
         }
 
-        // The sandbox has exited; nothing writes `build` now.
-        let out = build.join(&recipe.out);
-        if !fs::symlink_metadata(&out).is_ok_and(|m| m.is_dir()) {
-            return Ok(Outcome::Failed(format!(
-                "the build left no directory at {}",
-                recipe.out
-            )));
+        // The sandbox has exited; nothing writes `build` now. Each step
+        // down to `out` must be a directory, not a link: a build could
+        // make `a` a link to `/` and name `a/etc` as its output.
+        let mut out = build.clone();
+        for part in recipe.out.split('/').filter(|p| !p.is_empty() && *p != ".") {
+            out.push(part);
+            if !fs::symlink_metadata(&out).is_ok_and(|m| m.is_dir()) {
+                return Ok(Outcome::Failed(format!(
+                    "the build left no directory at {}",
+                    recipe.out
+                )));
+            }
         }
         let listed = match tree::entries(&out, &|_, _| false) {
             Ok(listed) => listed,
