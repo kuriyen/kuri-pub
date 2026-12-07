@@ -161,6 +161,9 @@ fn long_paths_use_the_prefix_or_are_refused() {
     fs::write(src.path().join("n".repeat(101)), b"").unwrap();
     let e = write(src.path(), &none, &mut Vec::new()).unwrap_err();
     assert!(e.to_string().contains("does not fit"), "{e}");
+    // Listing alone refuses it too, for whoever lists without writing.
+    let e = entries(src.path(), &none).unwrap_err();
+    assert!(e.to_string().contains("does not fit"), "{e}");
 }
 
 #[test]
