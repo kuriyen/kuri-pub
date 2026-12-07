@@ -58,9 +58,11 @@ exec env -i bwrap \
   bash -c '
     socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/proxy.sock &
     # Ready once it listens; a proxy that never comes up fails the run.
+    ready=no
     for _ in $(seq 50); do
-      (exec 9<>/dev/tcp/127.0.0.1/3128) 2>/dev/null && break
+      if (exec 9<>/dev/tcp/127.0.0.1/3128) 2>/dev/null; then ready=yes; break; fi
       sleep 0.1
     done
+    [ "$ready" = yes ] || { echo "agent-sandbox: the way out did not come up" >&2; exit 1; }
     "$@"
   ' agent-sandbox "$@"

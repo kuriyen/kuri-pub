@@ -15,6 +15,13 @@ use std::time::Duration;
 /// The longest request head read before it is refused.
 const MAX_HEAD: usize = 8 * 1024;
 
+/// The most lines the record keeps, the newest; a builder runs for months,
+/// and an agent can open connections as fast as it likes.
+pub const MAX_RECORD: usize = 1000;
+
+/// The most of one line kept.
+const MAX_LINE: usize = 256;
+
 /// How long a connection to an allowed host may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -56,11 +63,29 @@ impl Proxy {
         &self.path
     }
 
-    /// What it let through and refused so far, one line each: `ALLOW
-    /// host:port` or `DENY <request line>`.
+    /// What it let through and refused, one line each, the newest
+    /// [`MAX_RECORD`]: `ALLOW host:port`, `DENY <request line>`, or `FAIL
+    /// host:port`; each cut to 256 bytes.
     pub fn record(&self) -> Vec<String> {
         self.record.lock().unwrap().clone()
     }
+}
+
+/// Adds `line` to `record`, keeping it within its bounds.
+fn note(record: &Mutex<Vec<String>>, mut line: String) {
+    if line.len() > MAX_LINE {
+        let mut at = MAX_LINE;
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        line.truncate(at);
+    }
+    let mut record = record.lock().unwrap_or_else(|p| p.into_inner());
+    if record.len() >= MAX_RECORD {
+        let over = record.len() + 1 - MAX_RECORD;
+        record.drain(..over);
+    }
+    record.push(line);
 }
 
 fn serve(mut conn: UnixStream, allow: &[String], record: &Mutex<Vec<String>>) -> io::Result<()> {
@@ -80,7 +105,7 @@ fn serve(mut conn: UnixStream, allow: &[String], record: &Mutex<Vec<String>>) ->
     let mut words = line.split(' ');
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     if method != "CONNECT" || !allow.iter().any(|a| a == target) {
-        record.lock().unwrap().push(format!("DENY {line}"));
+        note(record, format!("DENY {line}"));
         conn.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
         return Ok(());
     }
@@ -88,11 +113,11 @@ fn serve(mut conn: UnixStream, allow: &[String], record: &Mutex<Vec<String>>) ->
         .to_socket_addrs()?
         .find_map(|addr| TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).ok());
     let Some(upstream) = upstream else {
-        record.lock().unwrap().push(format!("FAIL {target}"));
+        note(record, format!("FAIL {target}"));
         conn.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")?;
         return Ok(());
     };
-    record.lock().unwrap().push(format!("ALLOW {target}"));
+    note(record, format!("ALLOW {target}"));
     conn.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
     let (mut up_r, mut up_w) = (upstream.try_clone()?, upstream);
     let (mut down_r, mut down_w) = (conn.try_clone()?, conn);
@@ -179,5 +204,17 @@ mod tests {
         let _ = c.read_to_end(&mut got);
         assert!(got.is_empty());
         assert!(proxy.record().is_empty());
+    }
+
+    #[test]
+    fn the_record_keeps_the_newest_lines_cut_short() {
+        let record = Mutex::new(Vec::new());
+        for i in 0..MAX_RECORD + 5 {
+            note(&record, format!("DENY {i} {}", "é".repeat(200)));
+        }
+        let record = record.into_inner().unwrap();
+        assert_eq!(record.len(), MAX_RECORD);
+        assert!(record[0].starts_with("DENY 5 "), "{}", record[0]);
+        assert!(record.iter().all(|l| l.len() <= MAX_LINE));
     }
 }
