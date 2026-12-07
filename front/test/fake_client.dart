@@ -63,8 +63,9 @@ class FakeStream implements LinkStream {
   FakeStream(this.incoming, {this.chunk = 1 << 20, this.holds = false});
 
   /// Whether, once `incoming` is read, the back end keeps its side open
-  /// instead of ending it.
+  /// until this side is finished, as a builder does while it works.
   final bool holds;
+  final _finishedHere = Completer<void>();
 
   final Uint8List incoming;
   final int chunk;
@@ -74,7 +75,10 @@ class FakeStream implements LinkStream {
 
   @override
   Future<Uint8List> read({required int max}) async {
-    if (holds && _at == incoming.length) return Completer<Uint8List>().future;
+    if (holds && _at == incoming.length) {
+      await _finishedHere.future;
+      return Uint8List(0);
+    }
     final n = [
       chunk,
       max,
@@ -90,7 +94,10 @@ class FakeStream implements LinkStream {
       written.add(Uint8List.fromList(data));
 
   @override
-  Future<void> finish() async => finished++;
+  Future<void> finish() async {
+    finished++;
+    if (!_finishedHere.isCompleted) _finishedHere.complete();
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

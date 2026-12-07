@@ -70,10 +70,39 @@ void main() {
     });
     expect(() => readEvent(two), throwsFormatException);
     expect(() => readEvent(CborString('x')), throwsFormatException);
-    // A header that announces a long text, and more than 64 KiB of it.
+    // A header that announces a text over 64 KiB is refused before it
+    // comes; so is an item that is whole only past 64 KiB.
+    expect(
+      () => ItemReader().add([0x7a, 0x00, 0x01, 0x00, 0x00]),
+      throwsFormatException,
+    );
+    final fits = [0x7a, 0x00, 0x00, 0xff, 0xf0, ...Uint8List(0xfff0)];
+    expect(ItemReader().add(fits).length, 1);
+    final over = [
+      0xa1, 0x61, 0x78, // {"x": the text below}
+      0x7a, 0x00, 0x00, 0xff, 0xff, ...Uint8List(0xffff),
+    ];
+    expect(() => ItemReader().add(over), throwsFormatException);
+    // An array whose header fits, of elements each small, that is not
+    // whole by 64 KiB.
     final reader = ItemReader();
-    reader.add([0x7a, 0x00, 0x02, 0x00, 0x00]);
-    expect(() => reader.add(Uint8List(maxItem + 1)), throwsFormatException);
+    expect(reader.add([0x99, 0x75, 0x30]), isEmpty); // 30000 elements
+    expect(
+      () => reader.add([
+        for (var k = 0; k < 25000; k++) ...[0x19, 1, 2],
+      ]),
+      throwsFormatException,
+    );
+    // Indefinite lengths are not the contract's.
+    expect(() => ItemReader().add([0xbf, 0xff]), throwsFormatException);
+  });
+
+  test('a builder that stops mid-item has broken the rules', () async {
+    final bytes = golden('chat_events');
+    final stream = FakeStream(bytes.sublist(0, bytes.length - 3));
+    final client = FakeClient({}, streams: {'chat': stream});
+    final chat = await Chat.open(client, 'app', 'page', '1.0');
+    expect(chat.events.toList(), throwsFormatException);
   });
 
   test('a conversation, opened, said to, and read to its end', () async {

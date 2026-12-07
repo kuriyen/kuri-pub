@@ -267,8 +267,10 @@ class _ConverseState extends State<Converse> {
 
   Future<void> _send() async {
     final words = _words.text;
-    _words.clear();
-    await widget.front.converse(words);
+    // Cleared once sent, unless more was typed meanwhile; kept if not sent.
+    if (await widget.front.converse(words) && _words.text == words) {
+      _words.clear();
+    }
   }
 
   @override
@@ -323,7 +325,7 @@ class _ConverseState extends State<Converse> {
               ),
               const SizedBox(width: 8),
               FilledButton(onPressed: _send, child: const Text('Send')),
-              if (here && c.open) ...[
+              if (here && c.open && !c.finished) ...[
                 const SizedBox(width: 8),
                 TextButton(
                   onPressed: front.endConversation,

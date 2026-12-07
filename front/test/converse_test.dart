@@ -2,9 +2,12 @@
 // say what should change, see the agent's words and the candidate, and keep
 // it, which moves `stable` from where it was just seen.
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
+import 'package:kuri_pub_front/builder.dart';
 import 'package:kuri_pub_front/depot.dart';
 import 'package:kuri_pub_front/front.dart';
 import 'package:kuri_pub_front/main.dart';
@@ -141,28 +144,113 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Keep'), findsOneWidget);
   });
 
+  Future<Front> frontOn(FakeClient builder, [FakeClient? depot]) async {
+    final front = Front();
+    await front.openOn(
+      Depot(depot ?? FakeClient({'kinds': golden('kinds')})),
+      builder: builder,
+    );
+    return front;
+  }
+
+  Manifest version(String v) => Manifest(
+    kind: 'app',
+    name: 'page',
+    version: v,
+    digest: const Digest('sha256', 'x'),
+    files: const [FileEntry('index.html', 1)],
+    deps: const [],
+    meta: const {},
+  );
+
+  test('a second word waits for the conversation the first opens', () async {
+    final stream = FakeStream(golden('chat_events'), holds: true);
+    final builder = FakeClient({}, streams: {'chat': stream});
+    final front = await frontOn(builder);
+    front.detail = version('1.0');
+    final sent = await Future.wait([front.converse('a'), front.converse('b')]);
+    expect(sent, [true, true]);
+    expect(builder.asked.length, 1);
+    expect(stream.written, [encodeSay('a'), encodeSay('b')]);
+  });
+
+  test('words not sent are not shown as said, and say why', () async {
+    final stream = FakeStream(golden('chat_events'), holds: true);
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    front.detail = version('1.0');
+    expect(await front.converse('é' * maxSay), isFalse);
+    final lines = front.conversation!.lines;
+    expect(lines.where((l) => l.who == 'you'), isEmpty);
+    expect(lines.last.who, 'error');
+    expect(stream.written, isEmpty);
+  });
+
+  test('after Done, nothing more is said until the builder ends', () async {
+    final stream = FakeStream(golden('chat_events'), holds: true);
+    final builder = FakeClient({}, streams: {'chat': stream});
+    final front = await frontOn(builder);
+    front.detail = version('1.0');
+    await front.converse('a');
+    final c = front.conversation!;
+    // The builder keeps its side open until it has read the end of ours.
+    final reading = c.done;
+    await front.endConversation();
+    expect(c.finished, isTrue);
+    await reading;
+    expect(stream.finished, 1);
+    // Ended on both sides now: the next word opens a new conversation.
+    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
+    expect(await front.converse('b'), isTrue);
+    expect(builder.asked.length, 2);
+    expect(stream.written, [encodeSay('a')]);
+  });
+
+  test('a word while the builder finishes is refused, not lost', () async {
+    final stream = FakeStream(Uint8List(0), holds: true);
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    front.detail = version('1.0');
+    await front.converse('a');
+    final c = front.conversation!;
+    c.finished = true; // Done pressed; the builder is still at work.
+    expect(await front.converse('b'), isFalse);
+    expect(stream.written, [encodeSay('a')]);
+    expect(c.lines.last.who, 'error');
+  });
+
+  test('a refusal that is not the depot\'s is shown on Keep', () async {
+    final depot = FakeClient({
+      'kinds': golden('kinds'),
+      'manifest': golden('manifest_list'),
+      'set_channel': const LinkError(
+        fault: FaultCode.denied,
+        message: 'not granted: pub/set_channel',
+      ),
+    });
+    final stream = FakeStream(golden('chat_events'));
+    final front = await frontOn(
+      FakeClient({}, streams: {'chat': stream}),
+      depot,
+    );
+    front.detail = version('1.0');
+    await front.converse('a');
+    await front.conversation!.done;
+    await front.keep(front.conversation!.candidates.single);
+    expect(front.conversation!.lines.last.text, contains('not granted'));
+    expect(front.conversation!.kept, isNull);
+  });
+
   test('another version ends the conversation on the one before', () async {
     final first = FakeStream(golden('chat_events'), holds: true);
     final builder = FakeClient({}, streams: {'chat': first});
-    final front = Front();
-    await front.openOn(
-      Depot(FakeClient({'kinds': golden('kinds')})),
-      builder: builder,
-    );
-    Manifest version(String v) => Manifest(
-      kind: 'app',
-      name: 'page',
-      version: v,
-      digest: const Digest('sha256', 'x'),
-      files: const [FileEntry('index.html', 1)],
-      deps: const [],
-      meta: const {},
-    );
+    final front = await frontOn(builder);
     front.detail = version('1.0');
     await front.converse('a');
     await front.converse('b');
     expect(builder.asked.length, 1, reason: 'one conversation for one version');
     expect(first.finished, 0);
+    // The builder ends the first only once it is told to: the second
+    // opens after that.
+    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
     front.detail = version('1.1');
     await front.converse('c');
     expect(first.finished, 1, reason: 'the builder is let go of the first');

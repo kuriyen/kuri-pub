@@ -123,38 +123,80 @@ ChatEvent? readEvent(CborValue item) {
   }
 }
 
-/// Splits bytes as they arrive into items. The decoder does not say how
-/// much of what came is still waiting after the last whole item, so the
-/// bound is on what comes without completing one: more than [maxItem] is
-/// refused. An item can thus be up to one read larger before it is caught;
-/// the builder writes none over [maxItem].
+/// Splits bytes as they arrive into items, each at most [maxItem] bytes.
+/// It finds where an item ends from the CBOR headers, so the bound holds
+/// exactly, and [midItem] says whether bytes of an unfinished one are left.
+/// Indefinite lengths are refused: the contract's CBOR has none.
 class ItemReader {
-  final _items = <CborValue>[];
-  late final ByteConversionSink _sink = cbor.decoder.startChunkedConversion(
-    _Collect(_items),
-  );
-  int _waiting = 0;
+  var _held = Uint8List(0);
 
   /// Takes `bytes`; returns the items they complete, in order.
   List<CborValue> add(List<int> bytes) {
-    _sink.add(bytes);
-    final done = [..._items];
-    _items.clear();
-    _waiting = done.isEmpty ? _waiting + bytes.length : 0;
-    if (_waiting > maxItem) {
-      throw const FormatException('more than 64 KiB without a whole item');
+    _held = Uint8List.fromList([..._held, ...bytes]);
+    final items = <CborValue>[];
+    while (true) {
+      final end = _end(_held, 0, 0);
+      if (end == null) {
+        if (_held.length > maxItem) {
+          throw const FormatException('an item over 64 KiB');
+        }
+        return items;
+      }
+      if (end > maxItem) throw const FormatException('an item over 64 KiB');
+      items.add(cbor.decode(_held.sublist(0, end)));
+      _held = _held.sublist(end);
     }
-    return done;
   }
+
+  /// Whether some of an item came, and not all of it.
+  bool get midItem => _held.isNotEmpty;
 }
 
-class _Collect implements Sink<CborValue> {
-  _Collect(this.items);
-  final List<CborValue> items;
-  @override
-  void add(CborValue data) => items.add(data);
-  @override
-  void close() {}
+/// Where the item at `at` in `b` ends, or `null` if `b` stops before it
+/// does.
+int? _end(Uint8List b, int at, int depth) {
+  if (depth > 16) throw const FormatException('items nested too deep');
+  if (at >= b.length) return null;
+  final major = b[at] >> 5, info = b[at] & 31;
+  at++;
+  int arg;
+  if (info < 24) {
+    arg = info;
+  } else if (info < 28) {
+    final n = 1 << (info - 24);
+    if (at + n > b.length) return null;
+    arg = 0;
+    for (var k = 0; k < n; k++) {
+      // Past [maxItem] the value no longer matters: it is refused below.
+      arg = arg > maxItem ? arg : arg * 256 + b[at + k];
+    }
+    at += n;
+  } else {
+    throw const FormatException('an indefinite or reserved length');
+  }
+  switch (major) {
+    // `b` starts where the item does, so `at + arg` is at least how long
+    // it is: a string ends there, and each element takes a byte or more.
+    case 2 || 3:
+      if (at + arg > maxItem) {
+        throw const FormatException('an item over 64 KiB');
+      }
+      return at + arg <= b.length ? at + arg : null;
+    case 4 || 5:
+      if (at + arg > maxItem) {
+        throw const FormatException('an item over 64 KiB');
+      }
+      for (var k = 0; k < (major == 5 ? 2 * arg : arg); k++) {
+        final next = _end(b, at, depth + 1);
+        if (next == null) return null;
+        at = next;
+      }
+      return at;
+    case 6:
+      return _end(b, at, depth + 1);
+    default:
+      return at;
+  }
 }
 
 /// One conversation, open.
@@ -205,6 +247,11 @@ class Chat {
           final event = readEvent(item);
           if (event != null) _events.add(event);
         }
+      }
+      if (_reader.midItem) {
+        throw const FormatException(
+          'the builder stopped in the middle of an item',
+        );
       }
     } catch (e) {
       _events.addError(e);

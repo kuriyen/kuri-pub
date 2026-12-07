@@ -1,6 +1,8 @@
 // What the front end shows and does, apart from how it is drawn: the screen
 // and the harness's hooks both drive this.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'package:kuri_link/kuri_link.dart' show LinkClient, newKey;
@@ -41,6 +43,20 @@ class Conversation {
 
   /// Whether the builder's side is still open.
   bool open = true;
+
+  /// Whether the person's side was ended: the builder finishes what it was
+  /// asked, and is told nothing more.
+  bool finished = false;
+
+  final _done = Completer<void>();
+
+  /// Done when the builder's side is.
+  Future<void> get done => _done.future;
+
+  void _close() {
+    open = false;
+    if (!_done.isCompleted) _done.complete();
+  }
 
   /// The candidate kept, once one is.
   String? kept;
@@ -217,35 +233,69 @@ class Front extends ChangeNotifier {
   Conversation? conversation;
   Chat? _chat;
 
+  /// The conversation's turns, one after another in the order asked: a
+  /// second word must not go out while the first is still opening it.
+  Future<void> _turns = Future.value();
+
+  Future<T> _inTurn<T>(Future<T> Function() turn) {
+    final next = _turns.then((_) => turn());
+    _turns = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
   /// Says `words` to the builder about the version on screen, opening the
-  /// conversation first if there is none on it.
-  Future<void> converse(String words) async {
+  /// conversation first if there is none on it. Whether they went out;
+  /// why not is a line of the conversation.
+  Future<bool> converse(String words) => _inTurn(() => _converse(words));
+
+  Future<bool> _converse(String words) async {
     final m = detail;
-    if (m == null || words.trim().isEmpty) return;
+    if (m == null || words.trim().isEmpty) return false;
     var c = conversation;
-    if (c == null ||
-        !c.open ||
-        (c.kind, c.name, c.version) != (m.kind, m.name, m.version)) {
-      // The builder holds one conversation at a time: the old one ends
-      // first, and the builder finishes what it was asked there.
-      if (c != null && c.open) await _chat?.finish();
+    final here =
+        c != null && (c.kind, c.name, c.version) == (m.kind, m.name, m.version);
+    if (here && c.open && c.finished) {
+      c.lines.add(
+        const ChatLine(
+          'error',
+          'The builder is finishing what it was asked; say more once it has',
+        ),
+      );
+      notifyListeners();
+      return false;
+    }
+    if (c == null || !c.open || !here) {
+      // The builder holds one conversation at a time: the one before ends,
+      // and the builder finishes it, before this one opens.
+      if (c != null && c.open) {
+        await _finish(c);
+        await c.done;
+      }
       c = Conversation(m.kind, m.name, m.version);
       conversation = c;
+      notifyListeners();
       try {
         final builder = _builder ??= await _reachBuilder?.call();
         if (builder == null) throw StateError('no builder is reachable');
         _chat = await Chat.open(builder, m.kind, m.name, m.version);
       } catch (e) {
-        c.open = false;
+        c._close();
         c.lines.add(ChatLine('error', '$e'));
         notifyListeners();
-        return;
+        return false;
       }
       _follow(c, _chat!);
     }
+    try {
+      await _chat!.say(words);
+    } catch (e) {
+      c.lines.add(ChatLine('error', 'Not sent: $e'));
+      notifyListeners();
+      return false;
+    }
     c.lines.add(ChatLine('you', words));
     notifyListeners();
-    await _chat!.say(words);
+    return true;
   }
 
   void _follow(Conversation c, Chat chat) {
@@ -269,14 +319,24 @@ class Front extends ChangeNotifier {
         notifyListeners();
       },
       onDone: () {
-        c.open = false;
+        c._close();
         notifyListeners();
       },
     );
   }
 
+  Future<void> _finish(Conversation c) async {
+    if (c.finished) return;
+    c.finished = true;
+    notifyListeners();
+    await _chat?.finish();
+  }
+
   /// Ends the person's side: the builder finishes what it was asked.
-  Future<void> endConversation() async => _chat?.finish();
+  Future<void> endConversation() => _inTurn(() async {
+    final c = conversation;
+    if (c != null && c.open) await _finish(c);
+  });
 
   /// Keeps `candidate`: moves `stable` to it, but only from where it was
   /// just seen, so a move someone else made meanwhile is not undone.
@@ -308,6 +368,10 @@ class Front extends ChangeNotifier {
               : '$f',
         ),
       );
+    } catch (e) {
+      // Not the depot's answer: the gateway's refusal (a page paired
+      // read-only), or the connection.
+      c.lines.add(ChatLine('error', 'Not kept: $e'));
     }
     notifyListeners();
   }
