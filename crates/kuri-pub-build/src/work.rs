@@ -79,7 +79,7 @@ pub struct Made {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     /// A candidate, to publish.
-    Made(Made),
+    Made(Box<Made>),
     /// The agent changed nothing.
     Unchanged,
     /// The change could not be made into a candidate; the reason is for
@@ -312,11 +312,11 @@ impl Work {
         blobs.extend([source, patch.clone(), diff, log]);
         blobs.sort();
         blobs.dedup();
-        Ok(Outcome::Made(Made {
+        Ok(Outcome::Made(Box::new(Made {
             manifest,
             patch,
             blobs,
-        }))
+        })))
     }
 }
 

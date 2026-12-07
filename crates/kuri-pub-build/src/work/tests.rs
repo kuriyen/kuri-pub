@@ -128,7 +128,7 @@ fn blob(f: &Fixture, d: &Digest) -> Vec<u8> {
 
 fn made(o: Outcome) -> Made {
     match o {
-        Outcome::Made(m) => m,
+        Outcome::Made(m) => *m,
         other => panic!("{other:?}"),
     }
 }
