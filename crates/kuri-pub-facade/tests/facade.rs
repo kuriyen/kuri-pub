@@ -57,8 +57,25 @@ async fn client_of(node: &Node, key: NodeKey) -> (Node, Client) {
 }
 
 /// A depot on `dir`, as `key`, for the facade with `facade`'s key.
+///
+/// A depot shut down a moment ago may still hold `dir`: its node's
+/// shutdown returns before the task serving a stream has dropped the
+/// depot, and the store is free only then. A depot's host restarting is a
+/// new process, which never sees this; a test reopening the store in the
+/// same process waits for it.
 async fn depot_node(dir: &Path, facade: &NodeKey, key: NodeKey, at: SocketAddr) -> Node {
-    let depot = Depot::open(dir, Settings::default()).expect("the depot opens");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let depot = loop {
+        match Depot::open(dir, Settings::default()) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ResourceBusy
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await
+            }
+            opened => break opened.expect("the depot opens"),
+        }
+    };
     serving(DepotService(Arc::new(depot)), facade.public(), key, at).await
 }
 
