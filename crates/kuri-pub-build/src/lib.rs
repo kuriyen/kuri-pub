@@ -9,5 +9,7 @@
 pub mod blobs;
 pub mod candidate;
 pub mod diff;
+pub mod proc;
 pub mod recipe;
+pub mod sandbox;
 pub mod work;
