@@ -350,38 +350,50 @@ fn what_fails_says_why_and_the_conversation_goes_on() {
         .unwrap(),
     );
     assert!(why.contains("no directory at out"), "{why}");
-    // The recipe names its output through a link the build made, to a
-    // directory outside the tree.
+    // The output is a link the build made, to a directory outside the
+    // tree.
     let outside = f.root.join("outside");
     fs::create_dir_all(outside.join("inner")).unwrap();
     fs::write(outside.join("inner/secret"), "the machine's\n").unwrap();
     let mut through = Copy {
         passed: true,
         then: Box::new(move |tree: &Path| {
-            std::os::unix::fs::symlink(&outside, tree.join("a")).unwrap()
+            fs::remove_dir_all(tree.join("out")).unwrap();
+            std::os::unix::fs::symlink(outside.join("inner"), tree.join("out")).unwrap()
         }),
     };
     let why = failed(
         work.attempt(
             "e2",
             &v("1.0+p1"),
-            &mut Fake(|tree: &Path, _: &[String]| {
-                let recipe = RECIPE_TEXT.replace("out = \"out\"", "out = \"a/inner\"");
-                fs::write(tree.join(RECIPE), recipe).unwrap();
-                fs::write(tree.join("page.txt"), "e2\n").unwrap();
-                Ok(())
-            }),
+            &mut Fake(set_page("e2\n")),
             &mut through,
             &mut |_| {},
         )
         .unwrap(),
     );
-    assert!(why.contains("no directory at a/inner"), "{why}");
+    assert!(why.contains("no directory at out"), "{why}");
     assert!(
         !f.blobs.path(&Digest::sha256(b"the machine's\n")).exists(),
         "nothing outside the tree is read"
     );
-    // The agent breaks the recipe, or removes it.
+    // The agent changes the recipe, breaks it, or removes it: how a
+    // candidate is built and tested is the base's.
+    let why = failed(
+        work.attempt(
+            "f0",
+            &v("1.0+p1"),
+            &mut Fake(|tree: &Path, _: &[String]| {
+                let recipe = RECIPE_TEXT.replace("test = \"t\"", "test = \"true\"");
+                fs::write(tree.join(RECIPE), recipe).unwrap();
+                Ok(())
+            }),
+            &mut copy(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert!(why.contains("touches"), "{why}");
     let why = failed(
         work.attempt(
             "f",
@@ -409,7 +421,7 @@ fn what_fails_says_why_and_the_conversation_goes_on() {
         )
         .unwrap(),
     );
-    assert!(why.contains("has no"), "{why}");
+    assert!(why.contains(RECIPE), "{why}");
     // And the conversation still makes a candidate.
     made(
         work.attempt(
@@ -509,4 +521,188 @@ fn a_build_that_closes_its_own_directories_does_not_end_the_conversation() {
         )
         .unwrap(),
     );
+}
+
+/// Made up, shaped as a token.
+const TOKEN: &str = "sk-test-access-0123456789abcdef";
+
+/// An agent whose credentials hold [`TOKEN`], and does `then`.
+struct Leaky<F: FnMut(&Path, &mut dyn FnMut(&str))>(F);
+
+impl<F: FnMut(&Path, &mut dyn FnMut(&str))> Agent for Leaky<F> {
+    fn name(&self) -> String {
+        "leaky".into()
+    }
+    fn change(
+        &mut self,
+        tree: &Path,
+        _: &[String],
+        say: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        (self.0)(tree, say);
+        Ok(())
+    }
+    fn secrets(&self) -> Result<Secrets, String> {
+        Ok(Secrets::from_credentials(
+            format!("{{\"claudeAiOauth\":{{\"accessToken\":\"{TOKEN}\"}}}}").as_bytes(),
+        ))
+    }
+}
+
+/// A build that copies the page into `out`, then does `then`, and logs
+/// `log`.
+struct Logs {
+    log: String,
+    then: fn(&Path),
+}
+
+impl Sandbox for Logs {
+    fn build(&mut self, tree: &Path) -> Result<Built, String> {
+        fs::create_dir_all(tree.join("out")).unwrap();
+        fs::copy(tree.join("page.txt"), tree.join("out/index.txt")).unwrap();
+        (self.then)(tree);
+        Ok(Built {
+            passed: true,
+            log: self.log.clone().into_bytes(),
+        })
+    }
+}
+
+fn clean_build() -> Logs {
+    Logs {
+        log: "built\n".into(),
+        then: |_| {},
+    }
+}
+
+/// Whether any blob kept holds [`TOKEN`].
+fn kept_anywhere(f: &Fixture) -> bool {
+    fn walk(dir: &Path) -> bool {
+        fs::read_dir(dir).unwrap().flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p)
+            } else {
+                fs::read(&p)
+                    .unwrap()
+                    .windows(TOKEN.len())
+                    .any(|w| w == TOKEN.as_bytes())
+            }
+        })
+    }
+    walk(&f.root.join("blobs"))
+}
+
+#[test]
+fn the_agents_credentials_leave_by_no_way() {
+    let f = fixture(true);
+    let mut work = open(&f);
+
+    // Copied into the tree: nothing of the attempt is kept.
+    let why = failed(
+        work.attempt(
+            "a",
+            &v("1.0+p1"),
+            &mut Leaky(|tree: &Path, _: &mut dyn FnMut(&str)| {
+                fs::write(tree.join("page.txt"), format!("const t = '{TOKEN}';\n")).unwrap();
+            }),
+            &mut clean_build(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert_eq!(why, CARRIES_CREDENTIALS);
+    assert!(!kept_anywhere(&f));
+
+    // Said: the words are withheld, and the rest goes on.
+    let mut said = Vec::new();
+    made(
+        work.attempt(
+            "b",
+            &v("1.0+p1"),
+            &mut Leaky(|tree: &Path, say: &mut dyn FnMut(&str)| {
+                say(&format!("the token is {TOKEN}"));
+                fs::write(tree.join("page.txt"), "b\n").unwrap();
+            }),
+            &mut clean_build(),
+            &mut |e| said.push(e),
+        )
+        .unwrap(),
+    );
+    assert!(
+        said.contains(&Event::Say(WORDS_WITHHELD.into())),
+        "{said:?}"
+    );
+    assert!(!format!("{said:?}").contains(TOKEN));
+
+    // Written by the build into an output file, or into its log.
+    let into_out: fn(&Path) = |tree| {
+        fs::write(tree.join("out/main.js"), format!("x{TOKEN}x")).unwrap();
+    };
+    for (log, then) in [
+        ("built\n".to_owned(), into_out),
+        (format!("printed {TOKEN}\n"), |_: &Path| {}),
+    ] {
+        let why = failed(
+            work.attempt(
+                "c",
+                &v("1.0+p1"),
+                &mut Leaky(|tree: &Path, _: &mut dyn FnMut(&str)| {
+                    fs::write(tree.join("page.txt"), "c\n").unwrap();
+                }),
+                &mut Logs { log, then },
+                &mut |_| {},
+            )
+            .unwrap(),
+        );
+        assert_eq!(why, CARRIES_CREDENTIALS);
+        assert!(!kept_anywhere(&f));
+    }
+}
+
+/// An agent whose credentials cannot be read.
+struct Unreadable;
+
+impl Agent for Unreadable {
+    fn name(&self) -> String {
+        "unreadable".into()
+    }
+    fn change(&mut self, _: &Path, _: &[String], _: &mut dyn FnMut(&str)) -> Result<(), String> {
+        panic!("not run without its credentials known");
+    }
+    fn secrets(&self) -> Result<Secrets, String> {
+        Err("no such file".into())
+    }
+}
+
+#[test]
+fn an_agent_whose_credentials_cannot_be_read_is_not_run() {
+    let f = fixture(true);
+    let why = failed(
+        open(&f)
+            .attempt("a", &v("1.0+p1"), &mut Unreadable, &mut copy(), &mut |_| {})
+            .unwrap(),
+    );
+    assert!(why.contains("credentials: no such file"), "{why}");
+}
+
+#[test]
+fn a_tree_over_the_bound_is_not_kept() {
+    let f = fixture(true);
+    let mut work = open(&f);
+    work.max_source(4096);
+    let why = failed(
+        work.attempt(
+            "a",
+            &v("1.0+p1"),
+            &mut Fake(|tree: &Path, _: &[String]| {
+                fs::write(tree.join("big"), vec![b'x'; 8192]).unwrap();
+                Ok(())
+            }),
+            &mut copy(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert!(why.contains("over"), "{why}");
 }

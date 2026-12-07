@@ -76,6 +76,11 @@ impl Agent for ClaudeCode {
         "claude-code".into()
     }
 
+    fn secrets(&self) -> Result<crate::secrets::Secrets, String> {
+        crate::secrets::Secrets::read(&self.credentials)
+            .map_err(|e| format!("{}: {e}", self.credentials.display()))
+    }
+
     fn change(
         &mut self,
         tree: &Path,

@@ -45,6 +45,21 @@ therefore gives the agent:
 
 The model's account may carry connectors of its own, to mail, files or a
 forge; since only the model's API is reachable, they stay out of reach too.
+The way out lets through at most 32 connections at a time; past that a new
+one is closed, so the agent cannot tie up the builder's threads.
+
+**The model's credentials stay home.** The agent must read them to work,
+and it can write the tree: one copy, from a prompt injected through the
+tree or a mistake of the model's, would put a token into the source blob,
+the diff, the build's log, or the candidate's files, which a web server
+serves on `preview`. So the builder takes every token-like string from the
+credentials (in JSON, each string value of 16 bytes or more with no white
+space) and searches for them in the agent's words before they are said, and
+in the packed tree, the build's log and each output file before they are
+kept. A hit fails the attempt and keeps nothing of it; words that hold one
+are replaced with a line saying so. This finds a token copied as it is, not
+one encoded or split: it guards against an accident and a plain copy, not
+against an agent that hides what it does.
 
 **The work tree has one writer at a time.** The builder unpacks the base's
 source tree into the work tree before the agent starts, and packs the
@@ -173,6 +188,14 @@ the builder runs `build`, and `test` only if `build` succeeded, each on
 lines of its own, as `(build) && (test)`. `out` is a relative path
 inside the tree; every file under it becomes a manifest file at its path
 below `out`.
+
+The recipe is the base's: a change that touches `kuri-pub.build` fails, and
+says so. The agent writes the tree the recipe is in, and could otherwise
+make the test `true`; then a candidate that passed would have passed only
+the agent's own test. A person changes the recipe in a base version.
+
+A changed tree packs to at most 512 MiB, the most a version's source may
+take when the builder fetches it.
 
 ## Faults of `pub-build`
 

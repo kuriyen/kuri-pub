@@ -13,6 +13,14 @@
 //!    reaches `work/`, and the next attempt changes the source alone.
 //! 4. Once the sandbox has exited, the files under the recipe's `out` are
 //!    the candidate's files.
+//!
+//! Nothing of an attempt is kept that holds the agent's credentials
+//! ([`crate::secrets`]): its words, the packed tree (and so the diff,
+//! made of it and the base), the build's log and each file are searched
+//! before they are said or kept. Nor is a
+//! change to the recipe taken: how a candidate is built and tested is the
+//! base's, so that a candidate that passed has passed the test the base
+//! had, not one the agent wrote.
 
 use std::fmt;
 use std::fs;
@@ -27,6 +35,7 @@ use kuri_pub::{Code, Digest, Fault, Manifest, ManifestBuilder, Origin, PatchReco
 use crate::blobs::Blobs;
 use crate::diff::diff_trees;
 use crate::recipe::{RECIPE, Recipe};
+use crate::secrets::Secrets;
 
 /// Writes a change into a work tree.
 pub trait Agent {
@@ -43,6 +52,12 @@ pub trait Agent {
         intent: &[String],
         say: &mut dyn FnMut(&str),
     ) -> Result<(), String>;
+
+    /// The secrets of the credentials it can read, which nothing it makes
+    /// may carry out. An error is a reason for the person.
+    fn secrets(&self) -> Result<Secrets, String> {
+        Ok(Secrets::default())
+    }
 }
 
 /// Runs a tree's recipe, offline, in a confinement.
@@ -115,6 +130,35 @@ impl From<TreeError> for WorkError {
 /// the error is.
 pub const LOG_TAIL: usize = 4 * 1024;
 
+/// What an attempt that found the agent's credentials says.
+pub const CARRIES_CREDENTIALS: &str = "the change carries the agent's \
+    credentials, so nothing of it is kept; ask for them to be taken out";
+
+/// What is said in place of agent's words that hold its credentials.
+pub const WORDS_WITHHELD: &str = "[The agent's answer held its credentials, \
+    and is not shown.]";
+
+/// Packs into memory, refusing more than `max` bytes.
+struct Capped {
+    bytes: Vec<u8>,
+    max: u64,
+    over: bool,
+}
+
+impl io::Write for Capped {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if (self.bytes.len() + b.len()) as u64 > self.max {
+            self.over = true;
+            return Err(io::Error::other("over the bound"));
+        }
+        self.bytes.extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One conversation's work on one base version.
 pub struct Work {
     dir: PathBuf,
@@ -122,6 +166,7 @@ pub struct Work {
     base: Manifest,
     base_source: Digest,
     intent: Vec<String>,
+    max_source: u64,
 }
 
 fn now_ms() -> u64 {
@@ -162,7 +207,14 @@ impl Work {
             base,
             base_source,
             intent: Vec::new(),
+            max_source: crate::service::MAX_SOURCE,
         })
+    }
+
+    /// Sets the most a packed tree may take, as a test does.
+    #[cfg(test)]
+    pub(crate) fn max_source(&mut self, max: u64) {
+        self.max_source = max;
     }
 
     /// The tree the agent changes.
@@ -201,9 +253,17 @@ impl Work {
         events: &mut dyn FnMut(Event),
     ) -> Result<Outcome, WorkError> {
         self.intent.push(said.to_owned());
+        let secrets = match agent.secrets() {
+            Ok(s) => s,
+            Err(why) => return Ok(Outcome::Failed(format!("the agent's credentials: {why}"))),
+        };
         events(Event::Step("writing".into()));
         let work = self.tree();
         let changed = agent.change(&work, &self.intent, &mut |words| {
+            if secrets.found_in(words.as_bytes()) {
+                events(Event::Say(WORDS_WITHHELD.into()));
+                return;
+            }
             for piece in kuri_pub::chat::say_pieces(words) {
                 events(Event::Say(piece.to_owned()));
             }
@@ -213,18 +273,46 @@ impl Work {
         }
 
         // The agent has exited; nobody writes the tree while it is read.
-        let mut packed = Vec::new();
-        match tree::write(&work, &|_, _| false, &mut packed) {
+        let mut capped = Capped {
+            bytes: Vec::new(),
+            max: self.max_source,
+            over: false,
+        };
+        match tree::write(&work, &|_, _| false, &mut capped) {
             Ok(_) => {}
+            Err(_) if capped.over => {
+                return Ok(Outcome::Failed(format!(
+                    "the changed tree is over {} MiB",
+                    self.max_source >> 20
+                )));
+            }
             Err(TreeError::Refused(why)) => {
                 return Ok(Outcome::Failed(format!("the changed tree: {why}")));
             }
             Err(e) => return Err(e.into()),
         }
+        let packed = capped.bytes;
+        if secrets.found_in(&packed) {
+            return Ok(Outcome::Failed(CARRIES_CREDENTIALS.into()));
+        }
         let (source, _) = self.blobs.add(&packed)?;
         if source == self.base_source {
             return Ok(Outcome::Unchanged);
         }
+        let recipe_of = |side: &Path| match fs::read(side.join(RECIPE)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        };
+        if recipe_of(&work)? != recipe_of(&self.dir.join("base"))? {
+            return Ok(Outcome::Failed(format!(
+                "the change touches {RECIPE}, which says how a candidate is \
+                 built and tested: that stays as the base has it, so ask for \
+                 the change without it"
+            )));
+        }
+        // The diff holds only what the base and the packed tree hold, and
+        // the packed tree was searched.
         let (diff, _) = self
             .blobs
             .add(&diff_trees(&self.dir.join("base"), &work)?)?;
@@ -251,6 +339,9 @@ impl Work {
 
         events(Event::Step("building".into()));
         let built = sandbox.build(&build).map_err(WorkError)?;
+        if secrets.found_in(&built.log) {
+            return Ok(Outcome::Failed(CARRIES_CREDENTIALS.into()));
+        }
         let (log, _) = self.blobs.add(&built.log)?;
         if !built.passed {
             return Ok(Outcome::Failed(format!(
@@ -283,6 +374,9 @@ impl Work {
         let mut files = Vec::new();
         for entry in listed {
             if let EntryKind::File(_) = entry.kind {
+                if secrets.found_in_file(&out.join(&entry.path))? {
+                    return Ok(Outcome::Failed(CARRIES_CREDENTIALS.into()));
+                }
                 let mut file = fs::File::open(out.join(&entry.path))?;
                 let (digest, size) = self.blobs.add_from(&mut file)?;
                 files.push((entry.path, digest, size));

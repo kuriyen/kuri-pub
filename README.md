@@ -111,6 +111,11 @@ keeps its two keys and both of the gateway's addresses in `state`. The
 first time, leave a back-end ticket there as `gateway.ticket` and a device
 ticket as `home.ticket`: each pairs once and is removed.
 
+The credentials are bound into the agent's confinement read-only, so the
+agent cannot write a refreshed token back. A login whose token expires
+must be kept fresh from outside the builder; a key that does not expire,
+with a spending limit of its own, avoids that.
+
 ## Running a follower (proposed)
 
 ```text
