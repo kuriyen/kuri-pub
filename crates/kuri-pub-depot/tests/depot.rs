@@ -1200,8 +1200,22 @@ async fn a_torn_index_record_is_dropped_on_reopen() {
         .unwrap()
         .set_len(len - 3)
         .unwrap();
+    // The client is dropped, but the depot is freed, and its store's lock
+    // let go, only once the in-process tasks that held it have ended.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let reopened = loop {
+        match Depot::open(dir.path(), Settings::default()) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ResourceBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await
+            }
+            opened => break Arc::new(opened.expect("the depot reopens")),
+        }
+    };
     let h = Harness {
-        client: Client::in_process(DepotService(open(dir.path()))),
+        client: Client::in_process(DepotService(reopened)),
         dir,
         _nodes: Vec::new(),
     };
