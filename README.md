@@ -94,6 +94,23 @@ its share, which the PC reads. `get` and `put` pass through the facade as
 streams, through a fixed buffer each. While the depot is out of reach, the
 facade answers `storage` and dials it again.
 
+## Running a builder (proposed)
+
+```text
+kuri-pub-build CONFIG
+```
+
+A builder changes a version at a person's request and publishes the result
+as a candidate ([docs/builder.md](docs/builder.md)). It runs on a machine
+with the agent and the app's toolchains, and is two nodes: a back end behind
+the gateway that serves `pub-build`, and a client, paired as a device, that
+calls `pub` through the gateway. CONFIG, a TOML file, names the agent, its
+credentials, the one host it may reach, the build sandbox, and a `state`
+directory; the crate's `config` module describes every key. The builder
+keeps its two keys and both of the gateway's addresses in `state`. The
+first time, leave a back-end ticket there as `gateway.ticket` and a device
+ticket as `home.ticket`: each pairs once and is removed.
+
 Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
