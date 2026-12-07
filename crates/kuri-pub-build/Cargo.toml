@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 kuri-pub = { path = "../kuri-pub" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 similar = "2"

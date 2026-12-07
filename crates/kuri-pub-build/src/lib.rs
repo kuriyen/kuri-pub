@@ -6,10 +6,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(unix)]
+pub mod agent;
 pub mod blobs;
 pub mod candidate;
 pub mod diff;
 pub mod proc;
+#[cfg(unix)]
+pub mod proxy;
 pub mod recipe;
 pub mod sandbox;
 pub mod work;
