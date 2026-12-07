@@ -11,7 +11,8 @@
 //!   time 0.
 //! - Paths follow the manifest's path rule ([`check_path`]) and must fit
 //!   ustar's own fields; a tree that does not is refused, not encoded some
-//!   other way.
+//!   other way. No two paths, files or directories, are the same once
+//!   lowercased, so the tree unpacks where case is not told apart.
 //! - The archive ends with two zero blocks and nothing after them.
 //!
 //! [`read`] accepts only what [`write`] writes, so a tree that reads is one
@@ -27,6 +28,7 @@
 //! its own name, and is written only if what was opened is a regular file
 //! of the size listed.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -106,6 +108,15 @@ pub fn entries(root: &Path, skip: &dyn Fn(&str, bool) -> bool) -> Result<Vec<Ent
     let mut out = Vec::new();
     walk(root, "", skip, &mut out)?;
     out.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let mut folded = HashSet::new();
+    for e in &out {
+        if !folded.insert(e.path.to_lowercase()) {
+            return Err(refused(format!(
+                "{} differs from another path only in case",
+                e.path
+            )));
+        }
+    }
     Ok(out)
 }
 
@@ -324,7 +335,8 @@ pub fn read(input: &mut dyn Read, dest: &Path) -> Result<Vec<Entry>, TreeError> 
         return Err(refused(format!("{} is not empty", dest.display())));
     }
     let mut entries: Vec<Entry> = Vec::new();
-    let mut dirs = std::collections::HashSet::new();
+    let mut dirs = HashSet::new();
+    let mut folded = HashSet::new();
     loop {
         let mut h = [0u8; BLOCK];
         input.read_exact(&mut h)?;
@@ -353,6 +365,12 @@ pub fn read(input: &mut dyn Read, dest: &Path) -> Result<Vec<Entry>, TreeError> 
         {
             return Err(not_canonical(format!(
                 "{} is in a directory the tree does not have",
+                entry.path
+            )));
+        }
+        if !folded.insert(entry.path.to_lowercase()) {
+            return Err(not_canonical(format!(
+                "{} differs from another path only in case",
                 entry.path
             )));
         }

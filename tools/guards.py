@@ -163,6 +163,8 @@ M = [
  ("tree: open refuses a link", "tree.rs", ".custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)", ".custom_flags(libc::O_NONBLOCK)", 0),
  ("tree: open does not wait on a pipe", "tree.rs", ".custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)", ".custom_flags(libc::O_NOFOLLOW)", 0),
  ("tree: opened is a file of its size", "tree.rs", "            if !opened.is_file() || opened.len() != size {", "            if false {", 0),
+ ("tree: write refuses case twins", "tree.rs", "        if !folded.insert(e.path.to_lowercase()) {", "        if !folded.insert(e.path.clone()) {", 0),
+ ("tree: read refuses case twins", "tree.rs", "        if !folded.insert(entry.path.to_lowercase()) {", "        if !folded.insert(entry.path.clone()) {", 0),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
  ("tree: read parent exists", "tree.rs", "            && !dirs.contains(parent)", "            && false", 0),

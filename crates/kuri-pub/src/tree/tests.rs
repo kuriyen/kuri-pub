@@ -356,3 +356,29 @@ fn a_file_that_grows_after_it_is_opened_is_refused() {
     let e = write_entries(Path::new("/proc/self"), &listed, &mut Vec::new()).unwrap_err();
     assert!(e.to_string().contains("changed while it was read"), "{e}");
 }
+
+#[test]
+fn paths_that_differ_only_in_case_are_refused() {
+    for (a, b) in [("README", "readme"), ("Src/x", "src/y"), ("doc", "Doc/z")] {
+        let src = tempfile::tempdir().unwrap();
+        for p in [a, b] {
+            let p = src.path().join(p);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"x").unwrap();
+        }
+        let e = write(src.path(), &none, &mut Vec::new()).unwrap_err();
+        assert!(e.to_string().contains("only in case"), "{a} {b}: {e}");
+        // Nor does such an archive read.
+        let listed = {
+            let mut all = Vec::new();
+            walk(src.path(), "", &none, &mut all).unwrap();
+            all.sort_by(|x, y| x.path.as_bytes().cmp(y.path.as_bytes()));
+            all
+        };
+        let mut bytes = Vec::new();
+        write_entries(src.path(), &listed, &mut bytes).unwrap();
+        let e = refused_read(&bytes);
+        assert!(matches!(e, TreeError::NotCanonical(_)), "{e}");
+        assert!(e.to_string().contains("only in case"), "{a} {b}: {e}");
+    }
+}
