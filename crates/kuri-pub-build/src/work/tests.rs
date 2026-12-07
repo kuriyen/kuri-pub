@@ -706,3 +706,93 @@ fn a_tree_over_the_bound_is_not_kept() {
     );
     assert!(why.contains("over"), "{why}");
 }
+
+/// An agent that fails with [`TOKEN`] in its reason.
+struct FailsSaying;
+
+impl Agent for FailsSaying {
+    fn name(&self) -> String {
+        "fails".into()
+    }
+    fn change(&mut self, _: &Path, _: &[String], _: &mut dyn FnMut(&str)) -> Result<(), String> {
+        Err(format!("cat: {TOKEN}: no such file"))
+    }
+    fn secrets(&self) -> Result<Secrets, String> {
+        Leaky(|_: &Path, _: &mut dyn FnMut(&str)| {}).secrets()
+    }
+}
+
+#[test]
+fn a_reason_that_holds_the_credentials_is_not_given() {
+    let f = fixture(true);
+    let mut work = open(&f);
+    // The agent's own error.
+    let why = failed(
+        work.attempt(
+            "a",
+            &v("1.0+p1"),
+            &mut FailsSaying,
+            &mut clean_build(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert_eq!(why, REASON_WITHHELD);
+    // A path in the tree, named after the token, that the tree refuses.
+    let why = failed(
+        work.attempt(
+            "b",
+            &v("1.0+p1"),
+            &mut Leaky(|tree: &Path, _: &mut dyn FnMut(&str)| {
+                std::os::unix::fs::symlink("page.txt", tree.join(TOKEN)).unwrap();
+            }),
+            &mut clean_build(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert_eq!(why, REASON_WITHHELD);
+    fs::remove_file(work.tree().join(TOKEN)).unwrap();
+    // The same in the build's output.
+    let why = failed(
+        work.attempt(
+            "c",
+            &v("1.0+p1"),
+            &mut Leaky(|tree: &Path, _: &mut dyn FnMut(&str)| {
+                fs::write(tree.join("page.txt"), "c\n").unwrap();
+            }),
+            &mut Logs {
+                log: "built\n".into(),
+                then: |tree| {
+                    std::os::unix::fs::symlink("index.txt", tree.join("out").join(TOKEN)).unwrap()
+                },
+            },
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert_eq!(why, REASON_WITHHELD);
+    assert!(!kept_anywhere(&f));
+}
+
+#[test]
+fn a_directory_in_the_recipes_place_fails_the_attempt_only() {
+    let f = fixture(true);
+    let mut work = open(&f);
+    let why = failed(
+        work.attempt(
+            "a",
+            &v("1.0+p1"),
+            &mut Fake(|tree: &Path, _: &[String]| {
+                fs::remove_file(tree.join(RECIPE)).unwrap();
+                fs::create_dir(tree.join(RECIPE)).unwrap();
+                fs::write(tree.join(RECIPE).join("x"), "x").unwrap();
+                Ok(())
+            }),
+            &mut copy(),
+            &mut |_| {},
+        )
+        .unwrap(),
+    );
+    assert!(why.contains("touches"), "{why}");
+}

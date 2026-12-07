@@ -17,7 +17,8 @@
 //! Nothing of an attempt is kept that holds the agent's credentials
 //! ([`crate::secrets`]): its words, the packed tree (and so the diff,
 //! made of it and the base), the build's log and each file are searched
-//! before they are said or kept. Nor is a
+//! before they are said or kept, and a failure's reason before it is
+//! given. Nor is a
 //! change to the recipe taken: how a candidate is built and tested is the
 //! base's, so that a candidate that passed has passed the test the base
 //! had, not one the agent wrote.
@@ -133,6 +134,11 @@ pub const LOG_TAIL: usize = 4 * 1024;
 /// What an attempt that found the agent's credentials says.
 pub const CARRIES_CREDENTIALS: &str = "the change carries the agent's \
     credentials, so nothing of it is kept; ask for them to be taken out";
+
+/// What a failed attempt says when its reason held the agent's
+/// credentials: an error of the agent's, or a path in its tree, can.
+pub const REASON_WITHHELD: &str = "the attempt failed, and the reason held \
+    the agent's credentials, so it is not shown";
 
 /// What is said in place of agent's words that hold its credentials.
 pub const WORDS_WITHHELD: &str = "[The agent's answer held its credentials, \
@@ -257,6 +263,25 @@ impl Work {
             Ok(s) => s,
             Err(why) => return Ok(Outcome::Failed(format!("the agent's credentials: {why}"))),
         };
+        // A reason goes to the person as it is, and may quote the agent or
+        // a path it chose. A `WorkError` is an I/O error of the builder's,
+        // whose text names no path, and is not searched.
+        match self.try_attempt(version, agent, sandbox, events, &secrets)? {
+            Outcome::Failed(why) if secrets.found_in(why.as_bytes()) => {
+                Ok(Outcome::Failed(REASON_WITHHELD.into()))
+            }
+            outcome => Ok(outcome),
+        }
+    }
+
+    fn try_attempt(
+        &mut self,
+        version: &Version,
+        agent: &mut dyn Agent,
+        sandbox: &mut dyn Sandbox,
+        events: &mut dyn FnMut(Event),
+        secrets: &Secrets,
+    ) -> Result<Outcome, WorkError> {
         events(Event::Step("writing".into()));
         let work = self.tree();
         let changed = agent.change(&work, &self.intent, &mut |words| {
@@ -299,12 +324,17 @@ impl Work {
         if source == self.base_source {
             return Ok(Outcome::Unchanged);
         }
-        let recipe_of = |side: &Path| match fs::read(side.join(RECIPE)) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+        // Anything but the same file, or none on both sides, is a change:
+        // a directory put in the recipe's place too.
+        let recipe_of = |side: &Path| -> Option<Result<Vec<u8>, io::ErrorKind>> {
+            match fs::read(side.join(RECIPE)) {
+                Ok(bytes) => Some(Ok(bytes)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => Some(Err(e.kind())),
+            }
         };
-        if recipe_of(&work)? != recipe_of(&self.dir.join("base"))? {
+        let (theirs, base) = (recipe_of(&work), recipe_of(&self.dir.join("base")));
+        if theirs != base {
             return Ok(Outcome::Failed(format!(
                 "the change touches {RECIPE}, which says how a candidate is \
                  built and tested: that stays as the base has it, so ask for \
