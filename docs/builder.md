@@ -94,8 +94,11 @@ there, and the conversation ends. `kuri_pub::chat` is this section in code.
 
 Events (one key each):
 - `{say: text}`: the agent's words to the person.
-- `{step: text}`: what the builder is doing (`writing`, `building`,
-  `testing`, `publishing`), for a progress line.
+- `{step: text}`: what the builder is doing, for a progress line:
+  `writing` (the agent), `building` (the recipe's build and then its test,
+  in one sandbox run), `publishing`; or `unchanged`, when the agent changed
+  nothing and there is no candidate to make. A reader shows a step it does
+  not know as it is.
 - `{candidate: {version, manifest: Digest, patch: Digest, channel: text}}`:
   a candidate was published, and the builder moved `channel` to it.
 - `{failed: text}`: the build or the test failed; the conversation goes on.
@@ -109,8 +112,9 @@ every request so far, one item each (contract.md §2.1).
 **When the stream ends.** Through a relay and a facade a broken stream
 arrives as an ordinary end, so the builder cannot tell "the person is done"
 from "the tab died", and treats both alike: it takes no more words, carries
-the change in progress through to its candidate or its failure, publishes
-the candidate if there is one, moves `preview`, and closes the conversation. A conversation is not
+each request it already received through, in order, to its candidate or
+its failure, publishing each candidate and moving `preview` to it, and
+closes the conversation. A conversation is not
 resumed. A person who opens the page again finds the result where any
 front end would: `preview`, and `versions` of the app.
 

@@ -78,7 +78,7 @@ impl Tools for Fakes {
 }
 
 struct Home {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     _depot: Node,
     _builder: Node,
     _person: Node,
@@ -219,7 +219,7 @@ async fn home() -> Home {
     publish_base(&look, "1.0", true).await;
     publish_base(&look, "0.9", false).await;
     Home {
-        _dir: dir,
+        dir,
         _depot: depot_node,
         _builder: builder_node,
         _person: person_node,
@@ -355,6 +355,20 @@ async fn a_conversation_publishes_its_candidates() {
             b"one\nfail now\nsame\ntwo"
         );
         assert_eq!(&second.manifest.known().unwrap(), m.digest());
+
+        // Its trees go once it ends; the builder is free only after that.
+        loop {
+            match open(&h.person, "1.0").await.map_err(fault_of) {
+                Ok(io) => break drop(io),
+                Err(f) if f.code == Code::Busy => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                Err(f) => panic!("{f}"),
+            }
+        }
+        let conversations = h.dir.path().join("builder/conversations");
+        let left: Vec<_> = fs::read_dir(&conversations).unwrap().collect();
+        assert!(left.len() <= 1, "{left:?}");
     })
     .await
     .expect("within patience");

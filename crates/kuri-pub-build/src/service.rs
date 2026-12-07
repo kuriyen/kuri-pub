@@ -144,7 +144,9 @@ impl Builder {
         let dir = state.join("conversations").join(format!("{ms}-{n}"));
         std::fs::create_dir_all(dir.parent().unwrap())
             .map_err(|e| Fault::new(Code::Storage, e.to_string()))?;
-        let work = Work::open(&dir, blobs, base)?;
+        let work = Work::open(&dir, blobs, base).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&dir);
+        })?;
         Ok((work, depot, busy))
     }
 }
@@ -182,8 +184,10 @@ impl Service for Builder {
     }
 }
 
-/// Runs one conversation to its end.
+/// Runs one conversation to its end, then removes its trees: what it made
+/// is in the depot, and what it was asked is in each patch record.
 async fn converse(io: Duplex, work: Work, depot: Depot, inner: Arc<Inner>, busy: Busy) {
+    let dir = work.dir().to_owned();
     let Duplex { send, recv } = io;
     let (said_tx, said_rx) = mpsc::unbounded_channel::<String>();
     let (event_tx, event_rx) = mpsc::unbounded_channel::<Event>();
@@ -191,6 +195,7 @@ async fn converse(io: Duplex, work: Work, depot: Depot, inner: Arc<Inner>, busy:
     let work_through = work_through(said_rx, event_tx, work, depot, inner);
     let write = write_events(send, event_rx);
     tokio::join!(read, work_through, write);
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
     drop(busy);
 }
 

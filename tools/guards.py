@@ -202,6 +202,7 @@ M = [
  ("config: relative to its file", "config.rs", "            if p.is_relative() {", "            if p.is_relative() && false {", 2),
  ("config: unknown keys refused", "config.rs", "#[serde(deny_unknown_fields)]\npub struct SandboxConfig", "pub struct SandboxConfig", 2),
  ("config: allow must name something", "config.rs", "        if config.agent.allow.is_empty() {", "        if false {", 2),
+ ("service: a conversation's trees go", "service.rs", "    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;\n", "    let _ = dir;\n", 2),
  ("service: one conversation at a time", "service.rs", "            .is_err()\n        {\n            return Err(Fault::new(\n                Code::Busy,", "            .is_err() && false\n        {\n            return Err(Fault::new(\n                Code::Busy,", 2),
  ("service: preview moves", "service.rs", "    depot.move_channel(manifest, channel).await\n", "    Ok(())\n", 2),
  ("service: versions from the depot", "service.rs", "            Ok(taken) => next_version(base.version(), &taken),", "            Ok(_) => next_version(base.version(), &Default::default()),", 2),

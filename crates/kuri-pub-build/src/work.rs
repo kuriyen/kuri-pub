@@ -170,6 +170,11 @@ impl Work {
         self.dir.join("work")
     }
 
+    /// The conversation's directory: its trees, its record, its log.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The version the conversation opened.
     pub fn base(&self) -> &Manifest {
         &self.base
