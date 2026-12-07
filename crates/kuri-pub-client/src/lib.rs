@@ -29,6 +29,31 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// without bringing a byte.
 const STALLS: usize = 3;
 
+/// Appends what `from` gives to `to` until it ends or breaks; how many
+/// bytes came. A break on the way in is the depot's or the network's: what
+/// came before it counts, and the caller asks again from there. A failure
+/// to write is this side's, a full disk say, and is the caller's error.
+async fn append<R, W>(from: &mut R, to: &mut W) -> std::io::Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut buf = vec![0u8; 64 << 10];
+    let mut got = 0;
+    loop {
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        to.write_all(&buf[..n]).await?;
+        got += n as u64;
+    }
+    // A tokio file writes in the background: until this, its length, from
+    // which the next ask starts, may not count what was written.
+    to.flush().await?;
+    Ok(got)
+}
+
 /// A client of `pub`.
 #[derive(Debug, Clone)]
 pub struct Pub(pub Client);
@@ -169,7 +194,7 @@ impl Pub {
             // Never more than the manifest says: a depot that sends more
             // than `size` has sent something else.
             let mut stream = (&mut io.recv).take(size - have);
-            let got = tokio::io::copy(&mut stream, &mut file).await.unwrap_or(0);
+            let got = append(&mut stream, &mut file).await.map_err(io_err)?;
             have = file.metadata().await.map_err(io_err)?.len();
             if got == 0 {
                 stalls += 1;

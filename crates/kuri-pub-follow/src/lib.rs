@@ -23,3 +23,42 @@
 pub mod config;
 #[cfg(unix)]
 pub mod follow;
+
+/// What was last said about each thing a follower watches, so that a
+/// failure that goes on is said once, not at every tick, and one that comes
+/// back after a good tick is said again.
+#[derive(Debug, Default)]
+pub struct Said(std::collections::HashMap<usize, String>);
+
+impl Said {
+    /// What to say about `what` now that `line` is what there is to say,
+    /// `None` meaning all is well and there is nothing new: the line if it
+    /// is news.
+    pub fn news(&mut self, what: usize, line: Option<String>) -> Option<String> {
+        let Some(line) = line else {
+            self.0.remove(&what);
+            return None;
+        };
+        if self.0.get(&what) == Some(&line) {
+            return None;
+        }
+        self.0.insert(what, line.clone());
+        Some(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Said;
+
+    #[test]
+    fn a_failure_is_said_once_and_again_after_a_good_tick() {
+        let mut said = Said::default();
+        let down = || Some("pub is out of reach".to_owned());
+        assert_eq!(said.news(0, down()), down());
+        assert_eq!(said.news(0, down()), None);
+        assert_eq!(said.news(1, down()), down(), "another root's own");
+        assert_eq!(said.news(0, None), None);
+        assert_eq!(said.news(0, down()), down());
+    }
+}

@@ -129,3 +129,103 @@ async fn a_channel_is_found_with_its_position() {
         ["1.0".to_owned(), "1.1".to_owned()].into()
     );
 }
+
+/// Gives `bytes`, then breaks, as a stream the network resets does.
+struct Breaks(Vec<u8>);
+
+impl tokio::io::AsyncRead for Breaks {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.0.is_empty() {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+        }
+        let n = self.0.len().min(buf.remaining());
+        buf.put_slice(&self.0[..n]);
+        self.0.drain(..n);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn what_came_before_a_break_counts() {
+    let mut to = Vec::new();
+    let got = append(&mut Breaks(vec![1; 1000]), &mut to).await.unwrap();
+    assert_eq!((got, to.len()), (1000, 1000));
+}
+
+/// A disk with no room left.
+struct Full;
+
+impl tokio::io::AsyncWrite for Full {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::StorageFull.into()))
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_failure_to_write_is_this_sides() {
+    let e = append(&mut Breaks(vec![1; 1000]), &mut Full)
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::StorageFull, "{e}");
+}
+
+/// Holds what is written until it is flushed, as a tokio file may.
+#[derive(Default)]
+struct Lazy {
+    held: Vec<u8>,
+    flushed: Vec<u8>,
+}
+
+impl tokio::io::AsyncWrite for Lazy {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.held.extend_from_slice(bytes);
+        std::task::Poll::Ready(Ok(bytes.len()))
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let held = std::mem::take(&mut self.held);
+        self.flushed.extend(held);
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// The next ask starts from the file's length, so what came is in it
+/// before `append` returns.
+#[tokio::test]
+async fn what_came_is_written_out_before_the_next_ask() {
+    let mut to = Lazy::default();
+    append(&mut Breaks(vec![1; 1000]), &mut to).await.unwrap();
+    assert_eq!(to.flushed.len(), 1000);
+}

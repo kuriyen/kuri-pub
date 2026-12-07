@@ -26,10 +26,10 @@ def _terminated(signum, frame):
 signal.signal(signal.SIGTERM, _terminated)
 
 
-def cargo_test(args):
-    """Runs `cargo test -q ARGS` in a process group of its own, which is
+def run_tests(command, cwd="."):
+    """Runs `command` in `cwd`, in a process group of its own, which is
     killed whole after LIMIT seconds. Returns (exit status or None, output)."""
-    child = subprocess.Popen(["cargo", "test", "-q", *args], stdout=subprocess.PIPE,
+    child = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
         out, _ = child.communicate(timeout=LIMIT)
@@ -40,13 +40,21 @@ def cargo_test(args):
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+
+def cargo(*args):
+    return (["cargo", "test", "-q", *args], ".")
+
+
+# Where each mutation's file is, and the tests that must see it: a command
+# and the directory it runs in.
 CRATES = {
-    0: (pathlib.Path("crates/kuri-pub/src"), ["-p", "kuri-pub", "--lib"]),
-    1: (pathlib.Path("crates/kuri-pub-depot/src"), ["-p", "kuri-pub-depot"]),
-    2: (pathlib.Path("crates/kuri-pub-build/src"), ["-p", "kuri-pub-build"]),
+    0: (pathlib.Path("crates/kuri-pub/src"), cargo("-p", "kuri-pub", "--lib")),
+    1: (pathlib.Path("crates/kuri-pub-depot/src"), cargo("-p", "kuri-pub-depot")),
+    2: (pathlib.Path("crates/kuri-pub-build/src"), cargo("-p", "kuri-pub-build")),
     # The builder's tests use the client too, so they run with it.
-    3: (pathlib.Path("crates/kuri-pub-client/src"), ["-p", "kuri-pub-client", "-p", "kuri-pub-build"]),
-    4: (pathlib.Path("crates/kuri-pub-follow/src"), ["-p", "kuri-pub-follow"]),
+    3: (pathlib.Path("crates/kuri-pub-client/src"), cargo("-p", "kuri-pub-client", "-p", "kuri-pub-build")),
+    4: (pathlib.Path("crates/kuri-pub-follow/src"), cargo("-p", "kuri-pub-follow")),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
@@ -259,6 +267,11 @@ M = [
  ("client: a fetch is checked", "lib.rs", "        if len != size || hashed != *digest {", "        if len != size {", 3),
  ("client: a fetch gives up", "lib.rs", "                if stalls >= STALLS {", "                if false {", 3),
  ("client: a whole fetch is bounded", "lib.rs", "            if bytes.len() as u64 > max {", "            if false {", 3),
+ ("client: what came before a break counts", "lib.rs", "            Ok(0) | Err(_) => break,", "            Ok(0) => break,\n            Err(_) => return Ok(0),", 3),
+ ("client: a failure to write is the caller's", "lib.rs", "        to.write_all(&buf[..n]).await?;", "        let _ = to.write_all(&buf[..n]).await;", 3),
+ ("client: what came is written out", "lib.rs", "    to.flush().await?;\n    Ok(got)", "    Ok(got)", 3),
+ ("follow config: a root as its components", "config.rs", "resolve(f.root).components().collect();", "resolve(f.root);", 4),
+ ("follow: a good tick ends a failure", "lib.rs", "            self.0.remove(&what);\n", "", 4),
  ("client: set_channel passes expect", "lib.rs", "                expect,\n", "                expect: None,\n", 3),
  ("service: versions from the depot", "service.rs", "            Ok(taken) => next_version(base.version(), &taken),", "            Ok(_) => next_version(base.version(), &Default::default()),", 2),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
@@ -280,20 +293,20 @@ for name in sorted(set(only) - {m[0] for m in M}):
 # Every crate's tests must pass as they are: a test that is already red
 # would "kill" every mutation.
 for crate in sorted({m[4] for m in M if not only or m[0] in only}):
-    status, out = cargo_test(CRATES[crate][1])
+    status, out = run_tests(*CRATES[crate][1])
     if status != 0:
         sys.exit(f"the tests of {CRATES[crate][0]} fail before any mutation:\n{out[-2000:]}")
 ran = 0
 for name, f, old, new, crate in M:
     if only and name not in only: continue
     ran += 1
-    S, args = CRATES[crate]
+    S, tests = CRATES[crate]
     p = S / f; src = p.read_text()
     n = src.count(old)
     if n < 1: bad.append(f"{name}: pattern not found"); print("NOPATTERN", name); continue
     p.write_text(src.replace(old, new, 1))
     try:
-        status, out = cargo_test(args)
+        status, out = run_tests(*tests)
         if status is None: bad.append(f"{name}: HUNG, a test has no time limit"); print("HUNG    ", name)
         elif status == 0: bad.append(f"{name}: SURVIVED"); print("SURVIVED", name)
         elif "error[" in out and "test result" not in out: bad.append(f"{name}: did not compile"); print("NOCOMPILE", name, out[out.find('error['):][:300])

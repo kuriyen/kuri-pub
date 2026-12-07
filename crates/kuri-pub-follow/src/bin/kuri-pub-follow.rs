@@ -29,12 +29,12 @@ async fn main() {
 
 #[cfg(unix)]
 mod unix {
-    use std::collections::HashMap;
     use std::path::Path;
 
-    use kuri_link::{Node, Relays};
+    use kuri_link::{Node, PeerAddr, Relays};
     use kuri_pub_client::Pub;
     use kuri_pub_client::home::{Found, find, keep, used};
+    use kuri_pub_follow::Said;
     use kuri_pub_follow::config::Config;
 
     pub async fn run() -> Result<(), String> {
@@ -56,7 +56,7 @@ mod unix {
             .bind()
             .await
             .map_err(|e| e.to_string())?;
-        let home = match home {
+        let mut home = match home {
             Found::Kept(addr) => addr,
             Found::Ticket(ticket, path) => {
                 let addr = node
@@ -90,26 +90,42 @@ mod unix {
         let mut tick = tokio::time::interval(config.every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut client: Option<Pub> = None;
-        // The last thing said about each root, so a failure that goes on is
-        // said once, not every few seconds.
-        let mut said: HashMap<usize, String> = HashMap::new();
-        loop {
+        // The gateway's address as the client reaches it, followed while
+        // there is a client, and kept, so a restart finds it where it went.
+        let mut home_at: Option<tokio::sync::watch::Receiver<PeerAddr>> = None;
+        let mut said = Said::default();
+        // `said`'s key for reaching pub at all; the roots are 0, 1, …
+        let reach = usize::MAX;
+        let result = loop {
             tokio::select! {
-                _ = &mut stop => break,
+                _ = &mut stop => break Ok(()),
                 _ = tick.tick() => {}
+                changed = async { home_at.as_mut().expect("following").changed().await }, if home_at.is_some() => {
+                    let Some(at) = home_at.as_mut().filter(|_| changed.is_ok()) else {
+                        home_at = None;
+                        continue;
+                    };
+                    home = at.borrow_and_update().clone();
+                    if let Err(e) = keep(&home_file, &home) {
+                        break Err(e);
+                    }
+                    eprintln!("the gateway is now at {home}");
+                    continue;
+                }
             }
             let pub_client = match &client {
                 Some(c) => c.clone(),
                 None => match node.connect(home.clone(), kuri_pub::APP).await {
                     Ok(c) => {
                         eprintln!("reached {} through the gateway", kuri_pub::APP);
+                        said.news(reach, None);
+                        home_at = c.peer_addr_updates();
                         client.insert(Pub(c)).clone()
                     }
                     Err(e) => {
                         let line = format!("{} is out of reach: {e}", kuri_pub::APP);
-                        if said.get(&usize::MAX) != Some(&line) {
+                        if let Some(line) = said.news(reach, Some(line)) {
                             eprintln!("{line}");
-                            said.insert(usize::MAX, line);
                         }
                         continue;
                     }
@@ -117,24 +133,27 @@ mod unix {
             };
             for (i, follow) in config.follows.iter().enumerate() {
                 let line = match follow.once(&pub_client).await {
-                    Ok(None) => continue,
-                    Ok(Some(m)) => format!(
+                    Ok(None) => None,
+                    Ok(Some(m)) => Some(format!(
                         "{} at {}: serving {} {}",
                         follow.channel,
                         follow.root.display(),
                         m.name(),
                         m.version()
-                    ),
-                    Err(f) => format!("{} at {}: {f}", follow.channel, follow.root.display()),
+                    )),
+                    Err(f) => Some(format!(
+                        "{} at {}: {f}",
+                        follow.channel,
+                        follow.root.display()
+                    )),
                 };
-                if said.get(&i) != Some(&line) {
+                if let Some(line) = said.news(i, line) {
                     eprintln!("{line}");
-                    said.insert(i, line);
                 }
             }
-        }
+        };
         node.shutdown().await;
-        Ok(())
+        result
     }
 
     /// Finishes on Ctrl-C or SIGTERM.

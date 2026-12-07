@@ -88,7 +88,10 @@ impl Config {
         }
         let mut follows: Vec<Follow> = Vec::new();
         for f in file.follow {
-            let root = resolve(f.root);
+            // As its components: `www/stable/` and `www/stable/.` are
+            // `www/stable`, which the link is renamed onto; with the slash
+            // a rename onto it fails, and a look at it follows the link.
+            let root: PathBuf = resolve(f.root).components().collect();
             if root.file_name().is_none() {
                 return Err(at(&format!("{} names no link", root.display())));
             }
@@ -142,6 +145,8 @@ root = "/srv/preview"
         assert!(c.follows[0].root.is_absolute());
         assert_eq!(c.follows[1].root, Path::new("/srv/preview"));
         assert_eq!(c.follows[1].channel.as_str(), "preview");
+        let c = read(&WHOLE.replace("/srv/preview", "/srv/preview/.")).unwrap();
+        assert_eq!(c.follows[1].root.as_os_str(), "/srv/preview");
     }
 
     #[test]
@@ -149,6 +154,10 @@ root = "/srv/preview"
         for (text, why) in [
             (
                 WHOLE.replace("root = \"/srv/preview\"", "root = \"www/stable\""),
+                "twice",
+            ),
+            (
+                WHOLE.replace("root = \"/srv/preview\"", "root = \"www/stable/\""),
                 "twice",
             ),
             (
