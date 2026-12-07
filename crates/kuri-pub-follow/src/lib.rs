@@ -12,9 +12,10 @@
 //! swap, and removes the rest.
 //!
 //! What the server adds is the server's: the Content Security Policy as a
-//! response header, `Cache-Control: no-cache` on the page's service worker,
-//! and `preview` on another host name than `stable` (docs/builder.md, "When
-//! the app is a web page"). The README shows them for Caddy.
+//! response header, `Cache-Control: no-cache` on every file (the page's
+//! file names carry no digest), and `preview` on another host name than
+//! `stable` (docs/builder.md, "When the app is a web page"). The README
+//! shows them for Caddy.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

@@ -135,8 +135,12 @@ complaint, until it is moved away.
 What a page from a builder needs from its server is the server's to give
 (docs/builder.md, "When the app is a web page"): `preview` on another host
 name than `stable`, the Content Security Policy as a response header, and
-`Cache-Control: no-cache` on the page's service worker, so that a new
-version reaches a page already open. The header is the policy of
+`Cache-Control: no-cache` on every file, so that a reload gets the version
+the link points at now. The page registers no service worker, but Flutter
+names its files without a digest (`main.dart.js` in every version), so a
+browser left to guess would mix an old file into a new version; with
+`no-cache` it asks each time, and an unchanged file costs a 304. The CSP
+header is the policy of
 `front/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
 home's relay: a browser applies both, so the agent's changes to the
 `<meta>` can only narrow it further. With Caddy, for example, where
@@ -146,7 +150,7 @@ the `<meta>`'s `style-src`:
 ```text
 (page) {
 	header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' STYLE; img-src 'self'; connect-src 'self' https://RELAY wss://RELAY; base-uri 'self'; form-action 'none'"
-	header /flutter_service_worker.js Cache-Control no-cache
+	header Cache-Control no-cache
 	file_server
 }
 page.example {
