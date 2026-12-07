@@ -1,0 +1,18 @@
+[package]
+name = "kuri-pub-build"
+version = "0.0.0"
+description = "A kuri-pub builder: serves the Kuri Link app `pub-build`, where a person asks for a change to a version and gets a candidate to keep or drop."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+serde = { version = "1", features = ["derive"] }
+similar = "2"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

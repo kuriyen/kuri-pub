@@ -16,6 +16,7 @@ import subprocess, sys, pathlib
 CRATES = {
     0: (pathlib.Path("crates/kuri-pub/src"), ["-p", "kuri-pub", "--lib"]),
     1: (pathlib.Path("crates/kuri-pub-depot/src"), ["-p", "kuri-pub-depot"]),
+    2: (pathlib.Path("crates/kuri-pub-build/src"), ["-p", "kuri-pub-build"]),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
@@ -171,6 +172,16 @@ M = [
  ("chat: look no further than an item", "chat.rs", "self.buf.len().min(MAX_ITEM)", "self.buf.len()", 0),
  ("chat: one known key an event", "chat.rs", "                _ => Err(err(format!(\"an event with the keys {known:?}, not one\"))),", "                _ => Ok(None),", 0),
  ("cbor: first value waits for more", "cbor.rs", "        Err(e) if e == CUT_SHORT => Ok(None),\n", "", 0),
+ ("recipe: size", "recipe.rs", "        if bytes.len() > MAX_RECIPE {", "        if false {", 2),
+ ("recipe: command not empty", "recipe.rs", "if command.trim().is_empty() || ", "if ", 2),
+ ("recipe: no NUL", "recipe.rs", " || command.contains('\\0')", "", 2),
+ ("recipe: out is a path", "recipe.rs", "        check_path(&recipe.out).map_err(|e| format!(\"{RECIPE}: out {e}\"))?;\n", "", 2),
+ ("candidate: length", "candidate.rs", "        if candidate.len() > MAX_VERSION {", "        if false {", 2),
+ ("candidate: taken skipped", "candidate.rs", "        if !taken.contains(&candidate) {", "        if true {", 2),
+ ("diff: equal files skipped", "diff.rs", "        && x == y\n", "        && false\n", 2),
+ ("diff: NUL is binary", "diff.rs", "    if bytes.contains(&0) {", "    if false {", 2),
+ ("diff: context", "diff.rs", "const CONTEXT: usize = 3;", "const CONTEXT: usize = 10;", 2),
+ ("diff: mode change", "diff.rs", "        (Some((_, x)), Some((_, y))) if x != y => {", "        (Some((_, x)), Some((_, y))) if false => {", 2),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
  ("tree: read parent exists", "tree.rs", "            && !dirs.contains(parent)", "            && false", 0),
