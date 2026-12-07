@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +22,10 @@ pub const MAX_RECORD: usize = 1000;
 
 /// The most of one line kept.
 const MAX_LINE: usize = 256;
+
+/// The most connections served at once; past it a new one is closed and
+/// recorded `BUSY`, so an agent cannot tie up the builder's threads.
+pub const MAX_CONNECTIONS: usize = 32;
 
 /// How long a connection to an allowed host may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,11 +49,19 @@ impl Proxy {
         let record = Arc::new(Mutex::new(Vec::new()));
         let allow = Arc::new(allow);
         let rec = record.clone();
+        let open = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (allow, rec) = (allow.clone(), rec.clone());
+                if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    note(&rec, "BUSY".into());
+                    drop(conn);
+                    continue;
+                }
+                open.fetch_add(1, Ordering::SeqCst);
+                let (allow, rec, open) = (allow.clone(), rec.clone(), open.clone());
                 thread::spawn(move || {
                     let _ = serve(conn, &allow, &rec);
+                    open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
@@ -64,8 +77,8 @@ impl Proxy {
     }
 
     /// What it let through and refused, one line each, the newest
-    /// [`MAX_RECORD`]: `ALLOW host:port`, `DENY <request line>`, or `FAIL
-    /// host:port`; each cut to 256 bytes.
+    /// [`MAX_RECORD`]: `ALLOW host:port`, `DENY <request line>`, `FAIL
+    /// host:port`, or `BUSY`; each cut to 256 bytes.
     pub fn record(&self) -> Vec<String> {
         self.record.lock().unwrap().clone()
     }
@@ -204,6 +217,39 @@ mod tests {
         let _ = c.read_to_end(&mut got);
         assert!(got.is_empty());
         assert!(proxy.record().is_empty());
+    }
+
+    #[test]
+    fn past_the_most_connections_one_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = Proxy::start(&dir.path().join("p.sock"), vec![]).unwrap();
+        // Each held open, its head never sent.
+        let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+            .map(|_| UnixStream::connect(proxy.path()).unwrap())
+            .collect();
+        let mut more = UnixStream::connect(proxy.path()).unwrap();
+        more.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut got = Vec::new();
+        more.read_to_end(&mut got)
+            .expect("closed, not left waiting");
+        assert!(got.is_empty());
+        assert_eq!(proxy.record(), ["BUSY"]);
+        // One let go: room again.
+        drop(held);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            // Refused, not closed, once the held ones are let go.
+            let mut c = UnixStream::connect(proxy.path()).unwrap();
+            let _ = c.write_all(b"CONNECT nowhere.invalid:443 HTTP/1.1\r\n\r\n");
+            let mut got = String::new();
+            let _ = c.read_to_string(&mut got);
+            if got.contains("403") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "still busy");
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
