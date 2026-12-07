@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod blobs;
 pub mod candidate;
 pub mod diff;
 pub mod recipe;
+pub mod work;
