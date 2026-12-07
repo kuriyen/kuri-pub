@@ -11,9 +11,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ciborium::Value;
+use kuri_pub::chat::{Event, Message};
 use kuri_pub::methods::{
     ChannelPointer, DeliverReply, Delivered, KindCount, ListItem, ListPage, ManifestReply,
-    VersionItem, VersionsPage,
+    SetChannelReply, VersionItem, VersionsPage,
 };
 use kuri_pub::{Dep, Digest, Kind, ManifestBuilder, Name, Version, cbor};
 use serde::Serialize;
@@ -21,12 +22,17 @@ use serde::Serialize;
 fn golden(name: &str, reply: &impl Serialize) {
     let value = Value::serialized(reply).expect("serializes");
     let bytes = cbor::encode(&value).expect("in the contract's CBOR subset");
+    golden_bytes(name, &bytes);
+}
+
+/// `bytes` as they are, for what is not one reply: a stream's items.
+fn golden_bytes(name: &str, bytes: &[u8]) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../front/test/golden")
         .join(format!("{name}.cbor"));
     if std::env::var_os("KURI_PUB_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&path, bytes).unwrap();
     }
     let kept = std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
@@ -188,4 +194,59 @@ fn deliver() {
             ],
         },
     );
+}
+
+#[test]
+fn set_channel() {
+    golden(
+        "set_channel",
+        &SetChannelReply {
+            previous: Some("1.0".into()),
+            seq: 3,
+        },
+    );
+}
+
+/// What the person says, as the builder reads it.
+#[test]
+fn chat_message() {
+    let item = Message {
+        say: "make the button blue".into(),
+    }
+    .encode()
+    .unwrap();
+    golden_bytes("chat_message", &item);
+}
+
+/// A conversation's events as the builder writes them, back to back, with
+/// an item a newer builder might send, which a reader skips.
+#[test]
+fn chat_events() {
+    let mut seq = Vec::new();
+    for event in [
+        Event::Step("writing".into()),
+        Event::Say("I made it blue.".into()),
+        Event::Step("building".into()),
+    ] {
+        seq.extend(event.encode().unwrap());
+    }
+    seq.extend(
+        cbor::encode(&Value::Map(vec![(
+            Value::Text("later".into()),
+            Value::Integer(1.into()),
+        )]))
+        .unwrap(),
+    );
+    for event in [
+        Event::candidate(
+            &Version::new("1.0+p1").unwrap(),
+            &digest("manifest"),
+            &digest("patch"),
+            "preview",
+        ),
+        Event::Failed("the build or its test failed:\nerror".into()),
+    ] {
+        seq.extend(event.encode().unwrap());
+    }
+    golden_bytes("chat_events", &seq);
 }

@@ -191,6 +191,7 @@ class Versions extends StatelessWidget {
             child: const Text('More'),
           ),
         if (detail != null) Detail(manifest: detail),
+        if (detail != null && !detail.isList) Converse(front: front),
       ],
     );
   }
@@ -235,6 +236,100 @@ class Detail extends StatelessWidget {
                       Text(size(f.size), style: muted),
                     ],
                   ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The conversation with the builder about the version on screen: what
+/// was said, each candidate with a button to keep it, and a field to say
+/// more.
+class Converse extends StatefulWidget {
+  const Converse({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  State<Converse> createState() => _ConverseState();
+}
+
+class _ConverseState extends State<Converse> {
+  final _words = TextEditingController();
+
+  @override
+  void dispose() {
+    _words.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final words = _words.text;
+    _words.clear();
+    await widget.front.converse(words);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final front = widget.front;
+    final d = front.detail!;
+    final c = front.conversation;
+    final here =
+        c != null && (c.kind, c.name, c.version) == (d.kind, d.name, d.version);
+    final scheme = Theme.of(context).colorScheme;
+    TextStyle? styleOf(String who) => switch (who) {
+      'you' => const TextStyle(fontWeight: FontWeight.bold),
+      'step' || 'candidate' || 'kept' => TextStyle(color: scheme.outline),
+      'failed' || 'error' => TextStyle(color: scheme.error),
+      _ => null,
+    };
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Ask for a change', style: TextStyle(fontSize: 16)),
+          if (here)
+            for (final line in c.lines)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(line.text, style: styleOf(line.who)),
+              ),
+          if (here)
+            for (final cand in c.candidates)
+              Row(
+                children: [
+                  Expanded(child: Text('${cand.version} at ${cand.channel}')),
+                  FilledButton(
+                    onPressed: c.kept == cand.version
+                        ? null
+                        : () => front.keep(cand),
+                    child: Text(c.kept == cand.version ? 'Kept' : 'Keep'),
+                  ),
+                ],
+              ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _words,
+                  decoration: const InputDecoration(
+                    hintText: 'What should change?',
+                  ),
+                  onSubmitted: (_) => _send(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(onPressed: _send, child: const Text('Send')),
+              if (here && c.open) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: front.endConversation,
+                  child: const Text('Done'),
+                ),
+              ],
             ],
           ),
         ],

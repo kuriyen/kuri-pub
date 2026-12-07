@@ -241,6 +241,50 @@ class Depot {
     );
   }
 
+  /// The version `channel` points at, and the channel's position; `null`
+  /// if the channel does not exist yet.
+  Future<({String version, int seq})?> onChannel(
+    String kind,
+    String name,
+    String channel,
+  ) async {
+    try {
+      final r =
+          await _call('manifest', {
+                'kind': kind,
+                'name': name,
+                'channel': channel,
+              })
+              as Map;
+      return (version: r['version'] as String, seq: _int(r['seq']));
+    } on DepotFault catch (f) {
+      if (f.code == 'not_found') return null;
+      rethrow;
+    }
+  }
+
+  /// Moves `channel` to `version`, only if it is still at `expect` (0 for
+  /// a channel that does not exist yet): `channel_moved` otherwise. Returns
+  /// where it was and its new position.
+  Future<({String? previous, int seq})> setChannel(
+    String kind,
+    String name,
+    String channel,
+    String version, {
+    required int expect,
+  }) async {
+    final r =
+        await _call('set_channel', {
+              'kind': kind,
+              'name': name,
+              'channel': channel,
+              'version': version,
+              'expect': expect,
+            })
+            as Map;
+    return (previous: r['previous'] as String?, seq: _int(r['seq']));
+  }
+
   /// Copies the versions `manifests` name into the depot's share, and
   /// returns once every file is in place: for gigabytes, minutes.
   Future<List<Delivered>> deliver(List<Digest> manifests, Layout layout) async {

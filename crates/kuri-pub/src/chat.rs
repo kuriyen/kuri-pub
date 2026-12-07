@@ -86,8 +86,8 @@ pub struct Candidate {
 pub enum Event {
     /// The agent's words to the person, at most [`MAX_SAY`] bytes.
     Say(String),
-    /// What the builder is doing (`writing`, `building`, `testing`,
-    /// `publishing`), for a progress line.
+    /// What the builder is doing (`writing`, `building`, `publishing`, or
+    /// `unchanged`), for a progress line.
     Step(String),
     /// A candidate was published, and the builder moved its channel to it.
     Candidate(Candidate),

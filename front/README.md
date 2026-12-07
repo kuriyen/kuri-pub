@@ -23,6 +23,17 @@ kuri-link-gateway pair browser --app pub/kinds --app pub/list --app pub/versions
   --app pub/manifest --app pub/has --app pub/get
 ```
 
+Under a version that has files, the page offers a conversation with the
+builder (`lib/builder.dart`; docs/builder.md, "The conversation"): what the
+person types goes to `chat` on the Kuri Link app `pub-build`, behind the same
+gateway, and the builder's words, steps, failures and candidates come back
+on the same stream. Each candidate has a **Keep** button, which reads where
+`stable` is and moves it there only from that position (`set_channel` with
+`expect`), so a move someone else made meanwhile is reported, not undone.
+Opening a conversation on another version ends the one before: the builder
+holds one at a time. The gateway refuses both to a page paired read-only, as
+above: the conversation and keeping happen only on the page in use.
+
 The page keeps its key and the home's address in the origin's local storage
 (through `shared_preferences`), so a reload reconnects without a ticket;
 clearing the site's data means pairing again.

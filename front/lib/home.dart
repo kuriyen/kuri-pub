@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:kuri_link/kuri_link.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'builder.dart';
 import 'depot.dart';
 
 /// What the front end keeps between visits: its key and the home's address.
@@ -64,10 +65,15 @@ Future<PeerAddr> pair(Uint8List key, String ticket) async {
 
 /// The depot, open: the node bound to the home's relays, and the client.
 class Connection {
-  Connection(this.node, this.depot);
+  Connection(this.node, this.depot, this.home);
 
   final LinkNode node;
   final Depot depot;
+  final PeerAddr home;
+
+  /// A client of the builder, `pub-build`, behind the same gateway. A
+  /// page paired for browsing only is refused at its first request.
+  Future<LinkClient> builder() => node.connect(peer: home, app: buildApp);
 
   /// Binds this device's node to the relays of `home`, an address [pair]
   /// returned, and opens the depot on it.
@@ -80,7 +86,7 @@ class Connection {
     final node = await LinkNode.startWithKey(key: key, relays: home.relays);
     try {
       final client = await node.connect(peer: home, app: app);
-      return Connection(node, Depot(client));
+      return Connection(node, Depot(client), home);
     } catch (_) {
       await node.shutdown();
       rethrow;

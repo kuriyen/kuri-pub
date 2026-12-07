@@ -2,6 +2,7 @@
 // encoded (test/golden/, written by crates/kuri-pub/tests/front_golden.rs),
 // and keeps what it was asked.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -18,11 +19,26 @@ class Asked {
 }
 
 class FakeClient implements LinkClient {
-  FakeClient(this.replies);
+  FakeClient(this.replies, {this.streams = const {}});
 
   /// Method → its reply's bytes, or a [LinkError] to throw.
   final Map<String, Object> replies;
+
+  /// Method → the [FakeStream] `open` gives, or a [LinkError] to throw.
+  final Map<String, Object> streams;
   final List<Asked> asked = [];
+
+  @override
+  Future<LinkStream> open({
+    required String method,
+    required List<int> argsCbor,
+  }) async {
+    asked.add(Asked(method, cbor.decode(argsCbor).toObject()));
+    final stream = streams[method];
+    if (stream is LinkError) throw stream;
+    if (stream == null) throw StateError('no stream for $method');
+    return stream as LinkStream;
+  }
 
   @override
   Future<Uint8List> call({
@@ -35,6 +51,46 @@ class FakeClient implements LinkClient {
     if (reply == null) throw StateError('no reply for $method');
     return reply as Uint8List;
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A stream whose back end sends `incoming`, `chunk` bytes at a time, then
+/// ends its side; and keeps what it was sent.
+class FakeStream implements LinkStream {
+  FakeStream(this.incoming, {this.chunk = 1 << 20, this.holds = false});
+
+  /// Whether, once `incoming` is read, the back end keeps its side open
+  /// instead of ending it.
+  final bool holds;
+
+  final Uint8List incoming;
+  final int chunk;
+  int _at = 0;
+  final List<Uint8List> written = [];
+  int finished = 0;
+
+  @override
+  Future<Uint8List> read({required int max}) async {
+    if (holds && _at == incoming.length) return Completer<Uint8List>().future;
+    final n = [
+      chunk,
+      max,
+      incoming.length - _at,
+    ].reduce((a, b) => a < b ? a : b);
+    final out = incoming.sublist(_at, _at + n);
+    _at += n;
+    return out;
+  }
+
+  @override
+  Future<void> write({required List<int> data}) async =>
+      written.add(Uint8List.fromList(data));
+
+  @override
+  Future<void> finish() async => finished++;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

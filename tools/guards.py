@@ -55,6 +55,7 @@ CRATES = {
     # The builder's tests use the client too, so they run with it.
     3: (pathlib.Path("crates/kuri-pub-client/src"), cargo("-p", "kuri-pub-client", "-p", "kuri-pub-build")),
     4: (pathlib.Path("crates/kuri-pub-follow/src"), cargo("-p", "kuri-pub-follow")),
+    5: (pathlib.Path("front/lib"), (["flutter", "test"], "front")),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
@@ -274,6 +275,15 @@ M = [
  ("follow: a good tick ends a failure", "lib.rs", "            self.0.remove(&what);\n", "", 4),
  ("client: set_channel passes expect", "lib.rs", "                expect,\n", "                expect: None,\n", 3),
  ("service: versions from the depot", "service.rs", "            Ok(taken) => next_version(base.version(), &taken),", "            Ok(_) => next_version(base.version(), &Default::default()),", 2),
+ ("front: a say has a bound", "builder.dart", "  if (utf8.encode(text).length > maxSay) {", "  if (false) {", 5),
+ ("front: an event has one known key", "builder.dart", "  if (known.length > 1) {", "  if (false) {", 5),
+ ("front: an item has a bound", "builder.dart", "    if (_waiting > maxItem) {", "    if (false) {", 5),
+ ("front: the builder's refusal is its fault", "builder.dart", "      if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);", "", 5),
+ ("front: finished once", "builder.dart", "    if (_finished) return;", "", 5),
+ ("front: a missing channel is at nothing", "depot.dart", "      if (f.code == 'not_found') return null;", "", 5),
+ ("front: keep moves only from where it looked", "front.dart", "        expect: at?.seq ?? 0,", "        expect: 0,", 5),
+ ("front: the conversation before is let go", "front.dart", "      if (c != null && c.open) await _chat?.finish();", "", 5),
+ ("front: one conversation per version", "front.dart", "        (c.kind, c.name, c.version) != (m.kind, m.name, m.version)) {", "        true) {", 5),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
  ("tree: read parent exists", "tree.rs", "            && !dirs.contains(parent)", "            && false", 0),
@@ -309,7 +319,8 @@ for name, f, old, new, crate in M:
         status, out = run_tests(*tests)
         if status is None: bad.append(f"{name}: HUNG, a test has no time limit"); print("HUNG    ", name)
         elif status == 0: bad.append(f"{name}: SURVIVED"); print("SURVIVED", name)
-        elif "error[" in out and "test result" not in out: bad.append(f"{name}: did not compile"); print("NOCOMPILE", name, out[out.find('error['):][:300])
+        elif ("error[" in out and "test result" not in out) or "Failed to load" in out:
+            bad.append(f"{name}: did not compile"); print("NOCOMPILE", name, out[max(out.find('error['), out.find('Failed to load')):][:300])
         else: print("killed  ", name)
     finally:
         p.write_text(src)

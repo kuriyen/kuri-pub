@@ -3,8 +3,9 @@
 
 import 'package:flutter/foundation.dart';
 
-import 'package:kuri_link/kuri_link.dart' show newKey;
+import 'package:kuri_link/kuri_link.dart' show LinkClient, newKey;
 
+import 'builder.dart';
 import 'depot.dart';
 import 'home.dart';
 
@@ -16,6 +17,37 @@ class Pick {
   final String version;
   final Digest manifest;
 }
+
+/// One line of a conversation, as it is shown.
+class ChatLine {
+  const ChatLine(this.who, this.text);
+
+  /// `you`, `agent`, `step`, `failed`, `candidate`, `kept`, or `error`.
+  final String who;
+  final String text;
+
+  @override
+  String toString() => '$who: $text';
+}
+
+/// A conversation with the builder on one version.
+class Conversation {
+  Conversation(this.kind, this.name, this.version);
+  final String kind;
+  final String name;
+  final String version;
+  final List<ChatLine> lines = [];
+  final List<Candidate> candidates = [];
+
+  /// Whether the builder's side is still open.
+  bool open = true;
+
+  /// The candidate kept, once one is.
+  String? kept;
+}
+
+/// The channel people use; keeping a candidate moves it.
+const stable = 'stable';
 
 enum Phase {
   starting,
@@ -36,10 +68,16 @@ class Front extends ChangeNotifier {
   Depot? _depot;
   Depot get depot => _depot!;
 
-  /// Starts on `depot` already open, as a test does with a fake one.
+  /// The builder's client, once asked for; how to get it.
+  LinkClient? _builder;
+  Future<LinkClient> Function()? _reachBuilder;
+
+  /// Starts on `depot` already open, as a test does with a fake one, and
+  /// on `builder` if one is given.
   @visibleForTesting
-  Future<void> openOn(Depot depot) async {
+  Future<void> openOn(Depot depot, {LinkClient? builder}) async {
     _depot = depot;
+    _builder = builder;
     phase = Phase.ready;
     _say('Connected');
     await showKinds();
@@ -98,6 +136,7 @@ class Front extends ChangeNotifier {
       _say('Connecting…');
       _connection = await Connection.open(key, home);
       _depot = _connection!.depot;
+      _reachBuilder = _connection!.builder;
       phase = Phase.ready;
       _say('Connected');
       await showKinds();
@@ -172,6 +211,104 @@ class Front extends ChangeNotifier {
 
   void setLayout(Layout layout) {
     this.layout = layout;
+    notifyListeners();
+  }
+
+  Conversation? conversation;
+  Chat? _chat;
+
+  /// Says `words` to the builder about the version on screen, opening the
+  /// conversation first if there is none on it.
+  Future<void> converse(String words) async {
+    final m = detail;
+    if (m == null || words.trim().isEmpty) return;
+    var c = conversation;
+    if (c == null ||
+        !c.open ||
+        (c.kind, c.name, c.version) != (m.kind, m.name, m.version)) {
+      // The builder holds one conversation at a time: the old one ends
+      // first, and the builder finishes what it was asked there.
+      if (c != null && c.open) await _chat?.finish();
+      c = Conversation(m.kind, m.name, m.version);
+      conversation = c;
+      try {
+        final builder = _builder ??= await _reachBuilder?.call();
+        if (builder == null) throw StateError('no builder is reachable');
+        _chat = await Chat.open(builder, m.kind, m.name, m.version);
+      } catch (e) {
+        c.open = false;
+        c.lines.add(ChatLine('error', '$e'));
+        notifyListeners();
+        return;
+      }
+      _follow(c, _chat!);
+    }
+    c.lines.add(ChatLine('you', words));
+    notifyListeners();
+    await _chat!.say(words);
+  }
+
+  void _follow(Conversation c, Chat chat) {
+    chat.events.listen(
+      (e) {
+        switch (e) {
+          case Said(:final text):
+            c.lines.add(ChatLine('agent', text));
+          case Step(:final what):
+            c.lines.add(ChatLine('step', what));
+          case Failed(:final why):
+            c.lines.add(ChatLine('failed', why));
+          case Candidate():
+            c.candidates.add(e);
+            c.lines.add(ChatLine('candidate', '${e.version}, at ${e.channel}'));
+        }
+        notifyListeners();
+      },
+      onError: (Object e) {
+        c.lines.add(ChatLine('error', '$e'));
+        notifyListeners();
+      },
+      onDone: () {
+        c.open = false;
+        notifyListeners();
+      },
+    );
+  }
+
+  /// Ends the person's side: the builder finishes what it was asked.
+  Future<void> endConversation() async => _chat?.finish();
+
+  /// Keeps `candidate`: moves `stable` to it, but only from where it was
+  /// just seen, so a move someone else made meanwhile is not undone.
+  Future<void> keep(Candidate candidate) async {
+    final c = conversation;
+    if (c == null) return;
+    try {
+      final at = await depot.onChannel(c.kind, c.name, stable);
+      final moved = await depot.setChannel(
+        c.kind,
+        c.name,
+        stable,
+        candidate.version,
+        expect: at?.seq ?? 0,
+      );
+      c.kept = candidate.version;
+      c.lines.add(
+        ChatLine(
+          'kept',
+          '$stable: ${moved.previous ?? 'nothing'} → ${candidate.version}',
+        ),
+      );
+    } on DepotFault catch (f) {
+      c.lines.add(
+        ChatLine(
+          'error',
+          f.code == 'channel_moved'
+              ? '$stable moved meanwhile; look at it again before keeping'
+              : '$f',
+        ),
+      );
+    }
     notifyListeners();
   }
 
