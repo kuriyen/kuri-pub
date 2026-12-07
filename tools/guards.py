@@ -46,6 +46,7 @@ CRATES = {
     2: (pathlib.Path("crates/kuri-pub-build/src"), ["-p", "kuri-pub-build"]),
     # The builder's tests use the client too, so they run with it.
     3: (pathlib.Path("crates/kuri-pub-client/src"), ["-p", "kuri-pub-client", "-p", "kuri-pub-build"]),
+    4: (pathlib.Path("crates/kuri-pub-follow/src"), ["-p", "kuri-pub-follow"]),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
@@ -242,6 +243,14 @@ M = [
  ("agent: the answer is bounded", "agent.rs", "    if !m.is_file() || m.len() > MAX_ANSWER {", "    if !m.is_file() {", 2),
  ("work: a closed build tree goes", "work.rs", "        crate::tidy::remove(&build)?;\n\n        let mut blobs", "        fs::remove_dir_all(&build)?;\n\n        let mut blobs", 2),
  ("work: a closed last build goes", "work.rs", "        crate::tidy::remove(&build)?;\n        fs::create_dir(&build)?;", "        if build.exists() {\n            fs::remove_dir_all(&build)?;\n        }\n        fs::create_dir(&build)?;", 2),
+ ("follow: nothing moved, nothing done", "follow.rs", "        if previous.as_deref() == Some(hex.as_str()) {", "        if false {", 4),
+ ("follow: not someone's directory", "follow.rs", "            Ok(m) if !m.file_type().is_symlink() => {", "            Ok(m) if false && !m.file_type().is_symlink() => {", 4),
+ ("follow: a wrong part is fetched again", "follow.rs", "                Err(f) if f.code == Code::DigestMismatch => {", "                Err(f) if false && f.code == Code::DigestMismatch => {", 4),
+ ("follow: the one before is kept", "follow.rs", "            if name == keep || Some(&*name) == before {", "            if name == keep {", 4),
+ ("follow: the others go", "follow.rs", "            let _ = fs::remove_dir_all(entry.path());", "            let _ = entry;", 4),
+ ("follow: a list is refused", "follow.rs", "        if m.files().is_empty() {", "        if false {", 4),
+ ("follow config: roots distinct", "config.rs", "            if follows.iter().any(|o| o.root == root) {", "            if false {", 4),
+ ("follow program: a used ticket is removed", "bin/kuri-pub-follow.rs", "                keep(&home_file, &addr)?;\n                used(&path)?;", "                keep(&home_file, &addr)?;", 4),
  ("service: one conversation at a time", "service.rs", "            .is_err()\n        {\n            return Err(Fault::new(\n                Code::Busy,", "            .is_err() && false\n        {\n            return Err(Fault::new(\n                Code::Busy,", 2),
  ("service: preview moves", "service.rs", "    depot.set_channel(manifest, channel, None).await?;\n", "", 2),
  ("client: a fetch resumes", "lib.rs", "                offset: Some(have),", "                offset: Some(0),", 3),

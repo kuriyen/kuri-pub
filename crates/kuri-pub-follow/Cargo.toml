@@ -1,0 +1,21 @@
+[package]
+name = "kuri-pub-follow"
+version = "0.0.0"
+description = "A kuri-pub follower: keeps a directory that a web server serves at the version a channel points at, swapped whole."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-pub-client = { path = "../kuri-pub-client" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "time", "signal"] }
+
+[dev-dependencies]
+kuri-pub-depot = { path = "../kuri-pub-depot" }
+tempfile = "3"

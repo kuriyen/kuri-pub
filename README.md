@@ -111,6 +111,54 @@ keeps its two keys and both of the gateway's addresses in `state`. The
 first time, leave a back-end ticket there as `gateway.ticket` and a device
 ticket as `home.ticket`: each pairs once and is removed.
 
+## Running a follower (proposed)
+
+```text
+kuri-pub-follow CONFIG
+```
+
+A follower keeps what a web server serves at the version a channel points
+at, for an app whose files are a page. It runs next to the server, as a
+client of `pub` paired with the gateway as a device. CONFIG, a TOML file,
+names the app, a `state` directory, and a `root` for each channel it
+follows; the crate's `config` module describes every key. The first time,
+leave a device ticket in `state` as `home.ticket`.
+
+Each `root` is a symbolic link, made by the follower, into
+`<root>.versions/<digest>`, one directory for each version. A new version
+is fetched beside the one being served, every file checked against its
+digest, and the link swapped with a rename, so the server never serves
+half a version. The version before is kept as well; the rest are removed.
+A `root` that is a directory of someone else's is left alone, with a
+complaint, until it is moved away.
+
+What a page from a builder needs from its server is the server's to give
+(docs/builder.md, "When the app is a web page"): `preview` on another host
+name than `stable`, the Content Security Policy as a response header, and
+`Cache-Control: no-cache` on the page's service worker, so that a new
+version reaches a page already open. The header is the policy of
+`front/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
+home's relay: a browser applies both, so the agent's changes to the
+`<meta>` can only narrow it further. With Caddy, for example, where
+`RELAY` is the relay's host name and `STYLE` the two `sha256-` sources of
+the `<meta>`'s `style-src`:
+
+```text
+(page) {
+	header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' STYLE; img-src 'self'; connect-src 'self' https://RELAY wss://RELAY; base-uri 'self'; form-action 'none'"
+	header /flutter_service_worker.js Cache-Control no-cache
+	file_server
+}
+page.example {
+	root * /srv/pub/stable
+	import page
+}
+preview.page.example {
+	root * /srv/pub-preview/preview
+	import page
+}
+```
+
 Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

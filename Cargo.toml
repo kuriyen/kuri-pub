@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kuri-pub", "crates/kuri-pub-build", "crates/kuri-pub-client", "crates/kuri-pub-depot", "crates/kuri-pub-facade", "crates/kuri-pub-ffi"]
+members = ["crates/kuri-pub", "crates/kuri-pub-build", "crates/kuri-pub-client", "crates/kuri-pub-depot", "crates/kuri-pub-facade", "crates/kuri-pub-follow", "crates/kuri-pub-ffi"]
 
 [workspace.package]
 edition = "2024"
