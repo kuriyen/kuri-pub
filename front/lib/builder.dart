@@ -183,10 +183,12 @@ int? _end(Uint8List b, int at, int depth) {
       }
       return at + arg <= b.length ? at + arg : null;
     case 4 || 5:
-      if (at + arg > maxItem) {
+      // A map's entry is two elements.
+      final elements = major == 5 ? 2 * arg : arg;
+      if (at + elements > maxItem) {
         throw const FormatException('an item over 64 KiB');
       }
-      for (var k = 0; k < (major == 5 ? 2 * arg : arg); k++) {
+      for (var k = 0; k < elements; k++) {
         final next = _end(b, at, depth + 1);
         if (next == null) return null;
         at = next;

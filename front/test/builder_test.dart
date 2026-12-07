@@ -93,6 +93,8 @@ void main() {
       ]),
       throwsFormatException,
     );
+    // A map of 40000 entries takes 80000 bytes at the least.
+    expect(() => ItemReader().add([0xb9, 0x9c, 0x40]), throwsFormatException);
     // Indefinite lengths are not the contract's.
     expect(() => ItemReader().add([0xbf, 0xff]), throwsFormatException);
   });

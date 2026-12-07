@@ -329,7 +329,14 @@ class Front extends ChangeNotifier {
     if (c.finished) return;
     c.finished = true;
     notifyListeners();
-    await _chat?.finish();
+    try {
+      await _chat?.finish();
+    } catch (e) {
+      // The stream is broken: the conversation is over on both sides.
+      c.lines.add(ChatLine('error', '$e'));
+      c._close();
+      notifyListeners();
+    }
   }
 
   /// Ends the person's side: the builder finishes what it was asked.

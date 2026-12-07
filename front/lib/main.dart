@@ -268,7 +268,9 @@ class _ConverseState extends State<Converse> {
   Future<void> _send() async {
     final words = _words.text;
     // Cleared once sent, unless more was typed meanwhile; kept if not sent.
-    if (await widget.front.converse(words) && _words.text == words) {
+    // The panel may be gone by then, with another version on screen.
+    final sent = await widget.front.converse(words);
+    if (sent && mounted && _words.text == words) {
       _words.clear();
     }
   }

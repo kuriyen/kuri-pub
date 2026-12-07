@@ -2,6 +2,7 @@
 // say what should change, see the agent's words and the candidate, and keep
 // it, which moves `stable` from where it was just seen.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -102,6 +103,25 @@ void main() {
           .onPressed,
       isNull,
     );
+  });
+
+  testWidgets('a word that goes out after the panel is gone', (tester) async {
+    final opened = Completer<void>();
+    final builder = FakeClient(
+      {},
+      streams: {'chat': FakeStream(golden('chat_events'))},
+    )..gate = opened.future;
+    await start(tester, builder);
+    await tester.enterText(find.byType(TextField), 'make the button blue');
+    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+    await settle(tester);
+    // Another kind picked while the builder opens the conversation.
+    await tester.runAsync(() => front.showNames('mod.bg3'));
+    await settle(tester);
+    expect(find.text('Ask for a change'), findsNothing);
+    opened.complete();
+    await settle(tester);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a builder that refuses says why on the page', (tester) async {
@@ -237,6 +257,38 @@ void main() {
     await front.keep(front.conversation!.candidates.single);
     expect(front.conversation!.lines.last.text, contains('not granted'));
     expect(front.conversation!.kept, isNull);
+  });
+
+  test('a stream that breaks as it is ended ends the conversation', () async {
+    final stream = FakeStream(Uint8List(0), holds: true, breaksOnFinish: true);
+    final builder = FakeClient({}, streams: {'chat': stream});
+    final front = await frontOn(builder);
+    front.detail = version('1.0');
+    await front.converse('a');
+    final c = front.conversation!;
+    await front.endConversation();
+    expect(c.open, isFalse);
+    expect(c.lines.last.text, contains('reset'));
+    // And the next word opens another.
+    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
+    expect(await front.converse('b'), isTrue);
+    expect(builder.asked.length, 2);
+  });
+
+  test('switching versions over a broken stream opens the next', () async {
+    final builder = FakeClient(
+      {},
+      streams: {
+        'chat': FakeStream(Uint8List(0), holds: true, breaksOnFinish: true),
+      },
+    );
+    final front = await frontOn(builder);
+    front.detail = version('1.0');
+    await front.converse('a');
+    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
+    front.detail = version('1.1');
+    expect(await front.converse('b'), isTrue);
+    expect(front.conversation!.version, '1.1');
   });
 
   test('another version ends the conversation on the one before', () async {

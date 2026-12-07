@@ -28,12 +28,17 @@ class FakeClient implements LinkClient {
   final Map<String, Object> streams;
   final List<Asked> asked = [];
 
+  /// When set, `open` answers only once it completes, as a builder does
+  /// after fetching and unpacking a version's source.
+  Future<void>? gate;
+
   @override
   Future<LinkStream> open({
     required String method,
     required List<int> argsCbor,
   }) async {
     asked.add(Asked(method, cbor.decode(argsCbor).toObject()));
+    await gate;
     final stream = streams[method];
     if (stream is LinkError) throw stream;
     if (stream == null) throw StateError('no stream for $method');
@@ -60,7 +65,15 @@ class FakeClient implements LinkClient {
 /// A stream whose back end sends `incoming`, `chunk` bytes at a time, then
 /// ends its side; and keeps what it was sent.
 class FakeStream implements LinkStream {
-  FakeStream(this.incoming, {this.chunk = 1 << 20, this.holds = false});
+  FakeStream(
+    this.incoming, {
+    this.chunk = 1 << 20,
+    this.holds = false,
+    this.breaksOnFinish = false,
+  });
+
+  /// Whether ending this side fails, as on a stream already broken.
+  final bool breaksOnFinish;
 
   /// Whether, once `incoming` is read, the back end keeps its side open
   /// until this side is finished, as a builder does while it works.
@@ -96,6 +109,9 @@ class FakeStream implements LinkStream {
   @override
   Future<void> finish() async {
     finished++;
+    if (breaksOnFinish) {
+      throw const LinkError(message: 'the stream was reset');
+    }
     if (!_finishedHere.isCompleted) _finishedHere.complete();
   }
 
