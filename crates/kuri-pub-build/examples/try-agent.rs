@@ -34,7 +34,7 @@ fn main() {
         io,
         limit: Duration::from_secs(600),
     };
-    let result = agent.change(tree.as_ref(), &[request.clone()], &mut |s| {
+    let result = agent.change(tree.as_ref(), std::slice::from_ref(request), &mut |s| {
         println!("said: {s}")
     });
     println!("result: {result:?}");
