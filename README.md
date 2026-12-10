@@ -190,6 +190,22 @@ the diff:
 kuri-pub-show STATE KIND NAME VERSION
 ```
 
+## Uploading
+
+```text
+kuri-pub-upload STATE KIND NAME VERSION [DIR]
+    [--dep KIND NAME VERSION]... [--meta KEY VALUE]... [--channel CHANNEL]
+```
+
+Publishes every file under DIR as a version, uploading only what the depot
+lacks, or, with no DIR and some `--dep`, a list; `--channel` then moves a
+channel to it. It prints what it did as one line of JSON (the manifest's
+digest, whether it is new, the channel's move), for a person or another
+program. STATE is as for `kuri-pub-channel`. A program that should only
+upload can be paired for no more: `kuri-link-gateway pair phone --app
+pub/has --app pub/put --app pub/publish` (and `pub/manifest`,
+`pub/set_channel` for `--channel`).
+
 ## Baldur's Gate 3 mods for BG3 Mod Manager
 
 ```text

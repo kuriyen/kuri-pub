@@ -310,15 +310,18 @@ impl Pub {
 
     /// Publishes `manifest`; one already published the same is fine.
     pub async fn publish(&self, manifest: &Manifest) -> Result<(), Fault> {
-        let _: PublishReply = self
-            .call(
-                methods::PUBLISH,
-                &PublishArgs {
-                    manifest: manifest.value().clone(),
-                },
-            )
-            .await?;
-        Ok(())
+        self.publish_reply(manifest).await.map(|_| ())
+    }
+
+    /// Publishes `manifest`, with the depot's answer: whether it is new.
+    pub async fn publish_reply(&self, manifest: &Manifest) -> Result<PublishReply, Fault> {
+        self.call(
+            methods::PUBLISH,
+            &PublishArgs {
+                manifest: manifest.value().clone(),
+            },
+        )
+        .await
     }
 
     /// Moves `channel` of the version's name to it. With `expect`, only

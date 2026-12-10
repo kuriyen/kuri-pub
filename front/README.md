@@ -122,11 +122,11 @@ hosts a build in public hosts them too, and the license goes with them.
 ## Publishing
 
 ```sh
-cargo run --example publish -- --key publisher.key --ticket KURI-LINK:… \
-  mod.bg3 "Better Camera" 1.0 path/to/mod/
-cargo run --example publish -- --key publisher.key --home publisher.home \
-  mod.bg3 Evening 1 --dep mod.bg3 "Better Camera" 1.0 --dep mod.bg3 Tweaks 3
+kuri-pub-upload STATE mod.bg3 "Better Camera" 1.0 path/to/mod/
+kuri-pub-upload STATE mod.bg3 Evening 1 \
+  --dep mod.bg3 "Better Camera" 1.0 --dep mod.bg3 Tweaks 3 --channel stable
 ```
 
 The first run pairs with a ticket from `kuri-link-gateway pair phone` (on the
-home network) and keeps the home's address in `publisher.home`.
+home network) left in STATE as `home.ticket`, and keeps the home's address
+there; see the top-level README.
