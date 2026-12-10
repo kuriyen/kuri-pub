@@ -73,7 +73,29 @@ pub fn file_name(name: &str) -> String {
         })
         .collect();
     let s = s.trim_end_matches(['.', ' ']);
-    if s.is_empty() { "_".into() } else { s.into() }
+    if s.is_empty() {
+        return "_".into();
+    }
+    // Windows reserves its devices' names, with any extension after them.
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or(s)
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    {
+        return format!("_{s}");
+    }
+    s.into()
 }
 
 /// What a file in the archive holds.
@@ -125,8 +147,11 @@ pub fn write_zip<W: Write>(out: W, files: &[(&str, Content<'_>)]) -> io::Result<
         match content {
             Content::Bytes(b) => out.write_all(b)?,
             Content::File(p) => {
-                let copied = io::copy(&mut File::open(p)?.take(size), &mut out)?;
-                if copied != size {
+                // What is copied is summed again: a file changed since its
+                // CRC was taken would make an entry no reader accepts.
+                let mut summed = Summing(&mut out, crc32fast::Hasher::new());
+                let copied = io::copy(&mut File::open(p)?.take(size), &mut summed)?;
+                if copied != size || summed.1.finalize() != crc {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         format!("{} changed while it was archived", p.display()),
@@ -199,6 +224,20 @@ fn crc_of(path: &Path) -> io::Result<(u32, u64)> {
     }
 }
 
+struct Summing<W>(W, crc32fast::Hasher);
+
+impl<W: Write> Write for Summing<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        self.1.update(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 struct Counting<W>(W, u64);
 
 impl<W: Write> Write for Counting<W> {
@@ -249,6 +288,12 @@ mod tests {
         assert_eq!(file_name("tab\there. ."), "tab_here");
         assert_eq!(file_name(".."), "_");
         assert_eq!(file_name("夜 晚"), "夜 晚");
+        assert_eq!(file_name("CON"), "_CON");
+        assert_eq!(file_name("con.backup"), "_con.backup");
+        assert_eq!(file_name("Com3"), "_Com3");
+        assert_eq!(file_name("LPT¹"), "_LPT¹");
+        assert_eq!(file_name("COM0"), "COM0");
+        assert_eq!(file_name("Console"), "Console");
     }
 
     /// The zip's own structure, read back field by field.

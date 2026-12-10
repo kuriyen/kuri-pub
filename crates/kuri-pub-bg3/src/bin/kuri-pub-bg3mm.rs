@@ -56,9 +56,12 @@ async fn run() -> Result<(), String> {
 
     let state = Path::new(state);
     std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let work = state.join("bg3mm.work");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    // Each run its own, so two runs at once do not clear each other's.
+    let work = tempfile::Builder::new()
+        .prefix("bg3mm.")
+        .tempdir_in(state)
+        .map_err(|e| format!("{}: {e}", state.display()))?;
+    let work = work.path();
 
     let key_file = state.join("client.key");
     let key = kuri_link::load_or_create_key(&key_file)
@@ -93,7 +96,7 @@ async fn run() -> Result<(), String> {
             .await
             .map_err(|f| format!("{mods}/{name} {version}: {f}"))?;
         let members = members(&client, &list).await?;
-        let made = make(&client, &members, &name, &work).await?;
+        let made = make(&client, &members, &name, work).await?;
         let manifest = ManifestBuilder::new(
             &Kind::new(ARCHIVES).map_err(|e| e.to_string())?,
             &name,
@@ -117,7 +120,6 @@ async fn run() -> Result<(), String> {
     }
     .await;
     node.shutdown().await;
-    let _ = std::fs::remove_dir_all(&work);
     let (manifest, made) = result?;
 
     let mut out = std::io::stdout().lock();
@@ -153,6 +155,9 @@ async fn members(client: &Pub, list: &Manifest) -> Result<Vec<Manifest>, String>
         return Ok(vec![list.clone()]);
     }
     let mut seen = vec![list.digest().clone()];
+    // The deps asked for already, so a version named many times is asked
+    // for once.
+    let mut asked: std::collections::HashSet<(String, String)> = Default::default();
     let mut found = Vec::new();
     // Each open list and the index of its next dep.
     let mut stack: Vec<(Manifest, usize)> = vec![(list.clone(), 0)];
@@ -169,6 +174,9 @@ async fn members(client: &Pub, list: &Manifest) -> Result<Vec<Manifest>, String>
                 dep.kind,
                 dep.name
             ));
+        }
+        if !asked.insert((dep.name.as_str().to_owned(), dep.req.clone())) {
+            continue;
         }
         let version =
             Version::new(&dep.req).map_err(|e| format!("{} {}: {e}", dep.name, dep.req))?;
@@ -222,6 +230,7 @@ async fn make(
     let mut overrides = Vec::new();
     // (name in the archive, where it is, whose it is)
     let mut paks: Vec<(String, PathBuf, String)> = Vec::new();
+    let mut bytes = 0u64;
     for m in members {
         let whose = format!("{} {}", m.name(), m.version());
         let mut any = false;
@@ -231,10 +240,21 @@ async fn make(
                 continue;
             }
             any = true;
-            if let Some((_, _, other)) = paks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(base))
-            {
+            // Windows compares names without case, Unicode's too; the depot
+            // folds paths the same way.
+            let folded = base.to_lowercase();
+            if let Some((_, _, other)) = paks.iter().find(|(n, _, _)| n.to_lowercase() == folded) {
                 return Err(format!(
                     "{whose} and {other} both have a package named {base}, and BG3 Mod Manager puts every package in one folder"
+                ));
+            }
+            // Refused before it is fetched, not after: the archive could not
+            // hold it anyway.
+            bytes += f.size;
+            if bytes > archive::MAX_ARCHIVE {
+                return Err(format!(
+                    "the packages come to more than the {} bytes BG3 Mod Manager reads in one archive, at {whose}",
+                    archive::MAX_ARCHIVE
                 ));
             }
             let at = work.join(format!("{}.pak", f.digest.hex()));

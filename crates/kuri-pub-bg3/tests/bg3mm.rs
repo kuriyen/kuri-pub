@@ -214,7 +214,12 @@ async fn a_list_becomes_an_archive_bg3_mod_manager_imports() {
                 "  override: Patch.pak (Tweaks 3)",
             ]
         );
-        assert!(!state.join("bg3mm.work").exists());
+        let left: Vec<_> = std::fs::read_dir(&state)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("bg3mm."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
 
         let archive = depot
             .manifest(
@@ -248,6 +253,25 @@ async fn a_list_becomes_an_archive_bg3_mod_manager_imports() {
         assert!(
             one.contains("(Better Camera.zip, ") && one.contains("1. Camera"),
             "{one}"
+        );
+
+        // É.pak and é.pak are one file in a Windows folder.
+        let upper = pak(&[("Mods/E1/meta.lsx", meta("u-e1", "E1").as_bytes(), 0)]);
+        let lower = pak(&[("Mods/E2/meta.lsx", meta("u-e2", "E2").as_bytes(), 0)]);
+        publish(&depot, "Upper", "1", &[("É.pak", upper)], &[]).await;
+        publish(&depot, "Lower", "1", &[("é.pak", lower)], &[]).await;
+        publish(
+            &depot,
+            "Accents",
+            "1",
+            &[],
+            &[("Upper", "1"), ("Lower", "1")],
+        )
+        .await;
+        let e = bg3mm(&[s, "Accents", "1"]).await.unwrap_err();
+        assert!(
+            e.contains("Lower 1 and Upper 1 both have a package named é.pak"),
+            "{e}"
         );
 
         let e = bg3mm(&[s, "Broken", "1"]).await.unwrap_err();
