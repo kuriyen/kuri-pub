@@ -4,3 +4,6 @@ analyzer:
   exclude:
     - build/**
     - web/**
+    # wabisabi's theme, copied as it is (lib/wabisabi/README.md): its own
+    # names are kept, not this package's lints.
+    - lib/wabisabi/**

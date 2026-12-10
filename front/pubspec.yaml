@@ -27,3 +27,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # wabisabi's fonts, for its theme in lib/wabisabi/ (see its README).
+  fonts:
+    - family: WabKai
+      fonts:
+        - asset: fonts/wabisabi/WabKai-Regular.ttf
+    - family: WabMono
+      fonts:
+        - asset: fonts/wabisabi/WabMono-Regular.ttf

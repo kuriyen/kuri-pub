@@ -8,6 +8,7 @@ import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 import 'depot.dart';
 import 'front.dart';
 import 'platform/export.dart';
+import 'wabisabi/theme/wab_theme.dart';
 
 Future<void> main() async {
   final ticket = takeTicket();
@@ -34,6 +35,10 @@ class KuriPub extends StatefulWidget {
   State<KuriPub> createState() => _KuriPubState();
 }
 
+/// wabisabi's theme (lib/wabisabi/), light and dark.
+final _wabLight = WabTheme.materialTheme(lightTheme: true);
+final _wabDark = WabTheme.materialTheme(lightTheme: false);
+
 class _KuriPubState extends State<KuriPub> {
   /// Null follows the system's theme until the switch is pressed.
   bool? _dark = readDarkMode();
@@ -48,12 +53,8 @@ class _KuriPubState extends State<KuriPub> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'kuri-pub',
-    theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-    darkTheme: ThemeData(
-      colorSchemeSeed: Colors.teal,
-      brightness: Brightness.dark,
-      useMaterial3: true,
-    ),
+    theme: _wabLight,
+    darkTheme: _wabDark,
     themeMode: switch (_dark) {
       true => ThemeMode.dark,
       false => ThemeMode.light,
