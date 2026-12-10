@@ -46,7 +46,13 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| format!("{} is not UTF-8", a.to_string_lossy()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let [state, name, version] = &args[..] else {
         return Err("usage: kuri-pub-bg3mm STATE NAME VERSION".into());
     };
@@ -240,10 +246,11 @@ async fn make(
                 continue;
             }
             any = true;
-            // Windows compares names without case, Unicode's too; the depot
-            // folds paths the same way.
-            let folded = base.to_lowercase();
-            if let Some((_, _, other)) = paks.iter().find(|(n, _, _)| n.to_lowercase() == folded) {
+            let folded = archive::windows_case(base);
+            if let Some((_, _, other)) = paks
+                .iter()
+                .find(|(n, _, _)| archive::windows_case(n) == folded)
+            {
                 return Err(format!(
                     "{whose} and {other} both have a package named {base}, and BG3 Mod Manager puts every package in one folder"
                 ));

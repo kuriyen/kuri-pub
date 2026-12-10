@@ -180,6 +180,18 @@ async fn it_uploads_a_directory_and_a_list() {
             Some("bg3")
         );
 
+        // A STATE inside DIR would upload the key.
+        let inner = tree.join(".state");
+        std::fs::create_dir_all(&inner).unwrap();
+        for f in ["client.key", "home"] {
+            std::fs::copy(state.join(f), inner.join(f)).unwrap();
+        }
+        let e = upload(&[inner.to_str().unwrap(), "mod.bg3", "Keyed", "1", t])
+            .await
+            .unwrap_err();
+        assert!(e.contains("inside DIR"), "{e}");
+        std::fs::remove_dir_all(&inner).unwrap();
+
         let e = upload(&[s, "mod.bg3", "Evening", "2"]).await.unwrap_err();
         assert!(e.contains("nothing to publish"), "{e}");
         let e = upload(&[s, "mod.bg3", "Evening", "2", "--bogus"])

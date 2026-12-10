@@ -98,6 +98,22 @@ pub fn file_name(name: &str) -> String {
     s.into()
 }
 
+/// `name` as Windows compares file names: each character in upper case
+/// where that is one character, as NTFS's table of upper cases maps it
+/// (so `ς` and `σ` are both `Σ`, and `ß` stays `ß`). Two names with the
+/// same result are one file in a Windows folder.
+pub fn windows_case(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let mut up = c.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 /// What a file in the archive holds.
 pub enum Content<'a> {
     Bytes(&'a [u8]),
@@ -150,8 +166,10 @@ pub fn write_zip<W: Write>(out: W, files: &[(&str, Content<'_>)]) -> io::Result<
                 // What is copied is summed again: a file changed since its
                 // CRC was taken would make an entry no reader accepts.
                 let mut summed = Summing(&mut out, crc32fast::Hasher::new());
-                let copied = io::copy(&mut File::open(p)?.take(size), &mut summed)?;
-                if copied != size || summed.1.finalize() != crc {
+                let mut file = File::open(p)?;
+                let copied = io::copy(&mut (&mut file).take(size), &mut summed)?;
+                let grew = file.read(&mut [0u8; 1])? != 0;
+                if copied != size || grew || summed.1.finalize() != crc {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         format!("{} changed while it was archived", p.display()),
@@ -294,6 +312,14 @@ mod tests {
         assert_eq!(file_name("LPT¹"), "_LPT¹");
         assert_eq!(file_name("COM0"), "COM0");
         assert_eq!(file_name("Console"), "Console");
+    }
+
+    #[test]
+    fn names_as_windows_compares_them() {
+        assert_eq!(windows_case("é.pak"), windows_case("É.PAK"));
+        assert_eq!(windows_case("ς.pak"), windows_case("σ.pak"));
+        assert_eq!(windows_case("straße.pak"), "STRAßE.PAK");
+        assert_ne!(windows_case("straße.pak"), windows_case("strasse.pak"));
     }
 
     /// The zip's own structure, read back field by field.

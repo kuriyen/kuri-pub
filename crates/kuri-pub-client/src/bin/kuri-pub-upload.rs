@@ -51,7 +51,14 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| format!("{} is not UTF-8", a.to_string_lossy()))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
     let (mut deps, mut meta, mut channel, mut rest) = (Vec::new(), Vec::new(), None, Vec::new());
     while let Some(a) = args.next() {
         let mut next = |what: &str| args.next().ok_or(format!("{a} needs {what}"));
@@ -84,6 +91,24 @@ async fn run() -> Result<(), String> {
         ));
     }
 
+    let state = Path::new(state);
+    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    // STATE holds this program's key: uploaded with DIR, it would be
+    // anyone's who could fetch the version.
+    if let Some(dir) = dir {
+        let real = |p: &Path| {
+            p.canonicalize()
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
+        if real(state)?.starts_with(real(dir)?) {
+            return Err(format!(
+                "STATE {} is inside DIR {}, and would be uploaded with it, key and all",
+                state.display(),
+                dir.display()
+            ));
+        }
+    }
+
     // Everything is read and hashed before the depot is reached, so a
     // directory that cannot be read publishes nothing.
     let files = match dir {
@@ -102,8 +127,6 @@ async fn run() -> Result<(), String> {
     }
     let manifest = m.build().map_err(|f| format!("the manifest: {f}"))?;
 
-    let state = Path::new(state);
-    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     let key_file = state.join("client.key");
     let key = kuri_link::load_or_create_key(&key_file)
         .map_err(|e| format!("{}: {e}", key_file.display()))?;
@@ -200,8 +223,16 @@ fn files(dir: &Path) -> Result<Vec<(String, Digest, u64, PathBuf)>, String> {
     Ok(out)
 }
 
+/// Hashes the file at `path`, refusing a link there: the tree was read
+/// without one, and one put in since would reach outside it. (The depot
+/// checks each upload against its digest, so what is uploaded later is
+/// what was hashed here, or nothing.)
 fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
-    let mut file = std::fs::File::open(path)?;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
+    let mut file = open.open(path)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut size = 0u64;
