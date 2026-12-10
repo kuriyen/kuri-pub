@@ -216,23 +216,59 @@ fn files(dir: &Path) -> Result<Vec<(String, Digest, u64, PathBuf)>, String> {
         if let EntryKind::File(_) = entry.kind {
             let path = dir.join(&entry.path);
             let (digest, size) =
-                hash_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                hash_file(dir, &entry.path).map_err(|e| format!("{}: {e}", path.display()))?;
             out.push((entry.path, digest, size, path));
         }
     }
     Ok(out)
 }
 
-/// Hashes the file at `path`, refusing a link there: the tree was read
-/// without one, and one put in since would reach outside it. (The depot
-/// checks each upload against its digest, so what is uploaded later is
-/// what was hashed here, or nothing.)
-fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
+/// Hashes the file at `rel` under `dir`, refusing a link anywhere on the
+/// way: the tree was read without one, and one put in since, in place of
+/// the file or of a directory above it, would reach outside it. (The
+/// depot checks each upload against its digest, so what is uploaded later
+/// is what was hashed here, or nothing.)
+/// Opens `rel` (`/` between segments) under `dir` one segment at a time,
+/// each without following a link.
+#[cfg(unix)]
+fn open_within(dir: &Path, rel: &str) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+
+    let mut at: std::os::fd::OwnedFd = std::fs::File::open(dir)?.into();
+    let segments: Vec<&str> = rel.split('/').collect();
+    for (i, segment) in segments.iter().enumerate() {
+        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if i + 1 < segments.len() {
+            flags |= OFlags::DIRECTORY;
+        }
+        at = openat(&at, *segment, flags, Mode::empty())?;
+    }
+    Ok(at.into())
+}
+
+/// Opens `rel` under `dir`, refusing a link in place of the file itself;
+/// a directory above it replaced since is not caught here.
+#[cfg(not(unix))]
+fn open_within(dir: &Path, rel: &str) -> std::io::Result<std::fs::File> {
+    let path = dir.join(rel);
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW);
-    let mut file = open.open(path)?;
+    #[cfg(windows)]
+    {
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, not its target.
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut open, 0x0020_0000);
+    }
+    let file = open.open(&path)?;
+    if file.metadata()?.file_type().is_symlink() {
+        return Err(std::io::Error::other(
+            "a link, put in since the directory was read",
+        ));
+    }
+    Ok(file)
+}
+
+fn hash_file(dir: &Path, rel: &str) -> std::io::Result<(Digest, u64)> {
+    let mut file = open_within(dir, rel)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut size = 0u64;

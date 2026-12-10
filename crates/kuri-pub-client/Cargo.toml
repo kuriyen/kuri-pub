@@ -18,7 +18,7 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "fs", "rt-multi-thread", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 kuri-pub-depot = { path = "../kuri-pub-depot" }
