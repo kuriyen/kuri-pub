@@ -97,6 +97,7 @@ pub fn parse(text: &str) -> Result<Module, MetaError> {
                 } else if inside.is_some()
                     && name == "attribute"
                     && let (Some(id), Some(value)) = (attr(&attrs, "id"), attr(&attrs, "value"))
+                    && FACTS.contains(&id)
                     && !facts.iter().any(|(k, _)| k == id)
                 {
                     facts.push((id.to_owned(), value.to_owned()));
@@ -131,6 +132,9 @@ pub fn parse(text: &str) -> Result<Module, MetaError> {
     })
 }
 
+/// The facts of a module that are read; others are passed over unkept.
+const FACTS: [&str; 5] = ["UUID", "Folder", "Name", "Version64", "Version"];
+
 fn attr<'a>(attrs: &'a [(&str, String)], key: &str) -> Option<&'a str> {
     attrs
         .iter()
@@ -160,6 +164,10 @@ impl<'a> Iterator for Tags<'a> {
             let rest = &self.0[at + 1..];
             if let Some(body) = rest.strip_prefix("!--") {
                 self.0 = body.find("-->").map_or("", |end| &body[end + 3..]);
+                continue;
+            }
+            if let Some(body) = rest.strip_prefix("![CDATA[") {
+                self.0 = body.find("]]>").map_or("", |end| &body[end + 3..]);
                 continue;
             }
             if rest.starts_with('?') || rest.starts_with('!') {
@@ -243,7 +251,10 @@ fn unescape(s: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+        // A reference is short: look for its `;` only that far, so a value
+        // of many bare `&` is read once, not once for each.
+        let window = &rest.as_bytes()[..rest.len().min(12)];
+        let decoded = window.iter().position(|&b| b == b';').and_then(|end| {
             let c = match &rest[1..end] {
                 "amp" => '&',
                 "lt" => '<',
@@ -350,6 +361,29 @@ mod tests {
         assert_eq!(m.uuid, "1234");
         assert_eq!(m.version64, None);
         assert_eq!(m.version(), None);
+    }
+
+    #[test]
+    fn cdata_is_text_not_markup() {
+        let text = r#"<node id="Notes"><attribute id="Doc" value="x"/><![CDATA[ a > b
+            <node id="ModuleInfo"><attribute id="UUID" value="example"/></node> ]]></node>
+            <node id="ModuleInfo"><attribute id="UUID" value="real"/></node>"#;
+        assert_eq!(parse(text).unwrap().uuid, "real");
+    }
+
+    #[test]
+    fn large_hostile_values_read_in_time() {
+        let amps = "&".repeat(200_000);
+        let many = (0..20_000)
+            .map(|i| format!(r#"<attribute id="X{i}" value="v"/>"#))
+            .collect::<String>();
+        let text = format!(
+            r#"<node id="ModuleInfo">{many}<attribute id="Name" value="{amps}"/><attribute id="UUID" value="u"/></node>"#
+        );
+        let started = std::time::Instant::now();
+        let m = parse(&text).unwrap();
+        assert_eq!((m.uuid.as_str(), m.name.len()), ("u", 200_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

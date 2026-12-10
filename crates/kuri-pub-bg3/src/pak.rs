@@ -43,9 +43,10 @@ const ENTRY: usize = 272;
 const NAME: usize = 256;
 const SOLID: u8 = 0x04;
 
-/// More entries than any package holds; a count above it is a damaged file,
-/// not a reason to allocate.
-const MAX_ENTRIES: u32 = 1 << 20;
+/// More entries than a mod's package holds (the largest hold a few tens of
+/// thousands); a count above it is refused rather than allocated for, which
+/// keeps the decompressed list under 36 MB.
+const MAX_ENTRIES: u32 = 1 << 17;
 
 /// What went wrong reading a package.
 #[derive(Debug)]
@@ -189,7 +190,9 @@ impl<R: Read + Seek> Pak<R> {
         } else {
             entry.size
         } as usize;
-        if size > limit || entry.on_disk as usize > limit.max(1) * 2 + 64 {
+        // Compression may grow a file a little, never to twice its size.
+        let on_disk_limit = limit.saturating_mul(2).saturating_add(64);
+        if size > limit || entry.on_disk as usize > on_disk_limit {
             return Err(too_large());
         }
         self.file.seek(SeekFrom::Start(entry.offset))?;
@@ -363,6 +366,7 @@ mod tests {
 
         let mut p = Pak::open(Cursor::new(good)).unwrap();
         let e = p.entries()[0].clone();
+        assert_eq!(p.read(&e, usize::MAX).unwrap(), b"hello");
         assert!(matches!(p.read(&e, 4), Err(PakError::Format(_))));
         let mut split = e.clone();
         split.part = 1;
