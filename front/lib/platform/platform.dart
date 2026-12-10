@@ -25,3 +25,9 @@ void reloadPage() {}
 
 /// The version the page's server serves now; null where it says nothing.
 Future<String?> readServing() async => null;
+
+/// Whether this browser last chose the dark theme; null where it never chose.
+bool? readDarkMode() => null;
+
+/// Remembers this browser's choice of theme.
+void writeDarkMode(bool dark) {}

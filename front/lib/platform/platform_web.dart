@@ -195,3 +195,25 @@ void exposeHooks(Front front, Future<void> ready, String? ticket) {
     );
   web.window.setProperty('kuriPub'.toJS, api);
 }
+
+const _darkKey = 'kuri-pub.dark';
+
+/// Whether this browser last chose the dark theme; null where it never chose.
+bool? readDarkMode() {
+  try {
+    return switch (web.window.localStorage.getItem(_darkKey)) {
+      '1' => true,
+      '0' => false,
+      _ => null,
+    };
+  } catch (_) {
+    return null; // storage refused, as in some private windows
+  }
+}
+
+/// Remembers this browser's choice of theme.
+void writeDarkMode(bool dark) {
+  try {
+    web.window.localStorage.setItem(_darkKey, dark ? '1' : '0');
+  } catch (_) {}
+}

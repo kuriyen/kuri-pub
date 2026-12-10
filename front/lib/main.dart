@@ -23,15 +23,40 @@ Future<void> main() async {
   await ready.catchError((_) {}); // shown on the screen by `front`
 }
 
-class KuriPub extends StatelessWidget {
+class KuriPub extends StatefulWidget {
   const KuriPub({super.key, required this.front});
 
   final Front front;
 
   @override
+  State<KuriPub> createState() => _KuriPubState();
+}
+
+class _KuriPubState extends State<KuriPub> {
+  /// Null follows the system's theme until the switch is pressed.
+  bool? _dark = readDarkMode();
+
+  Front get front => widget.front;
+
+  void _toggleDark(bool darkNow) {
+    setState(() => _dark = !darkNow);
+    writeDarkMode(!darkNow);
+  }
+
+  @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'kuri-pub',
     theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+    darkTheme: ThemeData(
+      colorSchemeSeed: Colors.teal,
+      brightness: Brightness.dark,
+      useMaterial3: true,
+    ),
+    themeMode: switch (_dark) {
+      true => ThemeMode.dark,
+      false => ThemeMode.light,
+      null => ThemeMode.system,
+    },
     home: ListenableBuilder(
       listenable: front,
       builder: (context, _) {
@@ -69,6 +94,18 @@ class KuriPub extends StatelessWidget {
                   ),
                 ),
               ),
+              Builder(
+                builder: (context) {
+                  final darkNow =
+                      Theme.of(context).brightness == Brightness.dark;
+                  return IconButton(
+                    tooltip: darkNow ? 'Light mode' : 'Dark mode',
+                    icon: Icon(darkNow ? Icons.light_mode : Icons.dark_mode),
+                    onPressed: () => _toggleDark(darkNow),
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
             ],
           ),
           body: switch (front.phase) {
