@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message};
+use kuri_pub::methods::SetChannelReply;
 use kuri_pub::{Channel, Code, Fault, Manifest, Origin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -349,16 +350,19 @@ async fn work_through(
             Ok(Outcome::Made(made)) => {
                 let _ = events.send(Event::Step("publishing".into()));
                 match publish(&depot, &work, &made.manifest, &made.blobs, &moves).await {
-                    Ok(seq) => {
+                    Ok(moved) => {
                         if moves.expect.is_some() {
-                            moves.expect = Some(seq);
+                            moves.expect = Some(moved.seq);
                         }
-                        let _ = events.send(Event::candidate(
-                            made.manifest.version(),
-                            made.manifest.digest(),
-                            &made.patch,
-                            moves.channel.as_str(),
-                        ));
+                        let _ = events.send(
+                            Event::candidate(
+                                made.manifest.version(),
+                                made.manifest.digest(),
+                                &made.patch,
+                                moves.channel.as_str(),
+                            )
+                            .moved(moved.previous, moved.seq),
+                        );
                     }
                     Err(f) => {
                         let _ = events.send(failure(format!("publishing: {f}")));
@@ -385,13 +389,12 @@ async fn publish(
     manifest: &Manifest,
     blobs: &[kuri_pub::Digest],
     moves: &Moves,
-) -> Result<u64, Fault> {
+) -> Result<SetChannelReply, Fault> {
     depot.put_missing(blobs, |d| work.blobs().path(d)).await?;
     depot.publish(manifest).await?;
-    let moved = depot
+    depot
         .set_channel(manifest, &moves.channel, moves.expect)
-        .await?;
-    Ok(moved.seq)
+        .await
 }
 
 /// Writes the events as they come, and ends the builder's side after the

@@ -42,23 +42,21 @@ class Keep {
 
   static const _lastChange = 'kuri-pub.last-change';
 
-  /// The last change made to this app from its settings, `from` the version
-  /// it replaced `to` the one it made: what Undo takes back. It outlives the
-  /// reload into the new version.
-  ({String from, String to})? get lastChange {
+  /// The last change made from this page's settings, which Undo takes
+  /// back. It outlives the reload into the new version.
+  Change? get lastChange {
     final text = _prefs.getString(_lastChange);
     if (text == null) return null;
-    final m = jsonDecode(text) as Map<String, dynamic>;
-    return (from: m['from'] as String, to: m['to'] as String);
+    try {
+      return Change.fromJson(jsonDecode(text));
+    } on Object {
+      return null;
+    }
   }
 
-  Future<void> setLastChange(({String from, String to})? change) =>
-      change == null
+  Future<void> setLastChange(Change? change) => change == null
       ? _prefs.remove(_lastChange)
-      : _prefs.setString(
-          _lastChange,
-          jsonEncode({'from': change.from, 'to': change.to}),
-        );
+      : _prefs.setString(_lastChange, jsonEncode(change.toJson()));
 
   Future<void> save(Uint8List key, PeerAddr home) async {
     await _prefs.setString(_key, base64.encode(key));
@@ -67,6 +65,66 @@ class Keep {
       jsonEncode({'id': home.id, 'addrs': home.addrs, 'relays': home.relays}),
     );
   }
+}
+
+/// A change the builder made: it moved `channel` of `kind`/`name` from
+/// `from` to `to`, leaving the channel at position `seq`.
+class Change {
+  const Change(
+    this.kind,
+    this.name,
+    this.channel,
+    this.from,
+    this.to,
+    this.seq,
+  );
+  final String kind;
+  final String name;
+  final String channel;
+  final String from;
+  final String to;
+  final int seq;
+
+  static Change fromJson(Object? json) => switch (json) {
+    {
+      'kind': final String kind,
+      'name': final String name,
+      'channel': final String channel,
+      'from': final String from,
+      'to': final String to,
+      'seq': final int seq,
+    } =>
+      Change(kind, name, channel, from, to, seq),
+    _ => throw const FormatException('not a change'),
+  };
+
+  Map<String, Object> toJson() => {
+    'kind': kind,
+    'name': name,
+    'channel': channel,
+    'from': from,
+    'to': to,
+    'seq': seq,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is Change &&
+      (
+            other.kind,
+            other.name,
+            other.channel,
+            other.from,
+            other.to,
+            other.seq,
+          ) ==
+          (kind, name, channel, from, to, seq);
+
+  @override
+  int get hashCode => Object.hash(kind, name, channel, from, to, seq);
+
+  @override
+  String toString() => '$kind/$name $channel: $from → $to at $seq';
 }
 
 /// Redeems a browser ticket for `key` and returns the home's address.

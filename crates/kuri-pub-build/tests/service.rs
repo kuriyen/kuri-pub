@@ -444,6 +444,19 @@ async fn a_conversation_on_a_channel_moves_that_channel() {
             [("1.0+p1", "stable"), ("1.0+p2", "stable")],
             "{events:?}"
         );
+        // Each says what it replaced and where the channel stands after it:
+        // the second replaced the first, not the conversation's base.
+        let moves: Vec<(Option<&str>, Option<u64>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Candidate(c) => Some((c.previous.as_deref(), c.seq)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves.len(), 2);
+        assert_eq!(moves[0].0, Some("1.0"));
+        assert_eq!(moves[1].0, Some("1.0+p1"));
+        assert_eq!(moves[1].1, Some(moves[0].1.unwrap() + 1));
         assert_eq!(
             manifest_at(&h.look, None, Some("stable")).await.version,
             "1.0+p2"

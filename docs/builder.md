@@ -124,8 +124,11 @@ Events (one key each):
   in one sandbox run), `publishing`; or `unchanged`, when the agent changed
   nothing and there is no candidate to make. A reader shows a step it does
   not know as it is.
-- `{candidate: {version, manifest: Digest, patch: Digest, channel: text}}`:
-  a candidate was published, and the builder moved `channel` to it.
+- `{candidate: {version, manifest: Digest, patch: Digest, channel: text,
+  previous?: text, seq?: uint}}`: a candidate was published, and the builder
+  moved `channel` to it, from `previous` (absent if the channel was new),
+  leaving it at position `seq`. Taking the change back is `set_channel` to
+  `previous` with `expect: seq`, which a move made since refuses.
 - `{failed: text}`: the build or the test failed; the conversation goes on.
 
 **One conversation, one growing patch.** The person may keep talking after

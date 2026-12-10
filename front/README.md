@@ -38,8 +38,10 @@ failures come back on the same stream. When a change is made, the builder
 moves the channel to it, and the page says so and reloads into it: the
 person sees the new page, not a version to keep. **Undo**, in Settings
 after a change, moves the channel back to the version the change replaced,
-but only if the channel is still where the change put it (`set_channel`
-with `expect`). A page paired read-only is refused both by the gateway.
+as the builder reported the move (`previous` and `seq`), and only from the
+position the change left it at (`set_channel` with `expect`): a move made
+since, by anyone, is not undone. It is kept with the app and channel it
+was made to, and offered only there. A page paired read-only is refused both by the gateway.
 
 The page keeps its key and the home's address in the origin's local storage
 (through `shared_preferences`), so a reload reconnects without a ticket;

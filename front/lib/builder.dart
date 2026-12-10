@@ -53,11 +53,25 @@ class Step extends ChatEvent {
 
 /// A candidate was published, and `channel` moved to it.
 class Candidate extends ChatEvent {
-  const Candidate(this.version, this.manifest, this.patch, this.channel);
+  const Candidate(
+    this.version,
+    this.manifest,
+    this.patch,
+    this.channel, {
+    this.previous,
+    this.seq,
+  });
   final String version;
   final Digest manifest;
   final Digest patch;
   final String channel;
+
+  /// The version the channel pointed to before the builder moved it, when
+  /// the builder says.
+  final String? previous;
+
+  /// The channel's position after the move, when the builder says.
+  final int? seq;
   @override
   String toString() => 'Candidate($version at $channel)';
 }
@@ -119,6 +133,8 @@ ChatEvent? readEvent(CborValue item) {
         Digest.of(c['manifest']),
         Digest.of(c['patch']),
         c['channel'] as String,
+        previous: c['previous'] as String?,
+        seq: c['seq'] as int?,
       );
   }
 }

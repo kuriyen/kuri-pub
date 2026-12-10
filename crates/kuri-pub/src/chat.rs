@@ -111,6 +111,14 @@ pub struct Candidate {
     pub patch: ReportedDigest,
     /// The channel the builder moved to it.
     pub channel: String,
+    /// The version the channel pointed to before the move, if it pointed to
+    /// one: what taking the change back returns to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    /// The channel's position after the move: taking the change back passes
+    /// it as `expect`, so a channel moved since is left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 /// What the builder sends. Each is a map of one key.
@@ -176,7 +184,22 @@ impl Event {
             manifest: manifest.clone().into(),
             patch: patch.clone().into(),
             channel: channel.to_owned(),
+            previous: None,
+            seq: None,
         })
+    }
+
+    /// The same, saying how the channel moved: from `previous`, to position
+    /// `seq`.
+    pub fn moved(self, previous: Option<String>, seq: u64) -> Event {
+        match self {
+            Event::Candidate(c) => Event::Candidate(Candidate {
+                previous,
+                seq: Some(seq),
+                ..c
+            }),
+            other => other,
+        }
     }
 
     /// The item that carries it, or an error if it is too large.

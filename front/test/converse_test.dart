@@ -108,7 +108,11 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await settle(tester);
     expect(reloads, 1);
-    expect(front.lastChange, (from: '1', to: '1.0+p1'));
+    // Undo is what the builder said it moved, not what the page read.
+    expect(
+      front.lastChange,
+      const Change('app', 'page', 'stable', '1.0', '1.0+p1', 3),
+    );
   });
 
   testWidgets('no Settings when the server does not say what app this is', (
@@ -169,16 +173,11 @@ void main() {
     expect(reloads, 0);
   });
 
+  const change = Change('app', 'page', 'stable', '1.0', '1.0+p1', 3);
+
   test('Undo moves the channel back from where the change put it', () async {
-    final front = await frontOn(
-      FakeClient({}),
-      on: FakeClient({
-        'manifest': golden('manifest_on_channel'),
-        'set_channel': golden('set_channel'),
-        'kinds': golden('kinds'),
-      }),
-    );
-    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
+    final front = await frontOn(FakeClient({}));
+    await (await keep()).setLastChange(change);
     expect(await front.undo(), isTrue);
     expect(depot.asked.last.method, 'set_channel');
     expect(depot.asked.last.args, {
@@ -193,32 +192,51 @@ void main() {
   });
 
   test('Undo leaves alone a channel that moved since the change', () async {
-    final front = await frontOn(FakeClient({}));
-    // `stable` reads as at "1", not the change.
-    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
-    expect(await front.undo(), isFalse);
-    expect(depot.asked.where((a) => a.method == 'set_channel'), isEmpty);
-    expect(front.undoError, contains('nothing undone'));
-    expect(reloads, 0);
-    expect(front.lastChange, isNull);
-  });
-
-  test('Undo that the depot refuses says why', () async {
     final front = await frontOn(
       FakeClient({}),
       on: FakeClient({
         'kinds': golden('kinds'),
-        'manifest': golden('manifest_on_channel'),
         'set_channel': const LinkError(
           fault: FaultCode.app,
           message: 'channel_moved: stable is at 4',
         ),
       }),
     );
-    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
+    await (await keep()).setLastChange(change);
     expect(await front.undo(), isFalse);
-    expect(front.undoError, 'The app moved meanwhile: nothing undone');
+    expect(front.undoError, 'The app changed since: nothing undone');
     expect(reloads, 0);
+    expect(front.lastChange, isNull, reason: 'it would only be refused again');
+  });
+
+  test('Undo that fails otherwise says why, and can be tried again', () async {
+    final front = await frontOn(
+      FakeClient({}),
+      on: FakeClient({
+        'kinds': golden('kinds'),
+        'set_channel': const LinkError(
+          fault: FaultCode.denied,
+          message: 'not granted: pub/set_channel',
+        ),
+      }),
+    );
+    await (await keep()).setLastChange(change);
+    expect(await front.undo(), isFalse);
+    expect(front.undoError, contains('not granted'));
+    expect(front.lastChange, change);
+  });
+
+  test('a change to another app or channel is not offered', () async {
+    for (final other in [
+      const Change('app', 'page', 'beta', '1.0', '1.0+p1', 3),
+      const Change('app', 'other', 'stable', '1.0', '1.0+p1', 3),
+    ]) {
+      final front = await frontOn(FakeClient({}));
+      await (await keep()).setLastChange(other);
+      expect(front.lastChange, isNull, reason: '$other');
+      expect(await front.undo(), isFalse);
+    }
+    expect(depot.asked.where((a) => a.method == 'set_channel'), isEmpty);
   });
 
   test('a second word waits for the conversation the first opens', () async {

@@ -289,7 +289,8 @@ fn chat_live() {
             &digest("manifest"),
             &digest("patch"),
             "stable",
-        ),
+        )
+        .moved(Some("1.0".into()), 3),
     ] {
         seq.extend(event.encode().unwrap());
     }

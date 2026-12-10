@@ -56,10 +56,6 @@ class ThisApp {
 
 /// A conversation with the builder about this app.
 class Conversation {
-  Conversation(this.from);
-
-  /// The version the app was at when the conversation opened.
-  final String? from;
   final List<ChatLine> lines = [];
 
   /// The version the app is now at, once a change has moved it.
@@ -119,8 +115,16 @@ class Front extends ChangeNotifier {
 
   Keep? _keep;
 
-  /// The last change made from this page, which Undo takes back.
-  ({String from, String to})? get lastChange => _keep?.lastChange;
+  /// The last change made from this page to this app, which Undo takes
+  /// back; null if it was made to another app or channel.
+  Change? get lastChange {
+    final change = _keep?.lastChange, app = this.app;
+    if (change == null || app == null) return null;
+    return (change.kind, change.name, change.channel) ==
+            (app.kind, app.name, app.channel)
+        ? change
+        : null;
+  }
 
   /// Starts on `depot` already open, as a test does with a fake one, and
   /// on `builder` if one is given.
@@ -306,17 +310,7 @@ class Front extends ChangeNotifier {
     }
     if (c == null || !c.open) {
       final lines = c?.lines ?? [];
-      String? from;
-      try {
-        from = (await depot.onChannel(
-          app.kind,
-          app.name,
-          app.channel,
-        ))?.version;
-      } catch (_) {
-        // Undo then has nothing to go back to; the change itself can go on.
-      }
-      c = Conversation(from)..lines.addAll(lines);
+      c = Conversation()..lines.addAll(lines);
       conversation = c;
       notifyListeners();
       try {
@@ -353,9 +347,8 @@ class Front extends ChangeNotifier {
             c.lines.add(ChatLine('step', what));
           case Failed(:final why):
             c.lines.add(ChatLine('failed', why));
-          case Candidate(:final version, :final channel)
-              when channel == app.channel:
-            _live(c, version);
+          case Candidate(:final channel) when channel == app.channel:
+            _live(c, app, e);
           case Candidate():
             // A builder that moved some other channel: nothing here changed.
             c.lines.add(ChatLine('candidate', '${e.version}, at ${e.channel}'));
@@ -373,13 +366,23 @@ class Front extends ChangeNotifier {
     );
   }
 
-  /// The app moved to `version`: say so, remember how to undo it, reload.
-  void _live(Conversation c, String version) {
-    final from = c.from;
-    c.live = version;
+  /// The app moved to the candidate: say so, remember how to undo it, as
+  /// the builder says the channel moved, and reload. A change that cannot
+  /// be remembered still reloads; it just has no Undo.
+  void _live(Conversation c, ThisApp app, Candidate e) {
+    c.live = e.version;
     c.lines.add(const ChatLine('live', 'Done. Loading the new version…'));
+    final (from, seq) = (e.previous, e.seq);
     unawaited(() async {
-      if (from != null) await _keep?.setLastChange((from: from, to: version));
+      try {
+        await _keep?.setLastChange(
+          from == null || seq == null
+              ? null
+              : Change(app.kind, app.name, app.channel, from, e.version, seq),
+        );
+      } catch (_) {
+        // No Undo for this change; the page still shows it.
+      }
       await Future<void>.delayed(reloadAfter);
       reload();
     }());
@@ -409,35 +412,30 @@ class Front extends ChangeNotifier {
   String? undoError;
 
   /// Takes back the last change: moves the app's channel back to the
-  /// version it replaced, but only if the channel is still at the change,
-  /// so a move made since is not undone. Then reloads.
+  /// version it replaced, but only from the position the change left it
+  /// at, so a move made since, by anyone, is not undone. Then reloads.
   Future<bool> undo() async {
-    final app = this.app, change = lastChange;
-    if (app == null || change == null) return false;
+    final change = lastChange;
+    if (change == null) return false;
     undoError = null;
     try {
-      final at = await depot.onChannel(app.kind, app.name, app.channel);
-      if (at?.version != change.to) {
-        undoError =
-            'The app is at ${at?.version ?? 'nothing'} now, not the change: '
-            'nothing undone';
-        await _keep?.setLastChange(null);
-        return false;
-      }
       await depot.setChannel(
-        app.kind,
-        app.name,
-        app.channel,
+        change.kind,
+        change.name,
+        change.channel,
         change.from,
-        expect: at!.seq,
+        expect: change.seq,
       );
-      await _keep?.setLastChange(null);
+      await _forget();
       reload();
       return true;
     } on DepotFault catch (f) {
-      undoError = f.code == 'channel_moved'
-          ? 'The app moved meanwhile: nothing undone'
-          : '$f';
+      if (f.code == 'channel_moved') {
+        undoError = 'The app changed since: nothing undone';
+        await _forget();
+      } else {
+        undoError = '$f';
+      }
     } catch (e) {
       // Not the depot's answer: the gateway's refusal (a page paired
       // read-only), or the connection.
@@ -446,6 +444,14 @@ class Front extends ChangeNotifier {
       notifyListeners();
     }
     return false;
+  }
+
+  Future<void> _forget() async {
+    try {
+      await _keep?.setLastChange(null);
+    } catch (_) {
+      // Undo would be refused again, with the same reason.
+    }
   }
 
   Future<List<Delivered>> deliver() async {
