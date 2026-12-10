@@ -177,14 +177,46 @@ fn what_is_not_an_item_is_refused() {
 }
 
 #[test]
-fn the_args_name_a_version() {
+fn the_args_name_a_version_or_a_channel() {
     let args = ChatArgs {
         kind: Kind::new("app").unwrap(),
         name: Name::new("kuri-pub").unwrap(),
-        version: Version::new("0.5").unwrap(),
+        version: Some(Version::new("0.5").unwrap()),
+        channel: None,
     };
     let v = Value::serialized(&args).unwrap();
     assert_eq!(v.deserialized::<ChatArgs>().unwrap(), args);
+    assert_eq!(
+        args.base().unwrap(),
+        Base::Version(&Version::new("0.5").unwrap())
+    );
+    // An older front end's arguments, three keys, still read.
+    let old = map(&[
+        ("kind", Value::Text("app".into())),
+        ("name", Value::Text("kuri-pub".into())),
+        ("version", Value::Text("0.5".into())),
+    ]);
+    assert_eq!(old.deserialized::<ChatArgs>().unwrap(), args);
+
+    let stable = Channel::new("stable").unwrap();
+    let on = ChatArgs {
+        version: None,
+        channel: Some(stable.clone()),
+        ..args.clone()
+    };
+    let v = Value::serialized(&on).unwrap();
+    assert_eq!(v.deserialized::<ChatArgs>().unwrap(), on);
+    assert_eq!(on.base().unwrap(), Base::Channel(&stable));
+    let both = ChatArgs {
+        channel: Some(stable),
+        ..args.clone()
+    };
+    assert!(both.base().is_err());
+    let neither = ChatArgs {
+        version: None,
+        ..args
+    };
+    assert!(neither.base().is_err());
     let bad = map(&[
         ("kind", Value::Text("app".into())),
         ("name", Value::Text("a/b".into())),

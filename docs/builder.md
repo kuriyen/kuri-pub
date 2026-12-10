@@ -93,9 +93,19 @@ base, and prepares from that. The builder only ever calls `build`.
 
 | Args | Client → server | Server → client |
 |---|---|---|
-| `{kind, name, version}` | messages `{say: text}` | events, below, then end-of-stream after the client's side ends |
+| `{kind, name, channel}` or `{kind, name, version}` | messages `{say: text}` | events, below, then end-of-stream after the client's side ends |
 
-Faults at accept: `bad_name`, `not_found`, `not_patchable`, `busy`.
+Faults at accept: `bad_name` (also for both or neither of `channel` and
+`version`), `not_found`, `not_patchable`, `busy`.
+
+**On a channel, or on a version.** An app that offers the conversation in
+its settings opens it on the channel it follows. The version that channel
+points to is the base, and each result moves that same channel, passing
+the position the builder last saw as `expect`. If someone else moved it
+meanwhile, the result is published but the channel stays where they put
+it, and the person gets `failed` with `channel_moved`. A front end that
+opens on a version gets the older behaviour: each result moves the
+builder's own channel, `preview`, and the person decides (below).
 
 **Framing.** Each direction is a CBOR sequence (RFC 8742): items back to
 back, each a map inside the manifest's encoding subset (contract.md §2),

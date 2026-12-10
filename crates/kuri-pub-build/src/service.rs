@@ -1,5 +1,5 @@
 //! The Kuri Link app `pub-build` (builder.md, "The conversation"): one
-//! method, `chat`, opened on one version. The person's words come in; the
+//! method, `chat`, opened on a channel an app follows or on one version. The person's words come in; the
 //! agent's words, progress, and each candidate or failure go out.
 //!
 //! A conversation is three tasks: one reads the person's words, one works
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
-use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
+use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message};
 use kuri_pub::{Channel, Code, Fault, Manifest, Origin};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -40,7 +40,8 @@ pub trait Tools: Send + Sync + 'static {
 pub struct Settings {
     /// Where conversations and blobs are kept.
     pub state: PathBuf,
-    /// The channel moved to each candidate: `preview`.
+    /// The channel moved to each candidate of a conversation opened on a
+    /// version: `preview`. One opened on a channel moves that channel.
     pub channel: Channel,
     /// The agent and the sandbox.
     pub tools: Arc<dyn Tools>,
@@ -61,6 +62,14 @@ struct Inner {
 
 fn failed(f: Fault) -> AppError {
     AppError::Failed(f.to_string())
+}
+
+/// The channel a conversation moves to each result, and, for one opened
+/// on that channel, its position as last seen: a channel someone else moved
+/// meanwhile is not moved again.
+struct Moves {
+    channel: Channel,
+    expect: Option<u64>,
 }
 
 /// Holds the builder's one conversation; let go when dropped.
@@ -100,12 +109,15 @@ impl Builder {
             .ok_or_else(|| Fault::new(Code::Storage, "this builder has not reached a depot yet"))
     }
 
-    /// Everything `chat` checks before it accepts: the version, that it can
+    /// Everything `chat` checks before it accepts: the base, that it can
     /// be patched, and its source, fetched.
-    async fn open(&self, args: Value) -> Result<(Work, Depot, Busy), Fault> {
+    async fn open(&self, args: Value) -> Result<(Work, Depot, Moves, Busy), Fault> {
         let args: ChatArgs = args
             .deserialized()
             .map_err(|e| Fault::new(Code::BadName, format!("chat: {e}")))?;
+        let on = args
+            .base()
+            .map_err(|e| Fault::new(Code::BadName, e.to_string()))?;
         if self
             .inner
             .busy
@@ -119,15 +131,31 @@ impl Builder {
         }
         let busy = Busy(self.inner.clone());
         let depot = self.depot()?;
-        let base = depot
-            .manifest(&args.kind, &args.name, &args.version)
-            .await?;
+        let (base, moves) = match on {
+            Base::Version(version) => (
+                depot.manifest(&args.kind, &args.name, version).await?,
+                Moves {
+                    channel: self.inner.settings.channel.clone(),
+                    expect: None,
+                },
+            ),
+            Base::Channel(channel) => {
+                let found = depot.on_channel(&args.kind, &args.name, channel).await?;
+                (
+                    found.manifest,
+                    Moves {
+                        channel: channel.clone(),
+                        expect: found.seq,
+                    },
+                )
+            }
+        };
         let source = match base.origin() {
             Some(Origin::Build { source } | Origin::Patch { source, .. }) => source.clone(),
             _ => {
                 return Err(Fault::new(
                     Code::NotPatchable,
-                    format!("{} {} has no source to change", args.name, args.version),
+                    format!("{} {} has no source to change", args.name, base.version()),
                 ));
             }
         };
@@ -153,7 +181,7 @@ impl Builder {
         let work = Work::open(&dir, blobs, base).inspect_err(|_| {
             let _ = crate::tidy::remove(&dir);
         })?;
-        Ok((work, depot, busy))
+        Ok((work, depot, moves, busy))
     }
 }
 
@@ -177,10 +205,10 @@ impl Service for Builder {
             if method != chat::CHAT {
                 return Err(AppError::NoSuchMethod(method));
             }
-            let (work, depot, busy) = self.open(args).await.map_err(failed)?;
+            let (work, depot, moves, busy) = self.open(args).await.map_err(failed)?;
             let inner = self.inner.clone();
             let run: OpenHandler =
-                Box::new(move |io| Box::pin(converse(io, work, depot, inner, busy)));
+                Box::new(move |io| Box::pin(converse(io, work, depot, moves, inner, busy)));
             Ok(run)
         })
     }
@@ -192,13 +220,20 @@ impl Service for Builder {
 
 /// Runs one conversation to its end, then removes its trees: what it made
 /// is in the depot, and what it was asked is in each patch record.
-async fn converse(io: Duplex, work: Work, depot: Depot, inner: Arc<Inner>, busy: Busy) {
+async fn converse(
+    io: Duplex,
+    work: Work,
+    depot: Depot,
+    moves: Moves,
+    inner: Arc<Inner>,
+    busy: Busy,
+) {
     let dir = work.dir().to_owned();
     let Duplex { send, recv } = io;
     let (said_tx, said_rx) = mpsc::unbounded_channel::<String>();
     let (event_tx, event_rx) = mpsc::unbounded_channel::<Event>();
     let read = read_words(recv, said_tx);
-    let work_through = work_through(said_rx, event_tx, work, depot, inner);
+    let work_through = work_through(said_rx, event_tx, work, depot, moves, inner);
     let write = write_events(send, event_rx);
     tokio::join!(read, work_through, write);
     let _ = tokio::task::spawn_blocking(move || crate::tidy::remove(&dir)).await;
@@ -267,6 +302,7 @@ async fn work_through(
     events: mpsc::UnboundedSender<Event>,
     mut work: Work,
     depot: Depot,
+    mut moves: Moves,
     inner: Arc<Inner>,
 ) {
     let settings = &inner.settings;
@@ -304,21 +340,16 @@ async fn work_through(
         match outcome {
             Ok(Outcome::Made(made)) => {
                 let _ = events.send(Event::Step("publishing".into()));
-                match publish(
-                    &depot,
-                    &work,
-                    &made.manifest,
-                    &made.blobs,
-                    &settings.channel,
-                )
-                .await
-                {
-                    Ok(()) => {
+                match publish(&depot, &work, &made.manifest, &made.blobs, &moves).await {
+                    Ok(seq) => {
+                        if moves.expect.is_some() {
+                            moves.expect = Some(seq);
+                        }
                         let _ = events.send(Event::candidate(
                             made.manifest.version(),
                             made.manifest.digest(),
                             &made.patch,
-                            settings.channel.as_str(),
+                            moves.channel.as_str(),
                         ));
                     }
                     Err(f) => {
@@ -345,12 +376,14 @@ async fn publish(
     work: &Work,
     manifest: &Manifest,
     blobs: &[kuri_pub::Digest],
-    channel: &Channel,
-) -> Result<(), Fault> {
+    moves: &Moves,
+) -> Result<u64, Fault> {
     depot.put_missing(blobs, |d| work.blobs().path(d)).await?;
     depot.publish(manifest).await?;
-    depot.set_channel(manifest, channel, None).await?;
-    Ok(())
+    let moved = depot
+        .set_channel(manifest, &moves.channel, moves.expect)
+        .await?;
+    Ok(moved.seq)
 }
 
 /// Writes the events as they come, and ends the builder's side after the

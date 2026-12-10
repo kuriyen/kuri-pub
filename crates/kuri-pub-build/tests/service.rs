@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use kuri_link::{Allowlist, CallError, Client, Duplex, Node, NodeKey, Relays, Value};
 use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
-use kuri_pub::methods::{self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult};
+use kuri_pub::methods::{
+    self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult, SetChannelArgs,
+};
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, ManifestBuilder, Name, Origin, PatchRecord, Version,
 };
@@ -233,14 +235,53 @@ async fn home() -> Home {
 }
 
 async fn open(client: &Client, version: &str) -> Result<Duplex, CallError> {
-    let args = ChatArgs {
-        kind: kind(),
-        name: name(),
-        version: Version::new(version).unwrap(),
-    };
+    open_with(
+        client,
+        ChatArgs {
+            kind: kind(),
+            name: name(),
+            version: Some(Version::new(version).unwrap()),
+            channel: None,
+        },
+    )
+    .await
+}
+
+/// Opens `chat` on the app that follows `channel`.
+async fn open_on(client: &Client, channel: &str) -> Result<Duplex, CallError> {
+    open_with(
+        client,
+        ChatArgs {
+            kind: kind(),
+            name: name(),
+            version: None,
+            channel: Some(Channel::new(channel).unwrap()),
+        },
+    )
+    .await
+}
+
+async fn open_with(client: &Client, args: ChatArgs) -> Result<Duplex, CallError> {
     client
         .open(chat::CHAT, Value::serialized(&args).unwrap())
         .await
+}
+
+/// Moves `channel` to `version` as someone other than the builder.
+async fn move_channel(look: &Client, channel: &str, version: &str) {
+    look.call(
+        methods::SET_CHANNEL,
+        Value::serialized(&SetChannelArgs {
+            kind: kind(),
+            name: name(),
+            channel: Channel::new(channel).unwrap(),
+            version: Version::new(version).unwrap(),
+            expect: None,
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
 }
 
 /// Opens a conversation once the builder is free, and ends it.
@@ -381,6 +422,50 @@ async fn a_conversation_publishes_its_candidates() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_on_a_channel_moves_that_channel() {
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        move_channel(&h.look, "stable", "1.0").await;
+
+        // The app follows `stable`: the change is made to what it points
+        // to, and `stable` itself moves; `preview` is not touched.
+        let events = converse(open_on(&h.person, "stable").await.unwrap(), &["one"]).await;
+        let Some(Event::Candidate(made)) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (made.version.as_str(), made.channel.as_str()),
+            ("1.0+p1", "stable")
+        );
+        assert_eq!(
+            manifest_at(&h.look, None, Some("stable")).await.version,
+            "1.0+p1"
+        );
+
+        // The next conversation starts from there. Someone else moves
+        // `stable` while it works: the result is published, but `stable`
+        // stays where they put it, and the person is told.
+        let io = open_on(&h.person, "stable").await.unwrap();
+        move_channel(&h.look, "stable", "1.0").await;
+        let events = converse(io, &["two"]).await;
+        assert!(
+            matches!(events.last(), Some(Event::Failed(why)) if why.contains("channel_moved")),
+            "{events:?}"
+        );
+        assert_eq!(
+            manifest_at(&h.look, None, Some("stable")).await.version,
+            "1.0"
+        );
+        assert_eq!(
+            manifest_at(&h.look, Some("1.0+p1+p1"), None).await.version,
+            "1.0+p1+p1"
+        );
+    })
+    .await
+    .expect("within patience");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_chat_refuses() {
     tokio::time::timeout(PATIENCE, async {
         let h = home().await;
@@ -400,6 +485,20 @@ async fn what_chat_refuses() {
             .err()
             .unwrap();
         assert_eq!(code(bad), Code::BadName);
+        let both = ChatArgs {
+            kind: kind(),
+            name: name(),
+            version: Some(Version::new("1.0").unwrap()),
+            channel: Some(Channel::new("stable").unwrap()),
+        };
+        assert_eq!(
+            code(open_with(&h.person, both).await.err().unwrap()),
+            Code::BadName
+        );
+        assert_eq!(
+            code(open_on(&h.person, "nowhere").await.err().unwrap()),
+            Code::NotFound
+        );
         assert!(matches!(
             h.person.call(chat::CHAT, Value::Null).await,
             Err(CallError::Fault(_))

@@ -19,13 +19,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::cbor;
 use crate::digest::{Digest, ReportedDigest};
-use crate::names::{Kind, Name, Version};
+use crate::names::{Channel, Kind, Name, Version};
 
 /// The Kuri Link app a builder serves.
 pub const APP: &str = "pub-build";
 
-/// The method that opens a conversation about one version: `open`, with
-/// [`ChatArgs`].
+/// The method that opens a conversation: `open`, with [`ChatArgs`].
 pub const CHAT: &str = "chat";
 
 /// The largest item, encoded, in either direction.
@@ -34,15 +33,48 @@ pub const MAX_ITEM: usize = 64 * 1024;
 /// The most text one `say` holds, in bytes of UTF-8.
 pub const MAX_SAY: usize = 16 * 1024;
 
-/// The arguments of [`CHAT`]: the version the conversation changes.
+/// The arguments of [`CHAT`]: what the conversation changes, named by
+/// exactly one of `version` and `channel`.
+///
+/// By `channel`, the conversation is about the app a person is using: the
+/// version the channel points to is its base, and each result moves that
+/// channel, only if no one else moved it in between. By `version`, the
+/// base is that version, and each result moves the builder's own channel
+/// (`preview`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatArgs {
     /// Its kind.
     pub kind: Kind,
     /// Its name.
     pub name: Name,
-    /// Its version.
-    pub version: Version,
+    /// The version to change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Version>,
+    /// The channel whose version to change, and which then moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
+}
+
+/// What a conversation's [`ChatArgs`] name as its base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Base<'a> {
+    /// One version.
+    Version(&'a Version),
+    /// The version a channel points to, and the channel to move.
+    Channel(&'a Channel),
+}
+
+impl ChatArgs {
+    /// The base these arguments name, or an error unless they name exactly
+    /// one.
+    pub fn base(&self) -> Result<Base<'_>, ChatError> {
+        match (&self.version, &self.channel) {
+            (Some(v), None) => Ok(Base::Version(v)),
+            (None, Some(c)) => Ok(Base::Channel(c)),
+            (Some(_), Some(_)) => Err(err("chat names both a version and a channel")),
+            (None, None) => Err(err("chat names neither a version nor a channel")),
+        }
+    }
 }
 
 /// Why a conversation's stream cannot be read on.

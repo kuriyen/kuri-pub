@@ -278,7 +278,8 @@ async fn converse(builder: &Client, words: &[&str]) -> Vec<Event> {
     let args = ChatArgs {
         kind: kind(),
         name: name(),
-        version: Version::new("1.0").unwrap(),
+        version: Some(Version::new("1.0").unwrap()),
+        channel: None,
     };
     let mut io = builder
         .open(chat::CHAT, Value::serialized(&args).unwrap())
