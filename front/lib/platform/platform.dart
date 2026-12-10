@@ -1,6 +1,7 @@
 // What differs by platform: where the ticket comes from, how Kuri Link's
-// library is loaded, and the harness's hooks. The web is the one platform so
-// far; `platform_web.dart` replaces this file there.
+// library is loaded, what the server says the app is, reloading, and the
+// harness's hooks. The web is the one platform so far; `platform_web.dart`
+// replaces this file there.
 
 import 'package:kuri_link/kuri_link.dart' show ExternalLibrary;
 
@@ -15,3 +16,9 @@ Future<ExternalLibrary> loadLibrary() => throw UnsupportedError(
 );
 
 void exposeHooks(Front front, Future<void> ready, String? ticket) {}
+
+/// What the page's server says this app is; null where nothing says.
+Future<ThisApp?> readThisApp() async => null;
+
+/// Loads the page again, into the version its server now serves.
+void reloadPage() {}

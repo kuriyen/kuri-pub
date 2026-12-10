@@ -24,7 +24,8 @@ class Pick {
 class ChatLine {
   const ChatLine(this.who, this.text);
 
-  /// `you`, `agent`, `step`, `failed`, `candidate`, `kept`, or `error`.
+  /// `you`, `agent`, `step`, `failed`, `live`, `candidate`, `undone`, or
+  /// `error`.
   final String who;
   final String text;
 
@@ -32,14 +33,37 @@ class ChatLine {
   String toString() => '$who: $text';
 }
 
-/// A conversation with the builder on one version.
-class Conversation {
-  Conversation(this.kind, this.name, this.version);
+/// The app this page is, as the server that serves it says: the name the
+/// depot keeps it under and the channel the server follows. Asking for a
+/// change is offered only when the server says it.
+class ThisApp {
+  const ThisApp(this.kind, this.name, this.channel);
   final String kind;
   final String name;
-  final String version;
+  final String channel;
+
+  /// Reads the server's `{kind, name, channel}`; null if it is not that.
+  static ThisApp? parse(Object? json) => switch (json) {
+    {
+      'kind': final String kind,
+      'name': final String name,
+      'channel': final String channel,
+    } =>
+      ThisApp(kind, name, channel),
+    _ => null,
+  };
+}
+
+/// A conversation with the builder about this app.
+class Conversation {
+  Conversation(this.from);
+
+  /// The version the app was at when the conversation opened.
+  final String? from;
   final List<ChatLine> lines = [];
-  final List<Candidate> candidates = [];
+
+  /// The version the app is now at, once a change has moved it.
+  String? live;
 
   /// Whether the builder's side is still open.
   bool open = true;
@@ -57,13 +81,7 @@ class Conversation {
     open = false;
     if (!_done.isCompleted) _done.complete();
   }
-
-  /// The candidate kept, once one is.
-  String? kept;
 }
-
-/// The channel people use; keeping a candidate moves it.
-const stable = 'stable';
 
 enum Phase {
   starting,
@@ -88,12 +106,35 @@ class Front extends ChangeNotifier {
   LinkClient? _builder;
   Future<LinkClient> Function()? _reachBuilder;
 
+  /// This app, when its server says what it is; asking for a change is
+  /// offered only then.
+  ThisApp? app;
+
+  /// What the page does once a change is live: reload into it. The page
+  /// sets it; a test counts.
+  void Function() reload = () {};
+
+  /// How long "updated" shows before the reload.
+  Duration reloadAfter = const Duration(milliseconds: 1500);
+
+  Keep? _keep;
+
+  /// The last change made from this page, which Undo takes back.
+  ({String from, String to})? get lastChange => _keep?.lastChange;
+
   /// Starts on `depot` already open, as a test does with a fake one, and
   /// on `builder` if one is given.
   @visibleForTesting
-  Future<void> openOn(Depot depot, {LinkClient? builder}) async {
+  Future<void> openOn(
+    Depot depot, {
+    LinkClient? builder,
+    ThisApp? app,
+    Keep? keep,
+  }) async {
     _depot = depot;
     _builder = builder;
+    this.app = app;
+    _keep = keep;
     phase = Phase.ready;
     _say('Connected');
     await showKinds();
@@ -123,9 +164,10 @@ class Front extends ChangeNotifier {
 
   /// Pairs if a ticket came with the page, then connects with what is kept.
   /// `ticket` null means none came; empty means one came damaged.
-  Future<void> open(String? ticket) async {
+  Future<void> open(String? ticket, {ThisApp? app}) async {
+    this.app = app;
     try {
-      final keep = await Keep.open();
+      final keep = _keep = await Keep.open();
       var key = keep.key;
       var home = keep.home;
       if (ticket != null && ticket.isEmpty) {
@@ -243,18 +285,16 @@ class Front extends ChangeNotifier {
     return next;
   }
 
-  /// Says `words` to the builder about the version on screen, opening the
-  /// conversation first if there is none on it. Whether they went out;
-  /// why not is a line of the conversation.
+  /// Says `words` to the builder about this app, opening the conversation
+  /// first if none is open. Whether they went out; why not is a line of
+  /// the conversation.
   Future<bool> converse(String words) => _inTurn(() => _converse(words));
 
   Future<bool> _converse(String words) async {
-    final m = detail;
-    if (m == null || words.trim().isEmpty) return false;
+    final app = this.app;
+    if (app == null || words.trim().isEmpty) return false;
     var c = conversation;
-    final here =
-        c != null && (c.kind, c.name, c.version) == (m.kind, m.name, m.version);
-    if (here && c.open && c.finished) {
+    if (c != null && c.open && c.finished) {
       c.lines.add(
         const ChatLine(
           'error',
@@ -264,27 +304,32 @@ class Front extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    if (c == null || !c.open || !here) {
-      // The builder holds one conversation at a time: the one before ends,
-      // and the builder finishes it, before this one opens.
-      if (c != null && c.open) {
-        await _finish(c);
-        await c.done;
+    if (c == null || !c.open) {
+      final lines = c?.lines ?? [];
+      String? from;
+      try {
+        from = (await depot.onChannel(
+          app.kind,
+          app.name,
+          app.channel,
+        ))?.version;
+      } catch (_) {
+        // Undo then has nothing to go back to; the change itself can go on.
       }
-      c = Conversation(m.kind, m.name, m.version);
+      c = Conversation(from)..lines.addAll(lines);
       conversation = c;
       notifyListeners();
       try {
         final builder = _builder ??= await _reachBuilder?.call();
         if (builder == null) throw StateError('no builder is reachable');
-        _chat = await Chat.open(builder, m.kind, m.name, m.version);
+        _chat = await Chat.open(builder, app.kind, app.name, app.channel);
       } catch (e) {
         c._close();
         c.lines.add(ChatLine('error', '$e'));
         notifyListeners();
         return false;
       }
-      _follow(c, _chat!);
+      _follow(c, _chat!, app);
     }
     try {
       await _chat!.say(words);
@@ -298,7 +343,7 @@ class Front extends ChangeNotifier {
     return true;
   }
 
-  void _follow(Conversation c, Chat chat) {
+  void _follow(Conversation c, Chat chat, ThisApp app) {
     chat.events.listen(
       (e) {
         switch (e) {
@@ -308,8 +353,11 @@ class Front extends ChangeNotifier {
             c.lines.add(ChatLine('step', what));
           case Failed(:final why):
             c.lines.add(ChatLine('failed', why));
+          case Candidate(:final version, :final channel)
+              when channel == app.channel:
+            _live(c, version);
           case Candidate():
-            c.candidates.add(e);
+            // A builder that moved some other channel: nothing here changed.
             c.lines.add(ChatLine('candidate', '${e.version}, at ${e.channel}'));
         }
         notifyListeners();
@@ -323,6 +371,18 @@ class Front extends ChangeNotifier {
         notifyListeners();
       },
     );
+  }
+
+  /// The app moved to `version`: say so, remember how to undo it, reload.
+  void _live(Conversation c, String version) {
+    final from = c.from;
+    c.live = version;
+    c.lines.add(const ChatLine('live', 'Done. Loading the new version…'));
+    unawaited(() async {
+      if (from != null) await _keep?.setLastChange((from: from, to: version));
+      await Future<void>.delayed(reloadAfter);
+      reload();
+    }());
   }
 
   Future<void> _finish(Conversation c) async {
@@ -345,42 +405,47 @@ class Front extends ChangeNotifier {
     if (c != null && c.open) await _finish(c);
   });
 
-  /// Keeps `candidate`: moves `stable` to it, but only from where it was
-  /// just seen, so a move someone else made meanwhile is not undone.
-  Future<void> keep(Candidate candidate) async {
-    final c = conversation;
-    if (c == null) return;
+  /// What Undo last said, if it failed.
+  String? undoError;
+
+  /// Takes back the last change: moves the app's channel back to the
+  /// version it replaced, but only if the channel is still at the change,
+  /// so a move made since is not undone. Then reloads.
+  Future<bool> undo() async {
+    final app = this.app, change = lastChange;
+    if (app == null || change == null) return false;
+    undoError = null;
     try {
-      final at = await depot.onChannel(c.kind, c.name, stable);
-      final moved = await depot.setChannel(
-        c.kind,
-        c.name,
-        stable,
-        candidate.version,
-        expect: at?.seq ?? 0,
+      final at = await depot.onChannel(app.kind, app.name, app.channel);
+      if (at?.version != change.to) {
+        undoError =
+            'The app is at ${at?.version ?? 'nothing'} now, not the change: '
+            'nothing undone';
+        await _keep?.setLastChange(null);
+        return false;
+      }
+      await depot.setChannel(
+        app.kind,
+        app.name,
+        app.channel,
+        change.from,
+        expect: at!.seq,
       );
-      c.kept = candidate.version;
-      c.lines.add(
-        ChatLine(
-          'kept',
-          '$stable: ${moved.previous ?? 'nothing'} → ${candidate.version}',
-        ),
-      );
+      await _keep?.setLastChange(null);
+      reload();
+      return true;
     } on DepotFault catch (f) {
-      c.lines.add(
-        ChatLine(
-          'error',
-          f.code == 'channel_moved'
-              ? '$stable moved meanwhile; look at it again before keeping'
-              : '$f',
-        ),
-      );
+      undoError = f.code == 'channel_moved'
+          ? 'The app moved meanwhile: nothing undone'
+          : '$f';
     } catch (e) {
       // Not the depot's answer: the gateway's refusal (a page paired
       // read-only), or the connection.
-      c.lines.add(ChatLine('error', 'Not kept: $e'));
+      undoError = 'Not undone: $e';
+    } finally {
+      notifyListeners();
     }
-    notifyListeners();
+    return false;
   }
 
   Future<List<Delivered>> deliver() async {

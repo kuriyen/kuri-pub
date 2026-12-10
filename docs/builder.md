@@ -157,9 +157,11 @@ front end would: `preview`, and `versions` of the app.
   channel people use (`stable`) to it with `set_channel` on `pub`, passing
   `expect`. To drop it, it does nothing: the version and its patch stay in
   the depot, as every patch does, and `stable` stays where it was. Going
-  back later is `set_channel` to an older version. This repository's front
-  end does it with a **Keep** button on each candidate, after reading
-  `stable`'s position with `manifest` by channel (front/README.md).
+  back later is `set_channel` to an older version. This applies to a
+  conversation opened on a version. One opened on a channel, as this
+  repository's front end now opens it from its settings, has no such step:
+  the result moves the channel the app follows, and Undo moves it back
+  (front/README.md).
 - Whatever serves an app (a page's web server, an installer) follows a
   channel, so `preview` can be looked at before `stable` moves.
 

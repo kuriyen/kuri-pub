@@ -1,8 +1,8 @@
-// The conversation on screen, driven as a person drives it: open a version,
-// say what should change, see the agent's words and the candidate, and keep
-// it, which moves `stable` from where it was just seen.
+// Asking for a change to this app from its settings, driven as a person
+// drives it: open Settings, say what should change, see the agent's words,
+// and once the change is live the page reloads into it. Undo takes it back,
+// but only from where the change put it.
 
-import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,13 +11,23 @@ import 'package:kuri_link/kuri_link.dart';
 import 'package:kuri_pub_front/builder.dart';
 import 'package:kuri_pub_front/depot.dart';
 import 'package:kuri_pub_front/front.dart';
+import 'package:kuri_pub_front/home.dart';
 import 'package:kuri_pub_front/main.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_client.dart';
+
+const page = ThisApp('app', 'page', 'stable');
 
 void main() {
   late FakeClient depot;
   late Front front;
+  late int reloads;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    reloads = 0;
+  });
 
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 5; i++) {
@@ -26,30 +36,38 @@ void main() {
     }
   }
 
+  Future<Keep> keep() async => Keep(await SharedPreferences.getInstance());
+
+  Future<Front> frontOn(
+    FakeClient builder, {
+    FakeClient? on,
+    ThisApp? app = page,
+  }) async {
+    depot =
+        on ??
+        FakeClient({
+          'kinds': golden('kinds'),
+          'manifest': golden('manifest_list'),
+          'set_channel': golden('set_channel'),
+        });
+    final front = Front()
+      ..reload = (() => reloads++)
+      ..reloadAfter = Duration.zero;
+    await front.openOn(
+      Depot(depot),
+      builder: builder,
+      app: app,
+      keep: await keep(),
+    );
+    return front;
+  }
+
   Future<void> start(WidgetTester tester, FakeClient builder) async {
-    // Tall enough that the version's panel is built: a list builds only
-    // what is on screen.
-    tester.view.physicalSize = const Size(1600, 3200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    depot = FakeClient({
-      'kinds': golden('kinds'),
-      'list': golden('list'),
-      'versions': golden('versions'),
-      'manifest': golden('manifest_files'),
-      'set_channel': golden('set_channel'),
-    });
-    front = Front();
-    await tester.runAsync(() => front.openOn(Depot(depot), builder: builder));
+    await tester.runAsync(() async => front = await frontOn(builder));
     await tester.pumpWidget(KuriPub(front: front));
-    for (final f in [
-      find.text('mod.bg3  3'),
-      find.text('Camera'),
-      find.text('1.1'),
-    ]) {
-      await tester.tap(f.first);
-      await settle(tester);
-    }
+    await tester.tap(find.byTooltip('Settings'));
+    await settle(tester);
+    await tester.pumpAndSettle();
     expect(find.text('Ask for a change'), findsOneWidget);
   }
 
@@ -59,18 +77,18 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('a change asked for, its candidate seen and kept', (
+  testWidgets('a change asked for in Settings goes live and reloads', (
     tester,
   ) async {
-    final stream = FakeStream(golden('chat_events'), chunk: 9);
+    final stream = FakeStream(golden('chat_live'), chunk: 9);
     final builder = FakeClient({}, streams: {'chat': stream});
     await start(tester, builder);
     await say(tester, 'make the button blue');
 
     expect(builder.asked.single.args, {
-      'kind': 'mod.bg3',
-      'name': 'Camera',
-      'version': '1.1',
+      'kind': 'app',
+      'name': 'page',
+      'channel': 'stable',
     });
     expect(stream.written, [golden('chat_message')]);
     for (final shown in [
@@ -78,116 +96,135 @@ void main() {
       'writing',
       'I made it blue.',
       'building',
-      'the build or its test failed:\nerror',
+      'Done. Loading the new version…',
     ]) {
       expect(find.text(shown), findsOneWidget, reason: shown);
     }
-    expect(find.text('1.0+p1 at preview'), findsOneWidget);
-
-    // Keeping it reads where stable is, and moves it only from there.
-    depot.replies['manifest'] = golden('manifest_list');
-    await tester.tap(find.widgetWithText(FilledButton, 'Keep'));
+    // No version for the person to keep: the page loads the new one.
+    expect(find.widgetWithText(FilledButton, 'Keep'), findsNothing);
+    // The reload waits for the last change to be kept, then for "Done" to
+    // be read.
+    await tester.runAsync(() => Future<void>.delayed(Durations.short1));
+    await tester.pump(const Duration(seconds: 2));
     await settle(tester);
-    expect(depot.asked.last.method, 'set_channel');
-    expect(depot.asked.last.args, {
-      'kind': 'mod.bg3',
-      'name': 'Camera',
-      'channel': 'stable',
-      'version': '1.0+p1',
-      'expect': 2,
-    });
-    expect(find.text('stable: 1.0 → 1.0+p1'), findsOneWidget);
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Kept'))
-          .onPressed,
-      isNull,
+    expect(reloads, 1);
+    expect(front.lastChange, (from: '1', to: '1.0+p1'));
+  });
+
+  testWidgets('no Settings when the server does not say what app this is', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () async => front = await frontOn(FakeClient({}), app: null),
     );
+    await tester.pumpWidget(KuriPub(front: front));
+    expect(find.byTooltip('Settings'), findsNothing);
+    expect(await tester.runAsync(() => front.converse('a')), isFalse);
   });
 
-  testWidgets('a word that goes out after the panel is gone', (tester) async {
-    final opened = Completer<void>();
-    final builder = FakeClient(
-      {},
-      streams: {'chat': FakeStream(golden('chat_events'))},
-    )..gate = opened.future;
-    await start(tester, builder);
-    await tester.enterText(find.byType(TextField), 'make the button blue');
-    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
-    await settle(tester);
-    // Another kind picked while the builder opens the conversation.
-    await tester.runAsync(() => front.showNames('mod.bg3'));
-    await settle(tester);
+  testWidgets('a version page has no conversation any more', (tester) async {
+    await tester.runAsync(
+      () async => front = await frontOn(
+        FakeClient({}),
+        on: FakeClient({
+          'kinds': golden('kinds'),
+          'list': golden('list'),
+          'versions': golden('versions'),
+          'manifest': golden('manifest_files'),
+        }),
+      ),
+    );
+    tester.view.physicalSize = const Size(1600, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(KuriPub(front: front));
+    for (final f in [
+      find.text('mod.bg3  3'),
+      find.text('Camera'),
+      find.text('1.1'),
+    ]) {
+      await tester.tap(f.first);
+      await settle(tester);
+    }
+    expect(find.text('2 files'), findsOneWidget);
     expect(find.text('Ask for a change'), findsNothing);
-    opened.complete();
-    await settle(tester);
-    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a builder that refuses says why on the page', (tester) async {
+  testWidgets('a builder that refuses says why in Settings', (tester) async {
     final builder = FakeClient(
       {},
       streams: {
         'chat': const LinkError(
           fault: FaultCode.app,
-          message: 'not_patchable: Camera 1.1 has no source to change',
+          message: 'not_patchable: page 1 has no source to change',
         ),
       },
     );
     await start(tester, builder);
     await say(tester, 'make the button blue');
     expect(
-      find.text('not_patchable: Camera 1.1 has no source to change'),
+      find.text('not_patchable: page 1 has no source to change'),
       findsOneWidget,
     );
-    expect(find.widgetWithText(FilledButton, 'Keep'), findsNothing);
+    expect(reloads, 0);
   });
 
-  testWidgets('stable moved meanwhile is not moved back', (tester) async {
-    final builder = FakeClient(
-      {},
-      streams: {'chat': FakeStream(golden('chat_events'))},
+  test('Undo moves the channel back from where the change put it', () async {
+    final front = await frontOn(
+      FakeClient({}),
+      on: FakeClient({
+        'manifest': golden('manifest_on_channel'),
+        'set_channel': golden('set_channel'),
+        'kinds': golden('kinds'),
+      }),
     );
-    await start(tester, builder);
-    await say(tester, 'make the button blue');
-    depot.replies['manifest'] = golden('manifest_list');
-    depot.replies['set_channel'] = const LinkError(
-      fault: FaultCode.app,
-      message: 'channel_moved: stable is at 4',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Keep'));
-    await settle(tester);
-    expect(
-      find.text('stable moved meanwhile; look at it again before keeping'),
-      findsOneWidget,
-    );
-    expect(find.widgetWithText(FilledButton, 'Keep'), findsOneWidget);
+    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
+    expect(await front.undo(), isTrue);
+    expect(depot.asked.last.method, 'set_channel');
+    expect(depot.asked.last.args, {
+      'kind': 'app',
+      'name': 'page',
+      'channel': 'stable',
+      'version': '1.0',
+      'expect': 3,
+    });
+    expect(reloads, 1);
+    expect(front.lastChange, isNull);
   });
 
-  Future<Front> frontOn(FakeClient builder, [FakeClient? depot]) async {
-    final front = Front();
-    await front.openOn(
-      Depot(depot ?? FakeClient({'kinds': golden('kinds')})),
-      builder: builder,
-    );
-    return front;
-  }
+  test('Undo leaves alone a channel that moved since the change', () async {
+    final front = await frontOn(FakeClient({}));
+    // `stable` reads as at "1", not the change.
+    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
+    expect(await front.undo(), isFalse);
+    expect(depot.asked.where((a) => a.method == 'set_channel'), isEmpty);
+    expect(front.undoError, contains('nothing undone'));
+    expect(reloads, 0);
+    expect(front.lastChange, isNull);
+  });
 
-  Manifest version(String v) => Manifest(
-    kind: 'app',
-    name: 'page',
-    version: v,
-    digest: const Digest('sha256', 'x'),
-    files: const [FileEntry('index.html', 1)],
-    deps: const [],
-    meta: const {},
-  );
+  test('Undo that the depot refuses says why', () async {
+    final front = await frontOn(
+      FakeClient({}),
+      on: FakeClient({
+        'kinds': golden('kinds'),
+        'manifest': golden('manifest_on_channel'),
+        'set_channel': const LinkError(
+          fault: FaultCode.app,
+          message: 'channel_moved: stable is at 4',
+        ),
+      }),
+    );
+    await (await keep()).setLastChange((from: '1.0', to: '1.0+p1'));
+    expect(await front.undo(), isFalse);
+    expect(front.undoError, 'The app moved meanwhile: nothing undone');
+    expect(reloads, 0);
+  });
 
   test('a second word waits for the conversation the first opens', () async {
     final stream = FakeStream(golden('chat_events'), holds: true);
     final builder = FakeClient({}, streams: {'chat': stream});
     final front = await frontOn(builder);
-    front.detail = version('1.0');
     final sent = await Future.wait([front.converse('a'), front.converse('b')]);
     expect(sent, [true, true]);
     expect(builder.asked.length, 1);
@@ -197,7 +234,6 @@ void main() {
   test('words not sent are not shown as said, and say why', () async {
     final stream = FakeStream(golden('chat_events'), holds: true);
     final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
-    front.detail = version('1.0');
     expect(await front.converse('é' * maxSay), isFalse);
     final lines = front.conversation!.lines;
     expect(lines.where((l) => l.who == 'you'), isEmpty);
@@ -209,7 +245,6 @@ void main() {
     final stream = FakeStream(golden('chat_events'), holds: true);
     final builder = FakeClient({}, streams: {'chat': stream});
     final front = await frontOn(builder);
-    front.detail = version('1.0');
     await front.converse('a');
     final c = front.conversation!;
     // The builder keeps its side open until it has read the end of ours.
@@ -218,17 +253,18 @@ void main() {
     expect(c.finished, isTrue);
     await reading;
     expect(stream.finished, 1);
-    // Ended on both sides now: the next word opens a new conversation.
+    // Ended on both sides now: the next word opens a new conversation,
+    // and what was said before stays on screen.
     builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
     expect(await front.converse('b'), isTrue);
     expect(builder.asked.length, 2);
     expect(stream.written, [encodeSay('a')]);
+    expect(front.conversation!.lines.first.text, 'a');
   });
 
   test('a word while the builder finishes is refused, not lost', () async {
     final stream = FakeStream(Uint8List(0), holds: true);
     final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
-    front.detail = version('1.0');
     await front.converse('a');
     final c = front.conversation!;
     c.finished = true; // Done pressed; the builder is still at work.
@@ -237,33 +273,10 @@ void main() {
     expect(c.lines.last.who, 'error');
   });
 
-  test('a refusal that is not the depot\'s is shown on Keep', () async {
-    final depot = FakeClient({
-      'kinds': golden('kinds'),
-      'manifest': golden('manifest_list'),
-      'set_channel': const LinkError(
-        fault: FaultCode.denied,
-        message: 'not granted: pub/set_channel',
-      ),
-    });
-    final stream = FakeStream(golden('chat_events'));
-    final front = await frontOn(
-      FakeClient({}, streams: {'chat': stream}),
-      depot,
-    );
-    front.detail = version('1.0');
-    await front.converse('a');
-    await front.conversation!.done;
-    await front.keep(front.conversation!.candidates.single);
-    expect(front.conversation!.lines.last.text, contains('not granted'));
-    expect(front.conversation!.kept, isNull);
-  });
-
   test('a stream that breaks as it is ended ends the conversation', () async {
     final stream = FakeStream(Uint8List(0), holds: true, breaksOnFinish: true);
     final builder = FakeClient({}, streams: {'chat': stream});
     final front = await frontOn(builder);
-    front.detail = version('1.0');
     await front.converse('a');
     final c = front.conversation!;
     await front.endConversation();
@@ -275,38 +288,16 @@ void main() {
     expect(builder.asked.length, 2);
   });
 
-  test('switching versions over a broken stream opens the next', () async {
-    final builder = FakeClient(
-      {},
-      streams: {
-        'chat': FakeStream(Uint8List(0), holds: true, breaksOnFinish: true),
-      },
+  test('a candidate on another channel is shown, not loaded', () async {
+    final stream = FakeStream(golden('chat_events'));
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    await front.converse('a');
+    await front.conversation!.done;
+    expect(
+      front.conversation!.lines.map((l) => l.text),
+      contains('1.0+p1, at preview'),
     );
-    final front = await frontOn(builder);
-    front.detail = version('1.0');
-    await front.converse('a');
-    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
-    front.detail = version('1.1');
-    expect(await front.converse('b'), isTrue);
-    expect(front.conversation!.version, '1.1');
-  });
-
-  test('another version ends the conversation on the one before', () async {
-    final first = FakeStream(golden('chat_events'), holds: true);
-    final builder = FakeClient({}, streams: {'chat': first});
-    final front = await frontOn(builder);
-    front.detail = version('1.0');
-    await front.converse('a');
-    await front.converse('b');
-    expect(builder.asked.length, 1, reason: 'one conversation for one version');
-    expect(first.finished, 0);
-    // The builder ends the first only once it is told to: the second
-    // opens after that.
-    builder.streams['chat'] = FakeStream(golden('chat_events'), holds: true);
-    front.detail = version('1.1');
-    await front.converse('c');
-    expect(first.finished, 1, reason: 'the builder is let go of the first');
-    expect(builder.asked.length, 2);
-    expect(front.conversation!.version, '1.1');
+    expect(front.conversation!.live, isNull);
+    expect(reloads, 0);
   });
 }

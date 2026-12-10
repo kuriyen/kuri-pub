@@ -11,11 +11,11 @@ import 'platform/export.dart';
 
 Future<void> main() async {
   final ticket = takeTicket();
-  final front = Front();
+  final front = Front()..reload = reloadPage;
   runApp(KuriPub(front: front));
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());
-    await front.open(ticket);
+    await front.open(ticket, app: await readThisApp());
   }();
   exposeHooks(front, ready, ticket);
   await ready.catchError((_) {}); // shown on the screen by `front`
@@ -36,6 +36,16 @@ class KuriPub extends StatelessWidget {
         appBar: AppBar(
           title: const Text('kuri-pub'),
           actions: [
+            if (front.app != null && front.phase == Phase.ready)
+              IconButton(
+                tooltip: 'Settings',
+                icon: const Icon(Icons.settings),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => Settings(front: front),
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.only(right: 16),
               child: Text(
@@ -191,7 +201,6 @@ class Versions extends StatelessWidget {
             child: const Text('More'),
           ),
         if (detail != null) Detail(manifest: detail),
-        if (detail != null && !detail.isList) Converse(front: front),
       ],
     );
   }
@@ -244,9 +253,52 @@ class Detail extends StatelessWidget {
   }
 }
 
-/// The conversation with the builder about the version on screen: what
-/// was said, each candidate with a button to keep it, and a field to say
-/// more.
+/// This app's settings: asking for a change, and undoing the last one.
+class Settings extends StatelessWidget {
+  const Settings({super.key, required this.front});
+
+  final Front front;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: front,
+    builder: (context, _) {
+      final last = front.lastChange;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Settings')),
+        body: ListView(
+          children: [
+            Converse(front: front),
+            if (last != null)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('Undo the last change')),
+                    OutlinedButton(
+                      onPressed: front.undo,
+                      child: const Text('Undo'),
+                    ),
+                  ],
+                ),
+              ),
+            if (front.undoError != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  front.undoError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// Asking for a change to this app: what was said, and a field to say
+/// more. Once a change is made the page reloads into it.
 class Converse extends StatefulWidget {
   const Converse({super.key, required this.front});
 
@@ -268,7 +320,6 @@ class _ConverseState extends State<Converse> {
   Future<void> _send() async {
     final words = _words.text;
     // Cleared once sent, unless more was typed meanwhile; kept if not sent.
-    // The panel may be gone by then, with another version on screen.
     final sent = await widget.front.converse(words);
     if (sent && mounted && _words.text == words) {
       _words.clear();
@@ -278,14 +329,12 @@ class _ConverseState extends State<Converse> {
   @override
   Widget build(BuildContext context) {
     final front = widget.front;
-    final d = front.detail!;
     final c = front.conversation;
-    final here =
-        c != null && (c.kind, c.name, c.version) == (d.kind, d.name, d.version);
     final scheme = Theme.of(context).colorScheme;
     TextStyle? styleOf(String who) => switch (who) {
       'you' => const TextStyle(fontWeight: FontWeight.bold),
-      'step' || 'candidate' || 'kept' => TextStyle(color: scheme.outline),
+      'live' => TextStyle(color: scheme.primary, fontWeight: FontWeight.bold),
+      'step' || 'candidate' => TextStyle(color: scheme.outline),
       'failed' || 'error' => TextStyle(color: scheme.error),
       _ => null,
     };
@@ -295,24 +344,11 @@ class _ConverseState extends State<Converse> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('Ask for a change', style: TextStyle(fontSize: 16)),
-          if (here)
+          if (c != null)
             for (final line in c.lines)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text(line.text, style: styleOf(line.who)),
-              ),
-          if (here)
-            for (final cand in c.candidates)
-              Row(
-                children: [
-                  Expanded(child: Text('${cand.version} at ${cand.channel}')),
-                  FilledButton(
-                    onPressed: c.kept == cand.version
-                        ? null
-                        : () => front.keep(cand),
-                    child: Text(c.kept == cand.version ? 'Kept' : 'Keep'),
-                  ),
-                ],
               ),
           Row(
             children: [
@@ -327,7 +363,7 @@ class _ConverseState extends State<Converse> {
               ),
               const SizedBox(width: 8),
               FilledButton(onPressed: _send, child: const Text('Send')),
-              if (here && c.open && !c.finished) ...[
+              if (c != null && c.open && !c.finished) ...[
                 const SizedBox(width: 8),
                 TextButton(
                   onPressed: front.endConversation,

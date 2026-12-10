@@ -214,21 +214,22 @@ class Chat {
   /// when what it sent breaks the rules.
   Stream<ChatEvent> get events => _events.stream;
 
-  /// Opens a conversation on a version through `builder`, a client of
-  /// [buildApp]. The builder's refusal is a [DepotFault]: `busy`,
-  /// `not_patchable`, `not_found`.
+  /// Opens a conversation through `builder`, a client of [buildApp], on
+  /// the app `kind`/`name` that follows `channel`: each change is made to
+  /// what the channel points to, and moves it. The builder's refusal is a
+  /// [DepotFault]: `busy`, `not_patchable`, `not_found`.
   static Future<Chat> open(
     LinkClient builder,
     String kind,
     String name,
-    String version,
+    String channel,
   ) async {
     final LinkStream stream;
     try {
       stream = await builder.open(
         method: 'chat',
         argsCbor: cbor.encode(
-          CborValue({'kind': kind, 'name': name, 'version': version}),
+          CborValue({'kind': kind, 'name': name, 'channel': channel}),
         ),
       );
     } on LinkError catch (e) {

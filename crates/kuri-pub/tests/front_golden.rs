@@ -164,6 +164,29 @@ fn manifest_of_a_list() {
     );
 }
 
+/// Where `stable` of an app stands after a change went live: what Undo
+/// reads before it moves the channel back.
+#[test]
+fn manifest_on_channel() {
+    let m = ManifestBuilder::new(
+        &Kind::new("app").unwrap(),
+        &Name::new("page").unwrap(),
+        &Version::new("1.0+p1").unwrap(),
+    )
+    .file("index.html", &digest("<p>blue</p>"), 11)
+    .build()
+    .unwrap();
+    golden(
+        "manifest_on_channel",
+        &ManifestReply {
+            version: "1.0+p1".into(),
+            digest: m.digest().clone().into(),
+            manifest: m.value().clone(),
+            seq: Some(3),
+        },
+    );
+}
+
 #[test]
 fn deliver() {
     golden(
@@ -249,4 +272,26 @@ fn chat_events() {
         seq.extend(event.encode().unwrap());
     }
     golden_bytes("chat_events", &seq);
+}
+
+/// A conversation on the channel an app follows, as the builder writes it
+/// when a change goes live: the candidate is at that channel.
+#[test]
+fn chat_live() {
+    let mut seq = Vec::new();
+    for event in [
+        Event::Step("writing".into()),
+        Event::Say("I made it blue.".into()),
+        Event::Step("building".into()),
+        Event::Step("publishing".into()),
+        Event::candidate(
+            &Version::new("1.0+p1").unwrap(),
+            &digest("manifest"),
+            &digest("patch"),
+            "stable",
+        ),
+    ] {
+        seq.extend(event.encode().unwrap());
+    }
+    golden_bytes("chat_live", &seq);
 }

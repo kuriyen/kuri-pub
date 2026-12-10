@@ -103,19 +103,19 @@ void main() {
     final bytes = golden('chat_events');
     final stream = FakeStream(bytes.sublist(0, bytes.length - 3));
     final client = FakeClient({}, streams: {'chat': stream});
-    final chat = await Chat.open(client, 'app', 'page', '1.0');
+    final chat = await Chat.open(client, 'app', 'page', 'stable');
     expect(chat.events.toList(), throwsFormatException);
   });
 
   test('a conversation, opened, said to, and read to its end', () async {
     final stream = FakeStream(golden('chat_events'), chunk: 5);
     final client = FakeClient({}, streams: {'chat': stream});
-    final chat = await Chat.open(client, 'app', 'page', '1.0');
+    final chat = await Chat.open(client, 'app', 'page', 'stable');
     expect(client.asked.single.method, 'chat');
     expect(client.asked.single.args, {
       'kind': 'app',
       'name': 'page',
-      'version': '1.0',
+      'channel': 'stable',
     });
     await chat.say('make the button blue');
     await chat.finish();

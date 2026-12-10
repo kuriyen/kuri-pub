@@ -1,5 +1,6 @@
 // The web half of `platform.dart`, chosen by a conditional export.
 
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
@@ -28,6 +29,24 @@ String? takeTicket() {
     return '';
   }
 }
+
+/// What the page's server says this app is: `/.kuri/app.json`, served by
+/// the server outside the version's files, so a version cannot change
+/// which app or channel it claims. Null if it says nothing.
+Future<ThisApp?> readThisApp() async {
+  try {
+    final r = await web.window
+        .fetch('/.kuri/app.json'.toJS, web.RequestInit(cache: 'no-cache'))
+        .toDart;
+    if (!r.ok) return null;
+    return ThisApp.parse(jsonDecode((await r.text().toDart).toDart));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Loads the page again: its server now serves the new version.
+void reloadPage() => web.window.location.reload();
 
 /// The module `build.sh` writes from crates/kuri-pub-ffi.
 Future<ExternalLibrary> loadLibrary() =>

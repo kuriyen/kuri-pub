@@ -40,6 +40,26 @@ class Keep {
     );
   }
 
+  static const _lastChange = 'kuri-pub.last-change';
+
+  /// The last change made to this app from its settings, `from` the version
+  /// it replaced `to` the one it made: what Undo takes back. It outlives the
+  /// reload into the new version.
+  ({String from, String to})? get lastChange {
+    final text = _prefs.getString(_lastChange);
+    if (text == null) return null;
+    final m = jsonDecode(text) as Map<String, dynamic>;
+    return (from: m['from'] as String, to: m['to'] as String);
+  }
+
+  Future<void> setLastChange(({String from, String to})? change) =>
+      change == null
+      ? _prefs.remove(_lastChange)
+      : _prefs.setString(
+          _lastChange,
+          jsonEncode({'from': change.from, 'to': change.to}),
+        );
+
   Future<void> save(Uint8List key, PeerAddr home) async {
     await _prefs.setString(_key, base64.encode(key));
     await _prefs.setString(
