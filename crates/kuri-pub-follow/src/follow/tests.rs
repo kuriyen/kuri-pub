@@ -91,12 +91,25 @@ async fn the_root_follows_the_channel_and_keeps_the_version_before() {
         fs::read_link(&f.follow.root).unwrap(),
         Path::new("stable.versions").join(one.digest().hex())
     );
-    // Nothing moved: nothing done.
+    // It says what it serves, next to the root, once the swap is done.
+    let serving = || fs::read_to_string(f.follow.serving()).unwrap();
+    assert_eq!(
+        serving(),
+        format!(
+            "{{\"kind\":\"app\",\"name\":\"page\",\"channel\":\"stable\",\"version\":\"1.0\",\"manifest\":\"{}\"}}\n",
+            one.digest()
+        )
+    );
+    // Nothing moved: nothing done. A root swapped before the follower said
+    // what it serves is said now.
+    fs::remove_file(f.follow.serving()).unwrap();
     assert!(f.follow.once(&f.client).await.unwrap().is_none());
+    assert!(serving().contains("\"version\":\"1.0\""));
 
     let two = f.release("1.1").await;
     f.follow.once(&f.client).await.unwrap().unwrap();
     assert_eq!(f.served("index.html"), "<p>1.1</p>\n");
+    assert!(serving().contains("\"version\":\"1.1\""));
     let three = f.release("1.2").await;
     f.follow.once(&f.client).await.unwrap().unwrap();
     let mut expect = vec![

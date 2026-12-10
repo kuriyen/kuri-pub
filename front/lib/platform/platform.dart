@@ -22,3 +22,6 @@ Future<ThisApp?> readThisApp() async => null;
 
 /// Loads the page again, into the version its server now serves.
 void reloadPage() {}
+
+/// The version the page's server serves now; null where it says nothing.
+Future<String?> readServing() async => null;

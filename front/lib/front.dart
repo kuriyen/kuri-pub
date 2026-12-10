@@ -113,6 +113,19 @@ class Front extends ChangeNotifier {
   /// How long "updated" shows before the reload.
   Duration reloadAfter = const Duration(milliseconds: 1500);
 
+  /// The version the page's server serves now, as it says; null where it
+  /// says nothing. The page sets it; a test answers it.
+  Future<String?> Function() serving = () async => null;
+
+  /// How often, and how long at most, to ask [serving] for a change that
+  /// is live in the depot before the server serves it.
+  Duration servingEvery = const Duration(seconds: 2);
+  Duration servingPatience = const Duration(minutes: 3);
+
+  /// Whether Settings should open once the page is ready: it was open
+  /// when the page reloaded into a change.
+  bool reopenSettings = false;
+
   Keep? _keep;
 
   /// The last change made from this page to this app, which Undo takes
@@ -139,6 +152,7 @@ class Front extends ChangeNotifier {
     _builder = builder;
     this.app = app;
     _keep = keep;
+    await _recall();
     phase = Phase.ready;
     _say('Connected');
     await showKinds();
@@ -172,6 +186,7 @@ class Front extends ChangeNotifier {
     this.app = app;
     try {
       final keep = _keep = await Keep.open();
+      await _recall();
       var key = keep.key;
       var home = keep.home;
       if (ticket != null && ticket.isEmpty) {
@@ -371,7 +386,7 @@ class Front extends ChangeNotifier {
   /// be remembered still reloads; it just has no Undo.
   void _live(Conversation c, ThisApp app, Candidate e) {
     c.live = e.version;
-    c.lines.add(const ChatLine('live', 'Done. Loading the new version…'));
+    c.lines.add(const ChatLine('step', 'done; the server is switching to it'));
     final (from, seq) = (e.previous, e.seq);
     unawaited(() async {
       try {
@@ -383,9 +398,75 @@ class Front extends ChangeNotifier {
       } catch (_) {
         // No Undo for this change; the page still shows it.
       }
-      await Future<void>.delayed(reloadAfter);
-      reload();
+      await _whenServed(e.version);
+      c.lines.add(const ChatLine('live', 'Done. Loading the new version…'));
+      notifyListeners();
+      await _reload();
     }());
+  }
+
+  /// Waits until the page's server serves `version`: the depot moves first,
+  /// and the server follows it a little later. A server that says nothing
+  /// is given [reloadAfter]; one that has not followed within
+  /// [servingPatience] is reloaded anyway.
+  Future<void> _whenServed(String version) async {
+    final until = DateTime.now().add(servingPatience);
+    while (true) {
+      String? now;
+      try {
+        now = await serving();
+      } catch (_) {
+        now = null;
+      }
+      if (now == null) {
+        await Future<void>.delayed(reloadAfter);
+        return;
+      }
+      if (now == version || DateTime.now().isAfter(until)) return;
+      await Future<void>.delayed(servingEvery);
+    }
+  }
+
+  /// Reloads, with Settings to open again afterwards.
+  Future<void> _reload() async {
+    try {
+      await _saveHistory();
+      await _keep?.reopenSettings();
+    } catch (_) {
+      // The page reloads to its first screen instead.
+    }
+    reload();
+  }
+
+  /// Takes up what was said about this app before the page last loaded.
+  Future<void> _recall() async {
+    final app = this.app, keep = _keep;
+    if (app == null || keep == null) return;
+    try {
+      final lines = keep.history(app.kind, app.name, app.channel);
+      if (lines.isNotEmpty) {
+        conversation = Conversation()
+          ..lines.addAll([for (final (who, text) in lines) ChatLine(who, text)])
+          .._close();
+      }
+      reopenSettings = await keep.takeReopenSettings();
+    } catch (_) {
+      // Nothing recalled: the page starts as if new.
+    }
+  }
+
+  Future<void> _saveHistory() async {
+    final app = this.app, c = conversation;
+    if (app == null || c == null) return;
+    await _keep?.setHistory(app.kind, app.name, app.channel, [
+      for (final l in c.lines) (l.who, l.text),
+    ]);
+  }
+
+  @override
+  void notifyListeners() {
+    unawaited(_saveHistory().catchError((_) {}));
+    super.notifyListeners();
   }
 
   Future<void> _finish(Conversation c) async {
@@ -427,7 +508,11 @@ class Front extends ChangeNotifier {
         expect: change.seq,
       );
       await _forget(change);
-      reload();
+      conversation?.lines.add(
+        ChatLine('live', 'Undone: back to ${change.from}. Loading it…'),
+      );
+      await _whenServed(change.from);
+      await _reload();
       return true;
     } on DepotFault catch (f) {
       if (f.code == 'channel_moved') {

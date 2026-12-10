@@ -135,7 +135,11 @@ is fetched beside the one being served, every file checked against its
 digest, and the link swapped with a rename, so the server never serves
 half a version. The version before is kept as well; the rest are removed.
 A `root` that is a directory of someone else's is left alone, with a
-complaint, until it is moved away.
+complaint, until it is moved away. After each swap the follower writes
+`<root>.json`, `{kind, name, channel, version, manifest}`: what the root
+serves from then on. A page that asked for a change waits until this says
+the new version before it reloads, since the depot moves first and the
+follower a little after.
 
 What a page from a builder needs from its server is the server's to give
 (docs/builder.md, "When the app is a web page"): `preview` on another host
@@ -159,6 +163,17 @@ the `<meta>`'s `style-src`:
 	file_server
 }
 page.example {
+	# Outside the version's files, so no version can change them: what app
+	# the page is, and what the follower serves now (front/README.md).
+	handle /.kuri/app.json {
+		header Content-Type application/json
+		respond `{"kind":"app","name":"kuri-pub","channel":"stable"}`
+	}
+	handle /.kuri/serving.json {
+		root * /srv/pub
+		rewrite * /stable.json
+		file_server
+	}
 	root * /srv/pub/stable
 	import page
 }
@@ -166,6 +181,13 @@ preview.page.example {
 	root * /srv/pub-preview/preview
 	import page
 }
+```
+
+To see what a version is, and for a builder's change what was asked and
+the diff:
+
+```text
+kuri-pub-show STATE KIND NAME VERSION
 ```
 
 ## The way back

@@ -35,8 +35,11 @@ What the person types goes to `chat` on the Kuri Link app `pub-build`,
 behind the same gateway (`lib/builder.dart`; docs/builder.md, "The
 conversation"), opened on that channel. The builder's words, steps and
 failures come back on the same stream. When a change is made, the builder
-moves the channel to it, and the page says so and reloads into it: the
-person sees the new page, not a version to keep. **Undo**, in Settings
+moves the channel to it. The page waits until its server serves the new
+version (`/.kuri/serving.json`, which the follower writes after it swaps),
+then reloads into it and opens Settings again: the person sees the new
+page, not a version to keep. What was said is kept in the origin's local
+storage, the last 200 lines, so it is still there after the reload. **Undo**, in Settings
 after a change, moves the channel back to the version the change replaced,
 as the builder reported the move (`previous` and `seq`), and only from the
 position the change left it at (`set_channel` with `expect`): a move made

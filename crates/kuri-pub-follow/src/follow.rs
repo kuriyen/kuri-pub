@@ -37,6 +37,34 @@ impl Follow {
         with_suffix(&self.root, ".versions")
     }
 
+    /// Where the follower says what the root serves: `<root>.json`.
+    pub fn serving(&self) -> PathBuf {
+        with_suffix(&self.root, ".json")
+    }
+
+    /// Says, in [`Follow::serving`], that the root serves `m`: written
+    /// after the swap, so a page that reads it there and then reloads gets
+    /// that version. Replaced whole, by a rename. Every value is a name,
+    /// which the contract keeps free of quotes, backslashes and control
+    /// characters, or a digest, so none needs escaping in JSON.
+    fn say_serving(&self, m: &Manifest) -> Result<(), Fault> {
+        let text = format!(
+            "{{\"kind\":\"{}\",\"name\":\"{}\",\"channel\":\"{}\",\"version\":\"{}\",\"manifest\":\"{}\"}}\n",
+            m.kind(),
+            m.name(),
+            self.channel,
+            m.version(),
+            m.digest()
+        );
+        let path = self.serving();
+        if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        let next = with_suffix(&path, ".next");
+        fs::write(&next, &text).map_err(storage)?;
+        fs::rename(&next, &path).map_err(storage)
+    }
+
     /// What the link holds for the version with this digest, relative to
     /// the link's own directory, so the tree can move as a whole.
     fn target(&self, hex: &str) -> PathBuf {
@@ -82,6 +110,8 @@ impl Follow {
         let hex = m.digest().hex().to_owned();
         let previous = self.current()?;
         if previous.as_deref() == Some(hex.as_str()) {
+            // A root swapped by a follower that did not say so yet.
+            self.say_serving(&m)?;
             return Ok(None);
         }
         let versions = self.versions();
@@ -97,6 +127,7 @@ impl Follow {
         }
         std::os::unix::fs::symlink(self.target(&hex), &next).map_err(storage)?;
         fs::rename(&next, &self.root).map_err(storage)?;
+        self.say_serving(&m)?;
         self.prune(&hex, previous.as_deref());
         Ok(Some(m))
     }

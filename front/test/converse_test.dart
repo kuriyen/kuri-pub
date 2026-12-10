@@ -106,7 +106,7 @@ void main() {
       'writing',
       'I made it blue.',
       'building',
-      'Done. Loading the new version…',
+      'done; the server is switching to it',
     ]) {
       expect(find.text(shown), findsOneWidget, reason: shown);
     }
@@ -117,6 +117,7 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(Durations.short1));
     await tester.pump(const Duration(seconds: 2));
     await settle(tester);
+    expect(find.text('Done. Loading the new version…'), findsOneWidget);
     expect(reloads, 1);
     // Undo is what the builder said it moved, not what the page read.
     expect(
@@ -234,6 +235,87 @@ void main() {
     expect(await front.undo(), isFalse);
     expect(front.undoError, contains('not granted'));
     expect(front.lastChange, change);
+  });
+
+  test('the reload waits until the server serves the change', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    final served = ['0.2.0', '0.2.0', '1.0+p1'];
+    var asked = 0;
+    front
+      ..servingEvery = Duration.zero
+      ..serving = () async => served[asked++ < 2 ? asked - 1 : 2];
+    await front.converse('a');
+    await front.conversation!.done;
+    for (var i = 0; i < 20 && reloads == 0; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(reloads, 1);
+    expect(asked, 3, reason: 'asked until it served the change');
+    expect(
+      front.conversation!.lines.last.text,
+      'Done. Loading the new version…',
+    );
+  });
+
+  test('a server that never follows is reloaded after a while', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    front
+      ..servingEvery = Duration.zero
+      ..servingPatience = Duration.zero
+      ..serving = () async => '0.2.0';
+    await front.converse('a');
+    await front.conversation!.done;
+    for (var i = 0; i < 20 && reloads == 0; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(reloads, 1);
+  });
+
+  test('after the reload the conversation is there, in Settings', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final kept = await keep();
+    final before = await frontOn(
+      FakeClient({}, streams: {'chat': stream}),
+      kept: kept,
+    );
+    await before.converse('make the button blue');
+    await before.conversation!.done;
+    for (var i = 0; i < 20 && reloads == 0; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(reloads, 1);
+
+    // The page loads again.
+    final after = await frontOn(FakeClient({}), kept: kept);
+    expect(after.reopenSettings, isTrue);
+    final lines = after.conversation!.lines.map((l) => l.text).toList();
+    expect(lines.first, 'make the button blue');
+    expect(lines, contains('I made it blue.'));
+    expect(lines.last, 'Done. Loading the new version…');
+    expect(after.conversation!.open, isFalse);
+    // Once only.
+    expect((await frontOn(FakeClient({}), kept: kept)).reopenSettings, isFalse);
+    // Kept for this app and channel only.
+    final other = await frontOn(
+      FakeClient({}),
+      kept: kept,
+      app: const ThisApp('app', 'page', 'beta'),
+    );
+    expect(other.conversation, isNull);
+  });
+
+  testWidgets('Settings opens by itself after a reload into a change', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await (await keep()).reopenSettings();
+      front = await frontOn(FakeClient({}));
+    });
+    await tester.pumpWidget(KuriPub(front: front));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask for a change'), findsOneWidget);
   });
 
   test('a change the page cannot remember still reloads', () async {

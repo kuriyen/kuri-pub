@@ -45,6 +45,24 @@ Future<ThisApp?> readThisApp() async {
   }
 }
 
+/// The version the page's server serves now: `/.kuri/serving.json`, which
+/// its follower writes once it has swapped to a version. Null if the
+/// server says nothing.
+Future<String?> readServing() async {
+  try {
+    final r = await web.window
+        .fetch('/.kuri/serving.json'.toJS, web.RequestInit(cache: 'no-store'))
+        .toDart;
+    if (!r.ok) return null;
+    final json = jsonDecode((await r.text().toDart).toDart);
+    return json is Map && json['version'] is String
+        ? json['version'] as String
+        : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Loads the page again: its server now serves the new version.
 void reloadPage() => web.window.location.reload();
 

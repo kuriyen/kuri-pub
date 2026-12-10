@@ -11,7 +11,9 @@ import 'platform/export.dart';
 
 Future<void> main() async {
   final ticket = takeTicket();
-  final front = Front()..reload = reloadPage;
+  final front = Front()
+    ..reload = reloadPage
+    ..serving = readServing;
   runApp(KuriPub(front: front));
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());
@@ -32,39 +34,50 @@ class KuriPub extends StatelessWidget {
     theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
     home: ListenableBuilder(
       listenable: front,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(
-          title: const Text('kuri-pub'),
-          actions: [
-            if (front.app != null && front.phase == Phase.ready)
-              IconButton(
-                tooltip: 'Settings',
-                icon: const Icon(Icons.settings),
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => Settings(front: front),
+      builder: (context, _) {
+        if (front.phase == Phase.ready && front.reopenSettings) {
+          // The page reloaded into a change made from Settings: back there.
+          front.reopenSettings = false;
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => Settings(front: front)),
+            ),
+          );
+        }
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('kuri-pub'),
+            actions: [
+              if (front.app != null && front.phase == Phase.ready)
+                IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.settings),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => Settings(front: front),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: Text(
+                  front.status,
+                  style: TextStyle(
+                    color: front.statusIsError
+                        ? Theme.of(context).colorScheme.error
+                        : null,
                   ),
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Text(
-                front.status,
-                style: TextStyle(
-                  color: front.statusIsError
-                      ? Theme.of(context).colorScheme.error
-                      : null,
-                ),
-              ),
-            ),
-          ],
-        ),
-        body: switch (front.phase) {
-          Phase.ready => Browse(front: front),
-          Phase.unpaired || Phase.damagedTicket => const Unpaired(),
-          _ => const SizedBox.shrink(),
-        },
-      ),
+            ],
+          ),
+          body: switch (front.phase) {
+            Phase.ready => Browse(front: front),
+            Phase.unpaired || Phase.damagedTicket => const Unpaired(),
+            _ => const SizedBox.shrink(),
+          },
+        );
+      },
     ),
   );
 }
