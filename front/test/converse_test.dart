@@ -19,6 +19,15 @@ import 'fake_client.dart';
 
 const page = ThisApp('app', 'page', 'stable');
 
+/// Storage that refuses to keep a change, as a full or locked one does.
+class RefusingKeep extends Keep {
+  RefusingKeep(super.prefs);
+
+  @override
+  Future<void> setLastChange(Change? change) =>
+      Future.error(StateError('storage refused'));
+}
+
 void main() {
   late FakeClient depot;
   late Front front;
@@ -42,6 +51,7 @@ void main() {
     FakeClient builder, {
     FakeClient? on,
     ThisApp? app = page,
+    Keep? kept,
   }) async {
     depot =
         on ??
@@ -57,7 +67,7 @@ void main() {
       Depot(depot),
       builder: builder,
       app: app,
-      keep: await keep(),
+      keep: kept ?? await keep(),
     );
     return front;
   }
@@ -224,6 +234,41 @@ void main() {
     expect(await front.undo(), isFalse);
     expect(front.undoError, contains('not granted'));
     expect(front.lastChange, change);
+  });
+
+  test('a change the page cannot remember still reloads', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final front = await frontOn(
+      FakeClient({}, streams: {'chat': stream}),
+      kept: RefusingKeep(await SharedPreferences.getInstance()),
+    );
+    await front.converse('a');
+    await front.conversation!.done;
+    await Future<void>.delayed(Duration.zero);
+    expect(front.conversation!.live, '1.0+p1');
+    expect(reloads, 1);
+    expect(front.lastChange, isNull);
+  });
+
+  test('Undo does not forget a newer change another tab kept', () async {
+    final front = await frontOn(
+      FakeClient({}),
+      on: FakeClient({
+        'kinds': golden('kinds'),
+        'set_channel': const LinkError(
+          fault: FaultCode.app,
+          message: 'channel_moved: stable is at 4',
+        ),
+      }),
+    );
+    final kept = await keep();
+    await kept.setLastChange(change);
+    // Another tab's change lands while this Undo is on its way.
+    const newer = Change('app', 'page', 'stable', '1.0+p1', '1.0+p2', 4);
+    final undoing = front.undo();
+    await kept.setLastChange(newer);
+    expect(await undoing, isFalse);
+    expect(front.lastChange, newer);
   });
 
   test('a change to another app or channel is not offered', () async {

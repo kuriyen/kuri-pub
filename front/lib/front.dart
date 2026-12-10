@@ -426,13 +426,13 @@ class Front extends ChangeNotifier {
         change.from,
         expect: change.seq,
       );
-      await _forget();
+      await _forget(change);
       reload();
       return true;
     } on DepotFault catch (f) {
       if (f.code == 'channel_moved') {
         undoError = 'The app changed since: nothing undone';
-        await _forget();
+        await _forget(change);
       } else {
         undoError = '$f';
       }
@@ -446,9 +446,10 @@ class Front extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _forget() async {
+  /// Forgets `change`, unless another tab has kept a newer one since.
+  Future<void> _forget(Change change) async {
     try {
-      await _keep?.setLastChange(null);
+      if (_keep?.lastChange == change) await _keep?.setLastChange(null);
     } catch (_) {
       // Undo would be refused again, with the same reason.
     }
