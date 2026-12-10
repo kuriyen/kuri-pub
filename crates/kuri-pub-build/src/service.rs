@@ -141,11 +141,19 @@ impl Builder {
             ),
             Base::Channel(channel) => {
                 let found = depot.on_channel(&args.kind, &args.name, channel).await?;
+                // Without its position, a result would move the channel
+                // over whoever moved it last.
+                let Some(seq) = found.seq else {
+                    return Err(Fault::new(
+                        Code::Storage,
+                        format!("the depot did not say where {channel} stands"),
+                    ));
+                };
                 (
                     found.manifest,
                     Moves {
                         channel: channel.clone(),
-                        expect: found.seq,
+                        expect: Some(seq),
                     },
                 )
             }

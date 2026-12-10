@@ -429,17 +429,24 @@ async fn a_conversation_on_a_channel_moves_that_channel() {
 
         // The app follows `stable`: the change is made to what it points
         // to, and `stable` itself moves; `preview` is not touched.
-        let events = converse(open_on(&h.person, "stable").await.unwrap(), &["one"]).await;
-        let Some(Event::Candidate(made)) = events.last() else {
-            panic!("{events:?}")
-        };
+        // Two requests in one conversation: the second moves it again, past
+        // the builder's own first move.
+        let events = converse(open_on(&h.person, "stable").await.unwrap(), &["one", "two"]).await;
+        let made: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Candidate(c) => Some((c.version.as_str(), c.channel.as_str())),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            (made.version.as_str(), made.channel.as_str()),
-            ("1.0+p1", "stable")
+            made,
+            [("1.0+p1", "stable"), ("1.0+p2", "stable")],
+            "{events:?}"
         );
         assert_eq!(
             manifest_at(&h.look, None, Some("stable")).await.version,
-            "1.0+p1"
+            "1.0+p2"
         );
 
         // The next conversation starts from there. Someone else moves
@@ -457,8 +464,8 @@ async fn a_conversation_on_a_channel_moves_that_channel() {
             "1.0"
         );
         assert_eq!(
-            manifest_at(&h.look, Some("1.0+p1+p1"), None).await.version,
-            "1.0+p1+p1"
+            manifest_at(&h.look, Some("1.0+p2+p1"), None).await.version,
+            "1.0+p2+p1"
         );
     })
     .await
