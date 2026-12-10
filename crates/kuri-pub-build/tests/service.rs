@@ -286,9 +286,20 @@ async fn move_channel(look: &Client, channel: &str, version: &str) {
 
 /// Opens a conversation once the builder is free, and ends it.
 async fn open_when_free(client: &Client) {
+    drop(when_free(|| open(client, "1.0")).await);
+}
+
+/// Opens with `open` once the builder is free: a conversation that ended
+/// on the person's side lets the builder go only after its trees are
+/// removed.
+async fn when_free<F, O>(mut open: F) -> Duplex
+where
+    F: FnMut() -> O,
+    O: std::future::Future<Output = Result<Duplex, CallError>>,
+{
     loop {
-        match open(client, "1.0").await.map_err(fault_of) {
-            Ok(io) => break drop(io),
+        match open().await.map_err(fault_of) {
+            Ok(io) => return io,
             Err(f) if f.code == Code::Busy => tokio::time::sleep(Duration::from_millis(20)).await,
             Err(f) => panic!("{f}"),
         }
@@ -465,7 +476,7 @@ async fn a_conversation_on_a_channel_moves_that_channel() {
         // The next conversation starts from there. Someone else moves
         // `stable` while it works: the result is published, but `stable`
         // stays where they put it, and the person is told.
-        let io = open_on(&h.person, "stable").await.unwrap();
+        let io = when_free(|| open_on(&h.person, "stable")).await;
         move_channel(&h.look, "stable", "1.0").await;
         let events = converse(io, &["two"]).await;
         assert!(
@@ -531,7 +542,7 @@ async fn what_chat_refuses() {
             Code::Busy
         );
         converse(first, &[]).await;
-        let again = open(&h.person, "1.0").await.unwrap();
+        let again = when_free(|| open(&h.person, "1.0")).await;
         converse(again, &[]).await;
     })
     .await
