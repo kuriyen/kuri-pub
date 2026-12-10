@@ -8,6 +8,7 @@ import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 import 'depot.dart';
 import 'front.dart';
 import 'platform/export.dart';
+import 'wabisabi/theme/typography.dart';
 import 'wabisabi/theme/wab_theme.dart';
 
 Future<void> main() async {
@@ -35,9 +36,27 @@ class KuriPub extends StatefulWidget {
   State<KuriPub> createState() => _KuriPubState();
 }
 
-/// wabisabi's theme (lib/wabisabi/), light and dark.
-final _wabLight = WabTheme.materialTheme(lightTheme: true);
-final _wabDark = WabTheme.materialTheme(lightTheme: false);
+/// wabisabi's theme (lib/wabisabi/), light and dark, with its WenKai as the
+/// face of all text, as the kit means it; its theme alone names WenKai only
+/// as the fallback, which leaves Latin text in Material's Roboto.
+final _wabLight = _allKai(WabTheme.materialTheme(lightTheme: true));
+final _wabDark = _allKai(WabTheme.materialTheme(lightTheme: false));
+
+ThemeData _allKai(ThemeData t) {
+  TextStyle? kai(TextStyle? s) => s?.copyWith(fontFamily: kWabKaiFamily);
+  return t.copyWith(
+    textTheme: t.textTheme.apply(fontFamily: kWabKaiFamily),
+    primaryTextTheme: t.primaryTextTheme.apply(fontFamily: kWabKaiFamily),
+    appBarTheme: t.appBarTheme.copyWith(
+      titleTextStyle:
+          kai(t.appBarTheme.titleTextStyle) ??
+          t.textTheme.titleLarge?.copyWith(fontFamily: kWabKaiFamily),
+      toolbarTextStyle:
+          kai(t.appBarTheme.toolbarTextStyle) ??
+          t.textTheme.bodyMedium?.copyWith(fontFamily: kWabKaiFamily),
+    ),
+  );
+}
 
 class _KuriPubState extends State<KuriPub> {
   /// Null follows the system's theme until the switch is pressed.
