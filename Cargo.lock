@@ -1828,9 +1828,16 @@ name = "kuri-pub-bg3"
 version = "0.0.0"
 dependencies = [
  "crc32fast",
+ "kuri-link",
+ "kuri-pub",
+ "kuri-pub-client",
+ "kuri-pub-depot",
  "lz4_flex",
  "miniz_oxide",
  "ruzstd",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

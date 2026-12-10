@@ -6,6 +6,7 @@
 //! BG3 Mod Manager, know a mod by that UUID alone, so a load order is a list
 //! of UUIDs. [`module_of`] reads it from a package.
 
+pub mod archive;
 pub mod meta;
 pub mod pak;
 

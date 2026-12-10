@@ -241,13 +241,14 @@ fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(b[at..at + 2].try_into().unwrap())
 }
 
-/// Writing packages, for tests: the same layout, read back by [`Pak`].
-#[cfg(test)]
-pub(crate) mod write {
+/// Writing packages, for tests here and of the programs that read them:
+/// the same layout, read back by [`Pak`]. Not for making mods.
+#[doc(hidden)]
+pub mod write {
     use super::*;
 
     /// A package holding `files`, each stored by `method` (0 to 3).
-    pub(crate) fn pak(files: &[(&str, &[u8], u8)]) -> Vec<u8> {
+    pub fn pak(files: &[(&str, &[u8], u8)]) -> Vec<u8> {
         let mut out = vec![0u8; HEADER];
         let mut list = Vec::new();
         for (name, data, method) in files {

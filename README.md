@@ -190,6 +190,26 @@ the diff:
 kuri-pub-show STATE KIND NAME VERSION
 ```
 
+## Baldur's Gate 3 mods for BG3 Mod Manager
+
+```text
+kuri-pub-bg3mm STATE NAME VERSION
+```
+
+Mods are kind `mod.bg3`, each version holding the mod's `.pak` files, and
+a list of them (a version with no files and some deps) is a load order:
+its members in order, first loaded first. `kuri-pub-bg3mm` turns version
+VERSION of NAME, a list or one mod, into the archive BG3 Mod Manager
+imports ("File, Import Order & Mods from Archive"): a zip of the order,
+`NAME.json`, and every package, as BG3 Mod Manager's own "Export Order to
+Archive" writes it. It reads each package's `Mods/<folder>/meta.lsx` for
+the module's UUID, which is what the game and BG3 Mod Manager know a mod
+by; a package with none is an override and goes in the archive outside the
+order. The archive is published as kind `bg3mm`, same name and version, so
+`deliver` puts it on the share like any other version. STATE is as for
+`kuri-pub-channel`. The crate `kuri-pub-bg3` holds the package reader and
+the archive writer.
+
 ## The way back
 
 A kept candidate that breaks the page also breaks the page's way to move

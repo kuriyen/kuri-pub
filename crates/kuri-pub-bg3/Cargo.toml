@@ -9,7 +9,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-pub-client = { path = "../kuri-pub-client" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.4.0" }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }
 crc32fast = "1.5.6"
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
 ruzstd = "0.9.1"
+
+[dev-dependencies]
+kuri-pub-depot = { path = "../kuri-pub-depot" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
