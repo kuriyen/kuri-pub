@@ -1,0 +1,15 @@
+[package]
+name = "kuri-pub-bg3"
+version = "0.0.0"
+description = "Baldur's Gate 3 mods in kuri-pub: what a mod's .pak says about itself, and the archive BG3 Mod Manager imports a list from."
+publish = false
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+crc32fast = "1.5.6"
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
+miniz_oxide = { version = "0.9.1", features = ["with-alloc"] }
+ruzstd = "0.9.1"
