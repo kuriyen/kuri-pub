@@ -126,6 +126,15 @@ class Front extends ChangeNotifier {
   /// when the page reloaded into a change.
   bool reopenSettings = false;
 
+  /// Marks this tab, not the others of the origin, to open Settings after
+  /// the reload; and reads and clears the mark. The page sets them.
+  void Function() markReopen = () {};
+  bool Function() takeReopen = () => false;
+
+  /// Which wait for the server is the current one: a later change, or an
+  /// Undo, makes every earlier wait give up without reloading.
+  int _going = 0;
+
   Keep? _keep;
 
   /// The last change made from this page to this app, which Undo takes
@@ -398,7 +407,8 @@ class Front extends ChangeNotifier {
       } catch (_) {
         // No Undo for this change; the page still shows it.
       }
-      await _whenServed(e.version);
+      final mine = ++_going;
+      if (!await _whenServed(e.version, mine)) return;
       c.lines.add(const ChatLine('live', 'Done. Loading the new version…'));
       notifyListeners();
       await _reload();
@@ -409,20 +419,27 @@ class Front extends ChangeNotifier {
   /// and the server follows it a little later. A server that says nothing
   /// is given [reloadAfter]; one that has not followed within
   /// [servingPatience] is reloaded anyway.
-  Future<void> _whenServed(String version) async {
+  ///
+  /// Whether the page should reload now: false once a later wait, `mine`
+  /// no longer being the current one, has taken over.
+  Future<bool> _whenServed(String version, int mine) async {
     final until = DateTime.now().add(servingPatience);
     while (true) {
+      final left = until.difference(DateTime.now());
       String? now;
       try {
-        now = await serving();
+        now = await serving().timeout(left.isNegative ? Duration.zero : left);
+      } on TimeoutException {
+        return mine == _going;
       } catch (_) {
         now = null;
       }
+      if (mine != _going) return false;
       if (now == null) {
         await Future<void>.delayed(reloadAfter);
-        return;
+        return mine == _going;
       }
-      if (now == version || DateTime.now().isAfter(until)) return;
+      if (now == version || DateTime.now().isAfter(until)) return true;
       await Future<void>.delayed(servingEvery);
     }
   }
@@ -431,7 +448,7 @@ class Front extends ChangeNotifier {
   Future<void> _reload() async {
     try {
       await _saveHistory();
-      await _keep?.reopenSettings();
+      markReopen();
     } catch (_) {
       // The page reloads to its first screen instead.
     }
@@ -449,7 +466,7 @@ class Front extends ChangeNotifier {
           ..lines.addAll([for (final (who, text) in lines) ChatLine(who, text)])
           .._close();
       }
-      reopenSettings = await keep.takeReopenSettings();
+      reopenSettings = takeReopen();
     } catch (_) {
       // Nothing recalled: the page starts as if new.
     }
@@ -511,8 +528,8 @@ class Front extends ChangeNotifier {
       conversation?.lines.add(
         ChatLine('live', 'Undone: back to ${change.from}. Loading it…'),
       );
-      await _whenServed(change.from);
-      await _reload();
+      final mine = ++_going;
+      if (await _whenServed(change.from, mine)) await _reload();
       return true;
     } on DepotFault catch (f) {
       if (f.code == 'channel_moved') {

@@ -75,6 +75,9 @@ async fn show(client: &Pub, kind: &Kind, name: &Name, version: &Version) -> Resu
         .map_err(|f| f.to_string())?;
     println!("{kind}/{name} {version}: {}", m.digest());
     println!("{} files", m.files().len());
+    for f in m.files() {
+        println!("  {} {} {}", f.path, f.size, f.digest);
+    }
     match m.origin() {
         None | Some(Origin::Upload) => println!("origin: upload"),
         Some(Origin::Build { source }) => println!("origin: built from {source}"),

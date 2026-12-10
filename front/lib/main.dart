@@ -13,7 +13,9 @@ Future<void> main() async {
   final ticket = takeTicket();
   final front = Front()
     ..reload = reloadPage
-    ..serving = readServing;
+    ..serving = readServing
+    ..markReopen = markReopen
+    ..takeReopen = takeReopen;
   runApp(KuriPub(front: front));
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());

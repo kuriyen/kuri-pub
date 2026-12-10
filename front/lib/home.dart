@@ -58,8 +58,10 @@ class Keep {
       ? _prefs.remove(_lastChange)
       : _prefs.setString(_lastChange, jsonEncode(change.toJson()));
 
-  static const _history = 'kuri-pub.history';
-  static const _reopen = 'kuri-pub.reopen-settings';
+  /// Each app and channel's conversation under a key of its own, so one
+  /// does not overwrite another's.
+  static String _history(String kind, String name, String channel) =>
+      'kuri-pub.history.$kind/$name/$channel';
 
   /// The most lines of a conversation kept.
   static const historyLines = 200;
@@ -68,13 +70,10 @@ class Keep {
   /// `(who, text)` as [ChatLine] holds them. Lines kept for another app or
   /// channel are not this one's.
   List<(String, String)> history(String kind, String name, String channel) {
-    final text = _prefs.getString(_history);
+    final text = _prefs.getString(_history(kind, name, channel));
     if (text == null) return [];
     try {
       final m = jsonDecode(text) as Map<String, dynamic>;
-      if ((m['kind'], m['name'], m['channel']) != (kind, name, channel)) {
-        return [];
-      }
       return [
         for (final l in m['lines'] as List)
           ((l as List)[0] as String, l[1] as String),
@@ -96,26 +95,13 @@ class Keep {
         ? lines.sublist(lines.length - historyLines)
         : lines;
     return _prefs.setString(
-      _history,
+      _history(kind, name, channel),
       jsonEncode({
-        'kind': kind,
-        'name': name,
-        'channel': channel,
         'lines': [
           for (final (who, text) in kept) [who, text],
         ],
       }),
     );
-  }
-
-  /// Asks the page to open Settings once it has loaded again.
-  Future<void> reopenSettings() => _prefs.setBool(_reopen, true);
-
-  /// Whether the page was asked to open Settings, and forgets it.
-  Future<bool> takeReopenSettings() async {
-    final asked = _prefs.getBool(_reopen) ?? false;
-    if (asked) await _prefs.remove(_reopen);
-    return asked;
   }
 
   Future<void> save(Uint8List key, PeerAddr home) async {

@@ -63,6 +63,27 @@ Future<String?> readServing() async {
   }
 }
 
+const _reopenKey = 'kuri-pub.reopen-settings';
+
+/// Marks this tab to open Settings after it reloads: the tab's session
+/// storage, which survives a reload and no other tab reads.
+void markReopen() {
+  try {
+    web.window.sessionStorage.setItem(_reopenKey, '1');
+  } catch (_) {}
+}
+
+/// Whether this tab was marked to open Settings, clearing the mark.
+bool takeReopen() {
+  try {
+    final marked = web.window.sessionStorage.getItem(_reopenKey) == '1';
+    web.window.sessionStorage.removeItem(_reopenKey);
+    return marked;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Loads the page again: its server now serves the new version.
 void reloadPage() => web.window.location.reload();
 

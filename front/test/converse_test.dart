@@ -5,6 +5,8 @@
 
 import 'dart:typed_data';
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
@@ -32,10 +34,13 @@ void main() {
   late FakeClient depot;
   late Front front;
   late int reloads;
+  // This tab's mark to open Settings after a reload.
+  var marked = false;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     reloads = 0;
+    marked = false;
   });
 
   Future<void> settle(WidgetTester tester) async {
@@ -62,7 +67,13 @@ void main() {
         });
     final front = Front()
       ..reload = (() => reloads++)
-      ..reloadAfter = Duration.zero;
+      ..reloadAfter = Duration.zero
+      ..markReopen = (() => marked = true)
+      ..takeReopen = () {
+        final was = marked;
+        marked = false;
+        return was;
+      };
     await front.openOn(
       Depot(depot),
       builder: builder,
@@ -309,13 +320,51 @@ void main() {
   testWidgets('Settings opens by itself after a reload into a change', (
     tester,
   ) async {
-    await tester.runAsync(() async {
-      await (await keep()).reopenSettings();
-      front = await frontOn(FakeClient({}));
-    });
+    marked = true;
+    await tester.runAsync(() async => front = await frontOn(FakeClient({})));
     await tester.pumpWidget(KuriPub(front: front));
     await tester.pumpAndSettle();
     expect(find.text('Ask for a change'), findsOneWidget);
+  });
+
+  test('a server that stalls answering is not waited for forever', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    front
+      ..servingPatience = const Duration(milliseconds: 20)
+      ..serving = () => Completer<String?>().future;
+    await front.converse('a');
+    await front.conversation!.done;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(reloads, 1);
+  });
+
+  test('Undo while a change waits for the server wins', () async {
+    final stream = FakeStream(golden('chat_live'));
+    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    // The server stays at what the change replaced: the change's wait goes
+    // on, until Undo, which asks for exactly that.
+    front
+      ..servingEvery = const Duration(milliseconds: 1)
+      ..servingPatience = const Duration(milliseconds: 30)
+      ..serving = () async => '1.0';
+    await front.converse('a');
+    await front.conversation!.done;
+    for (var i = 0; i < 20 && front.lastChange == null; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(await front.undo(), isTrue);
+    // Past the change's patience: had it not given up, it would reload too.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(reloads, 1, reason: 'Undo\'s reload only');
+  });
+
+  test('each app and channel keeps its own conversation', () async {
+    final kept = await keep();
+    await kept.setHistory('app', 'page', 'stable', [('you', 'on stable')]);
+    await kept.setHistory('app', 'page', 'beta', [('you', 'on beta')]);
+    expect(kept.history('app', 'page', 'stable'), [('you', 'on stable')]);
+    expect(kept.history('app', 'page', 'beta'), [('you', 'on beta')]);
   });
 
   test('a change the page cannot remember still reloads', () async {
