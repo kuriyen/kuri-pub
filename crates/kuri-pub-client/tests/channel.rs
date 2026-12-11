@@ -130,6 +130,18 @@ async fn it_says_where_stable_points_and_moves_it_back() {
             .await
             .unwrap();
         assert_eq!(found.manifest.version().as_str(), "1.0");
+        // A command written for stable at 1.1 leaves it alone at 1.0.
+        let e = channel(&[s, "app", "page", "stable", "1.1", "--from", "1.1"])
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("stable points to 1.0, not 1.1: left where it is"),
+            "{e}"
+        );
+        let said = channel(&[s, "app", "page", "stable", "1.1", "--from", "1.0"])
+            .await
+            .unwrap();
+        assert_eq!(said, "stable: 1.0 -> 1.1 (seq 4)\n");
         let e = channel(&[s, "app", "page", "stable", "9.9"])
             .await
             .unwrap_err();

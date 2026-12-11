@@ -4,7 +4,7 @@
 //! home machine.
 //!
 //! ```text
-//! kuri-pub-channel STATE KIND NAME CHANNEL [VERSION]
+//! kuri-pub-channel STATE KIND NAME CHANNEL [VERSION [--from VERSION]]
 //! ```
 //!
 //! STATE is a directory of the program's own: its key, `client.key`, and
@@ -12,7 +12,9 @@
 //! ticket left there as `home.ticket`. Without VERSION it says where the
 //! channel points and lists the name's versions, oldest first. With
 //! VERSION it moves the channel there, but only if nobody moved it since
-//! it looked (`expect`), and says from where.
+//! it looked (`expect`), and says from where. With `--from` it moves the
+//! channel only if it points there: a command written for a channel at
+//! one version leaves it alone once someone has moved it on.
 
 use std::path::Path;
 
@@ -31,15 +33,23 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (state, kind, name, channel, to) = match &args[..] {
-        [s, k, n, c] => (s, k, n, c, None),
-        [s, k, n, c, v] => (s, k, n, c, Some(v)),
-        _ => return Err("usage: kuri-pub-channel STATE KIND NAME CHANNEL [VERSION]".into()),
+    let (state, kind, name, channel, to, from) = match &args[..] {
+        [s, k, n, c] => (s, k, n, c, None, None),
+        [s, k, n, c, v] => (s, k, n, c, Some(v), None),
+        [s, k, n, c, v, flag, f] if flag == "--from" => (s, k, n, c, Some(v), Some(f)),
+        _ => {
+            return Err(
+                "usage: kuri-pub-channel STATE KIND NAME CHANNEL [VERSION [--from VERSION]]".into(),
+            );
+        }
     };
     let kind = Kind::new(kind).map_err(|e| e.to_string())?;
     let name = Name::new(name).map_err(|e| e.to_string())?;
     let channel = Channel::new(channel).map_err(|e| e.to_string())?;
     let to = to
+        .map(|v| Version::new(v).map_err(|e| e.to_string()))
+        .transpose()?;
+    let from = from
         .map(|v| Version::new(v).map_err(|e| e.to_string()))
         .transpose()?;
 
@@ -72,7 +82,7 @@ async fn run() -> Result<(), String> {
         .connect(home, kuri_pub::APP)
         .await
         .map_err(|e| format!("reaching {}: {e}", kuri_pub::APP))?);
-    let result = act(&client, &kind, &name, &channel, to.as_ref()).await;
+    let result = act(&client, &kind, &name, &channel, to.as_ref(), from.as_ref()).await;
     node.shutdown().await;
     result
 }
@@ -83,6 +93,7 @@ async fn act(
     name: &Name,
     channel: &Channel,
     to: Option<&Version>,
+    from: Option<&Version>,
 ) -> Result<(), String> {
     let now = match client.on_channel(kind, name, channel).await {
         Ok(found) => Some(found),
@@ -111,6 +122,17 @@ async fn act(
         }
         return Ok(());
     };
+    // The move below passes the seq read here, so this check and the move
+    // are one: a channel moved in between is refused by the depot.
+    if let Some(from) = from {
+        let at = now.as_ref().map(|f| f.manifest.version());
+        if at != Some(from) {
+            return Err(format!(
+                "{channel} points to {}, not {from}: left where it is",
+                at.map_or("nothing", |v| v.as_str())
+            ));
+        }
+    }
     let target = client
         .manifest(kind, name, to)
         .await

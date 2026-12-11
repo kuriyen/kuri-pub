@@ -812,12 +812,17 @@ class Shelf extends ChangeNotifier {
       if (e.fault == FaultCode.denied || e.fault == FaultCode.methodNotFound) {
         // The version is on the depot: an upload would not move a channel,
         // and for a list with a target it would describe another manifest.
-        // kuri-pub-channel moves a channel from wherever it is, so only
-        // the channels still at the old version, asked again now, are
-        // named: one moved by someone else since the page loaded is left.
+        // Each command carries --from the old version, so a channel moved
+        // on by someone else before it is run is left alone. Those already
+        // moved on are not named at all; one that cannot be asked now is
+        // named, --from guarding it, so the notice is not lost.
         for (final channel in [...left]) {
-          final now = await depot.onChannel(list.kind, list.name, channel);
-          if (now == null || now.version != old.version) left.remove(channel);
+          try {
+            final now = await depot.onChannel(list.kind, list.name, channel);
+            if (now == null || now.version != old.version) {
+              left.remove(channel);
+            }
+          } on Object catch (_) {}
         }
         throw PublishFromHome(
           '${list.name} $published is published'
@@ -828,7 +833,7 @@ class Shelf extends ChangeNotifier {
             for (final c in left)
               'kuri-pub-channel STATE ${shellQuote(list.kind)} '
                   '${shellQuote(list.name)} ${shellQuote(c)} '
-                  '${shellQuote(published)}',
+                  '${shellQuote(published)} --from ${shellQuote(old.version)}',
           ].join('\n'),
           how: 'From a machine at home, move it with:',
         );

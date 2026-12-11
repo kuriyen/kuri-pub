@@ -592,6 +592,8 @@ void main() {
           'My BG3',
           'stable',
           '2',
+          '--from',
+          '1',
         ]);
         expect('$refused', isNot(contains('unpack')));
       },
@@ -625,6 +627,8 @@ void main() {
           'My BG3',
           'stable',
           '2',
+          '--from',
+          '1',
         ]);
       },
     );
