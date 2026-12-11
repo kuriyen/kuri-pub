@@ -170,8 +170,11 @@ async function main() {
     // Flutter injects two style elements of its own; their hashes, not
     // 'unsafe-inline'. A Flutter upgrade that changes them fails this run.
     "style-src 'self' 'sha256-cgINIZw4iKgU7zccO2vPeZdQJIMlKEchLZG6hpkP+8k=' 'sha256-2hxujCU6WzSO6ycZznxFKlHE++BDsDuMYXT/O0zl8rM='",
-    "img-src 'self'",
-    `connect-src 'self' ${relay} ws://127.0.0.1:${relayPort}`,
+    // The patch tab's covers come from Nexus's image host, and what it
+    // knows of a mod from Nexus's API, with the person's own key. The run
+    // sets no key, so neither is reached; the policy is the one served.
+    "img-src 'self' https://staticdelivery.nexusmods.com",
+    `connect-src 'self' ${relay} ws://127.0.0.1:${relayPort} https://api.nexusmods.com https://staticdelivery.nexusmods.com`,
     "base-uri 'self'",
     "form-action 'none'",
     "frame-ancestors 'none'",

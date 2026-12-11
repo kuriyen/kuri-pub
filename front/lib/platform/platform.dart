@@ -1,11 +1,13 @@
 // What differs by platform: where the ticket comes from, how Kuri Link's
-// library is loaded, what the server says the app is, reloading, and the
-// harness's hooks. The web is the one platform so far; `platform_web.dart`
+// library is loaded, what the server says the app is, reloading, the
+// harness's hooks, and reaching Nexus, links and files for the patch tab. The web is the one platform so far; `platform_web.dart`
 // replaces this file there.
 
 import 'package:kuri_link/kuri_link.dart' show ExternalLibrary;
 
 import '../front.dart';
+import '../nexus.dart';
+import '../shelf.dart' show PickedArchive;
 
 /// The ticket the front end was opened with: null for none, empty for one
 /// that came damaged.
@@ -37,3 +39,13 @@ bool? readDarkMode() => null;
 
 /// Remembers this browser's choice of theme.
 void writeDarkMode(bool dark) {}
+
+/// Fetches `url` by GET with `headers`, sending no cookie and no referrer.
+Future<Fetched> fetchText(Uri url, Map<String, String> headers) =>
+    throw UnsupportedError('fetching is for the web build, so far');
+
+/// Opens `url` in a new tab, which cannot reach back into this page.
+void openLink(Uri url) {}
+
+/// Asks the person for an archive on their machine; null if they chose none.
+Future<PickedArchive?> pickArchive() async => null;

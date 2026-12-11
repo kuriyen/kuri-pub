@@ -7,7 +7,10 @@ import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 
 import 'depot.dart';
 import 'front.dart';
+import 'nexus.dart';
+import 'patch.dart';
 import 'platform/export.dart';
+import 'shelf.dart';
 import 'wabisabi/theme/typography.dart';
 import 'wabisabi/theme/wab_theme.dart';
 
@@ -28,9 +31,22 @@ Future<void> main() async {
 }
 
 class KuriPub extends StatefulWidget {
-  const KuriPub({super.key, required this.front});
+  const KuriPub({
+    super.key,
+    required this.front,
+    this.shelfFor = _shelfFor,
+    this.hooks = const PatchHooks(openLink: openLink, pickArchive: pickArchive),
+  });
 
   final Front front;
+
+  /// The patch tab's model, on the depot once it is open; a test gives its
+  /// own.
+  final Shelf Function(Depot depot) shelfFor;
+  final PatchHooks hooks;
+
+  static Shelf _shelfFor(Depot depot) =>
+      Shelf(depot, fetch: fetchText, openKeys: NexusKey.open);
 
   @override
   State<KuriPub> createState() => _KuriPubState();
@@ -63,6 +79,8 @@ class _KuriPubState extends State<KuriPub> {
   bool? _dark = readDarkMode();
 
   Front get front => widget.front;
+
+  Shelf? _shelf;
 
   void _toggleDark(bool darkNow) {
     setState(() => _dark = !darkNow);
@@ -131,7 +149,32 @@ class _KuriPubState extends State<KuriPub> {
             ],
           ),
           body: switch (front.phase) {
-            Phase.ready => Browse(front: front),
+            Phase.ready => DefaultTabController(
+              length: 2,
+              child: Column(
+                children: [
+                  const TabBar(
+                    tabs: [
+                      Tab(text: 'Depot'),
+                      Tab(text: 'Patch'),
+                    ],
+                  ),
+                  Expanded(
+                    child: TabBarView(
+                      // Swiping would fight the shelves' own scrolling.
+                      physics: const NeverScrollableScrollPhysics(),
+                      children: [
+                        Browse(front: front),
+                        PatchTab(
+                          shelf: _shelf ??= widget.shelfFor(front.depot),
+                          hooks: widget.hooks,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
             Phase.unpaired || Phase.damagedTicket => const Unpaired(),
             _ => const SizedBox.shrink(),
           },

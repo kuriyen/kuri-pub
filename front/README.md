@@ -58,6 +58,55 @@ can hold.
 Needs Kuri Link 0.4.0: browser tickets, and the Dart bindings built for the
 web.
 
+## The patch tab
+
+Next to the depot's own view, **Patch** shows what the depot holds for each
+game as a shelf of covers: the game is a kind's second segment (`mod.bg3` and
+`bin.bg3` are Baldur's Gate 3), `app` kinds are Apps. Each game's shelf has
+Lists, Mods and Patches (`bin.*`). A name is shown at its `stable` channel's
+version, or else its last published. A list shows its members in its order,
+which is the load order, and delivers either BG3 Mod Manager's archive of
+it (kind `bg3mm`, same name and version, made at home by kuri-pub-bg3mm) or
+each member.
+
+Where each came from is in its manifest's `meta`, which the depot does not
+read:
+
+| Key | Meaning |
+|---|---|
+| `source.url` | The page it came from, for people. Not `source`, which the contract keeps for an origin type. |
+| `nexus.game` | Nexus's name for the game, as in its addresses (`baldursgate3`). |
+| `nexus.mod` | The mod's id on Nexus. |
+| `nexus.file` | Optional: the id of the Nexus file this version was made from, decimal. |
+
+**The Nexus API key is the person's own**, typed into the tab (Nexus key)
+and kept in this origin's local storage. It is sent to `api.nexusmods.com`,
+in the `apikey` header, and nowhere else: never to the depot, into a
+manifest, or to a log. Nexus's API answers any origin, so no server of ours
+stands between. A free account's key is enough: with it, the tab shows each
+mod's picture and summary and checks for updates. Without a key, Nexus is
+never asked, and each item links to its files on Nexus.
+
+**Check for update** reads the mod's files on Nexus. Where the version
+records `nexus.file`, a main file with a greater id is newer (Nexus's ids
+only grow), and that is certain. Without it only the version texts can be
+compared: different texts are shown as a possible update, and the tab says
+it is unsure.
+
+Downloading stays a click on Nexus's own page (**Download on Nexus**): only
+Premium gets download links from the API. The person then picks the
+downloaded `.zip` (**Publish the download…**), and the page publishes it as
+a new version: each file the current version has is taken from the archive
+by its path, or by the end of its path where the archive keeps it in a
+folder; the meta is the current version's, with `nexus.file` set to the file
+picked on Nexus, and dropped when the archive came from elsewhere. Only what
+the depot lacks is uploaded (`has`, `put`, `publish`). The lists that named
+the version replaced can then be published again naming the new one, their
+channels moved from where they were (`set_channel` with `expect`). A `.7z`
+or `.rar` is not read in the page, and a page paired without `has`, `put`
+and `publish` cannot publish: either way the tab says so, and gives the
+`kuri-pub-upload` command that does it from home.
+
 ## Build
 
 ```sh
@@ -73,9 +122,17 @@ an origin of its own, with a policy like the harness's:
 ```
 default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
 style-src 'self' <Flutter's two style hashes, as in harness.mjs>;
-img-src 'self'; connect-src 'self' <the home's relay>; base-uri 'self';
-form-action 'none'; frame-ancestors 'none'
+img-src 'self' https://staticdelivery.nexusmods.com;
+connect-src 'self' <the home's relay> https://api.nexusmods.com
+  https://staticdelivery.nexusmods.com;
+base-uri 'self'; form-action 'none'; frame-ancestors 'none'
 ```
+
+The two Nexus hosts are for the patch tab (below): its API, and the image
+host its covers come from. A cover is fetched first; where the image host
+sends no CORS headers, the browser's own image element draws it, which is
+what `img-src` is for. Without them the tab still works, with initials for
+covers and no checks.
 
 No `'unsafe-eval'`, no `'unsafe-inline'`, and no cross-origin isolation
 headers are needed.

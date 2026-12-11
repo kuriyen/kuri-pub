@@ -107,6 +107,7 @@ class Manifest {
     required this.files,
     required this.deps,
     required this.meta,
+    this.target,
   });
 
   final String kind;
@@ -116,6 +117,9 @@ class Manifest {
   final List<FileEntry> files;
   final List<Dep> deps;
   final Map<String, String> meta;
+
+  /// The platform its files are for, `{os, arch}`; null for any.
+  final Map<String, String>? target;
 
   /// A manifest with no files and some deps names others: delivering it
   /// delivers each (section 2, `files`).
@@ -238,6 +242,13 @@ class Depot {
             in ((m['meta'] ?? const {}) as Map).entries)
           key as String: value as String,
       },
+      target: switch (m['target']) {
+        final Map t => {
+          for (final MapEntry(:key, :value) in t.entries)
+            key as String: value as String,
+        },
+        _ => null,
+      },
     );
   }
 
@@ -283,6 +294,77 @@ class Depot {
             })
             as Map;
     return (previous: r['previous'] as String?, seq: _int(r['seq']));
+  }
+
+  /// Which of `digests` the depot holds, in their order (at most 1024).
+  Future<List<bool>> has(List<Digest> digests) async {
+    final r =
+        await _call('has', {
+              'digests': [for (final d in digests) d.toWire()],
+            })
+            as List;
+    return r.cast<bool>();
+  }
+
+  /// Uploads one blob, `bytes`, whose digest is `digest`: whether the depot
+  /// stored it now (false: it held it already). The depot checks the size
+  /// and the digest, and keeps nothing of a blob that fails them.
+  Future<bool> put(Digest digest, Uint8List bytes) async {
+    final LinkStream s;
+    try {
+      s = await client.open(
+        method: 'put',
+        argsCbor: cbor.encode(
+          CborValue({'digest': digest.toWire(), 'size': bytes.length}),
+        ),
+      );
+    } on LinkError catch (e) {
+      if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);
+      rethrow;
+    }
+    Object? writeFailed;
+    try {
+      const chunk = 256 << 10;
+      for (var at = 0; at < bytes.length; at += chunk) {
+        final end = at + chunk < bytes.length ? at + chunk : bytes.length;
+        await s.write(data: Uint8List.sublistView(bytes, at, end));
+      }
+      await s.finish();
+    } catch (e) {
+      // A blob the depot already holds is answered at once and the rest
+      // is not read: its answer, not the failed write, is the outcome.
+      writeFailed = e;
+    }
+    final reply = BytesBuilder(copy: false);
+    while (true) {
+      final Uint8List part;
+      try {
+        part = await s.read(max: 1 << 16);
+      } catch (_) {
+        if (writeFailed != null) throw writeFailed;
+        rethrow;
+      }
+      if (part.isEmpty) break;
+      reply.add(part);
+    }
+    if (reply.isEmpty) {
+      throw writeFailed ?? const DepotFault('storage', 'no answer to put');
+    }
+    final r = cbor.decode(reply.takeBytes()).toObject() as Map;
+    final error = r['error'];
+    if (error is Map) {
+      throw DepotFault(error['code'] as String, error['detail'] as String);
+    }
+    return r['stored'] as bool;
+  }
+
+  /// Publishes `manifest`, a map as the contract writes it (section 2):
+  /// its digest, and whether it is new.
+  Future<({Digest digest, bool created})> publish(
+    Map<String, Object?> manifest,
+  ) async {
+    final r = await _call('publish', {'manifest': manifest}) as Map;
+    return (digest: Digest.of(r['digest']), created: r['created'] as bool);
   }
 
   /// Copies the versions `manifests` name into the depot's share, and
