@@ -597,6 +597,38 @@ void main() {
       },
     );
 
+    test(
+      'where channels cannot move, one moved since the page loaded is not named',
+      () async {
+        final (shelf, depot, _) = await opened();
+        final camera = shelf.find('mod.bg3', 'Camera')!;
+        final p = await shelf.publishArchive(
+          camera,
+          zip({'Camera.pak': 'camera 1.1'}),
+          version: '1.1',
+        );
+        final list = shelf.find('mod.bg3', 'My BG3')!;
+        // The page saw beta at 1 too; someone has moved it on since.
+        list.channels['beta'] = '1';
+        depot.channels['mod.bg3']!['My BG3']!['beta'] = ('9', 7);
+        depot.denied = {'set_channel'};
+        final refused = await shelf
+            .bumpList(list, p)
+            .then<PublishFromHome?>((_) => null)
+            .catchError((Object e) => e as PublishFromHome);
+        expect(depot.channels['mod.bg3']!['My BG3']!['beta'], ('9', 7));
+        expect(refused!.command.split('\n'), hasLength(1));
+        expect(refused.command, isNot(contains('beta')));
+        expect(await shellArgs(refused.command), [
+          'STATE',
+          'mod.bg3',
+          'My BG3',
+          'stable',
+          '2',
+        ]);
+      },
+    );
+
     test('a list\'s command from home quotes every argument', () async {
       SharedPreferences.setMockInitialValues({});
       final name = 'Better Hotbar 2 (Vova\'s Edition)';

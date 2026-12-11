@@ -812,6 +812,13 @@ class Shelf extends ChangeNotifier {
       if (e.fault == FaultCode.denied || e.fault == FaultCode.methodNotFound) {
         // The version is on the depot: an upload would not move a channel,
         // and for a list with a target it would describe another manifest.
+        // kuri-pub-channel moves a channel from wherever it is, so only
+        // the channels still at the old version, asked again now, are
+        // named: one moved by someone else since the page loaded is left.
+        for (final channel in [...left]) {
+          final now = await depot.onChannel(list.kind, list.name, channel);
+          if (now == null || now.version != old.version) left.remove(channel);
+        }
         throw PublishFromHome(
           '${list.name} $published is published'
           '${moved.isEmpty ? '' : ', and ${moved.join(', ')} moved to it'}'
