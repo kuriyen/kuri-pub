@@ -29,6 +29,10 @@ class MemoryDepot implements LinkClient {
   /// answer again.
   Set<String> failOnce = {};
 
+  /// Fails each call it holds true for, as `failOnce` fails, given the
+  /// method and its arguments.
+  bool Function(String method, Map args)? failWhen;
+
   /// What each delivery placed, `kind/name/version`, in order.
   final List<String> delivered = [];
 
@@ -249,6 +253,9 @@ class MemoryDepot implements LinkClient {
     }
     if (failOnce.remove(method)) _fault('storage', 'the disk is full');
     final args = cbor.decode(argsCbor).toObject() as Map;
+    if (failWhen?.call(method, args) ?? false) {
+      _fault('storage', 'the disk is full');
+    }
     return Uint8List.fromList(cbor.encode(CborValue(_answer(method, args))));
   }
 

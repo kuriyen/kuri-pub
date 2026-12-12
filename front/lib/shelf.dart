@@ -131,12 +131,23 @@ class PublishFromHome implements Exception {
     this.how =
         'From a machine at home, unpack the archive if there is one, '
         'and run:',
+    this.files = const [],
+    this.notes = const [],
   });
   final String why;
+
+  /// One command a line, run in their order.
   final String command;
 
   /// What to do with [command].
   final String how;
+
+  /// The paths the command's DIR has to hold, as the current version has
+  /// them; empty where it names no DIR.
+  final List<String> files;
+
+  /// What the command does not do, that still has to be done.
+  final List<String> notes;
 
   /// Why, when the page's pairing lacks the methods.
   static const notGranted =
@@ -217,6 +228,12 @@ class Shelf extends ChangeNotifier {
   /// A line for the person, after an action.
   String message = '';
   bool messageIsError = false;
+
+  /// Whether this page's pairing may publish, as the depot answered when
+  /// the shelf was loaded; null where it could not be asked. Kuri Link does
+  /// not tell a page its pairing's methods, so an empty `has` asks: the
+  /// gateway refuses a method the pairing lacks whatever its arguments.
+  bool? mayPublish;
 
   /// Nexus with the person's key; null without one.
   Nexus? nexus;
@@ -306,6 +323,7 @@ class Shelf extends ChangeNotifier {
       final key = (await _keyStore).value;
       if (key != null && nexus?.key != key) nexus = Nexus(fetch, key);
       items = await _readDepot();
+      mayPublish = await _askMayPublish();
       final shown = games.keys;
       if (game == null || !shown.contains(game)) {
         game = shown.isEmpty ? null : shown.first;
@@ -317,6 +335,24 @@ class Shelf extends ChangeNotifier {
       notifyListeners();
     }
     unawaited(_askNexus(items));
+  }
+
+  Future<bool?> _askMayPublish() async {
+    try {
+      await depot.has(const []);
+      return true;
+    } on LinkError catch (e) {
+      if (e.fault == FaultCode.denied || e.fault == FaultCode.methodNotFound) {
+        return false;
+      }
+      // Arguments that did not fit: the method was reached. Anything else
+      // (no answer, no back end) says nothing of the pairing.
+      return e.fault == FaultCode.badRequest ? true : null;
+    } on DepotFault {
+      return true;
+    } on Object {
+      return null;
+    }
   }
 
   Future<List<Item>> _readDepot() async {
@@ -501,6 +537,10 @@ class Shelf extends ChangeNotifier {
     if (why != null) {
       throw ArgumentError('"$version" cannot be a version: $why');
     }
+    // Refused before the archive is read, which it would be for nothing.
+    if (mayPublish == false) {
+      throw await fromHome(item, version: version, file: file);
+    }
     final known = await _allVersions(item.kind, item.name);
     if (known.any((v) => v.version == version)) {
       throw StateError(
@@ -560,10 +600,93 @@ class Shelf extends ChangeNotifier {
       return Published(item, version, previous, r.created, lists);
     } on LinkError catch (e) {
       if (e.fault == FaultCode.denied || e.fault == FaultCode.methodNotFound) {
-        throw PublishFromHome(PublishFromHome.notGranted, command);
+        mayPublish = false;
+        notifyListeners();
+        throw await fromHome(item, version: version, file: file);
       }
       rethrow;
     }
+  }
+
+  /// How to publish `item` as `version` from a machine at home, which this
+  /// page's pairing cannot: its files into a folder and the upload, then
+  /// for each list naming the version it replaces, the list's next version
+  /// and the list's channels moved to it. `VERSION` stands in for a version
+  /// not known yet.
+  Future<PublishFromHome> fromHome(
+    Item item, {
+    String version = '',
+    NexusFile? file,
+  }) async {
+    final v = version.isEmpty || badSegment(version) != null
+        ? 'VERSION'
+        : version;
+    final meta = {...item.manifest.meta}..remove('nexus.file');
+    if (file != null) meta['nexus.file'] = '${file.id}';
+    final lines = [uploadCommand(item.kind, item.name, v, meta: meta)];
+    final notes = <String>[];
+    for (final l in listsNaming(item, item.version)) {
+      final old = l.manifest;
+      if (old.target != null) {
+        // kuri-pub-upload writes no target: its list would be another.
+        notes.add(
+          '${l.name} ${l.version} names ${item.name} ${item.version} and '
+          'has a target, which kuri-pub-upload does not write: its next '
+          'version is published another way',
+        );
+        continue;
+      }
+      final known = {
+        for (final k in await _allVersions(l.kind, l.name)) k.version,
+      };
+      var next = nextVersion(l.version);
+      while (known.contains(next)) {
+        next = nextVersion(next);
+      }
+      lines.add(
+        uploadCommand(
+          l.kind,
+          l.name,
+          next,
+          dir: null,
+          meta: old.meta,
+          deps: [
+            for (final d in old.deps)
+              {
+                'kind': d.kind,
+                'name': d.name,
+                'req':
+                    d.kind == item.kind &&
+                        d.name == item.name &&
+                        d.req == item.version
+                    ? v
+                    : d.req,
+              },
+          ],
+        ),
+      );
+      for (final MapEntry(key: channel, value: at) in l.channels.entries) {
+        if (at != l.version) continue;
+        lines.add(
+          'kuri-pub-channel STATE ${shellQuote(l.kind)} '
+          '${shellQuote(l.name)} ${shellQuote(channel)} ${shellQuote(next)} '
+          '--from ${shellQuote(l.version)}',
+        );
+      }
+    }
+    final into = file != null
+        ? 'download ${file.fileName} from Nexus and unpack it so that one '
+              'folder, DIR, holds the files below at these paths'
+        : 'put the new files in one folder, DIR, at the paths below';
+    return PublishFromHome(
+      PublishFromHome.notGranted,
+      lines.join('\n'),
+      how:
+          'From a machine at home, $into, and run'
+          '${v == 'VERSION' ? ' (VERSION is the new version\'s name)' : ''}:',
+      files: [for (final f in item.manifest.files) f.path],
+      notes: notes,
+    );
   }
 
   /// Why `archive` is too large for the page to read, with the command
@@ -586,6 +709,7 @@ class Shelf extends ChangeNotifier {
         version.isEmpty ? 'VERSION' : version,
         meta: meta,
       ),
+      files: [for (final f in item.manifest.files) f.path],
     );
   }
 
@@ -610,6 +734,7 @@ class Shelf extends ChangeNotifier {
         'Only a .zip can be read here, and this is not one (a .7z or .rar '
         'is unpacked at home)',
         command,
+        files: [for (final f in prev.files) f.path],
       );
     }
     final entries = <String, ArchiveFile>{};
@@ -673,6 +798,7 @@ class Shelf extends ChangeNotifier {
               'The archive unpacks to more than ${size(limit)}, '
               'more than the page holds',
               command,
+              files: [for (final f in prev.files) f.path],
             );
           }
           final bytes = Uint8List.fromList(out.getBytes());

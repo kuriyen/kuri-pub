@@ -4,6 +4,7 @@
 // wabisabi's palette (lib/wabisabi/).
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'depot.dart';
 import 'front.dart' show size;
@@ -1074,6 +1075,7 @@ class ItemDialog extends StatefulWidget {
 class _ItemDialogState extends State<ItemDialog> {
   Layout _layout = Layout.tree;
   String? _error;
+  PublishFromHome? _fromHome;
   Published? _published;
   bool _busy = false;
 
@@ -1084,9 +1086,12 @@ class _ItemDialogState extends State<ItemDialog> {
     setState(() {
       _busy = true;
       _error = null;
+      _fromHome = null;
     });
     try {
       await go();
+    } on PublishFromHome catch (e) {
+      if (mounted) setState(() => _fromHome = e);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
@@ -1095,6 +1100,15 @@ class _ItemDialogState extends State<ItemDialog> {
   }
 
   Future<void> _publish({NexusFile? file}) => _run(() async {
+    // A pairing that cannot publish goes to the command at once: no
+    // archive is asked for, nor read, to be refused.
+    if (shelf.mayPublish == false) {
+      throw await shelf.fromHome(
+        item,
+        version: file?.version ?? '',
+        file: file,
+      );
+    }
     final picked = await widget.hooks.pickArchive();
     if (picked == null || !mounted) return;
     final suggested = file?.version ?? item.mod?.version ?? '';
@@ -1241,13 +1255,21 @@ class _ItemDialogState extends State<ItemDialog> {
                     child: TextButton.icon(
                       icon: const Icon(Icons.upload_file, size: 18),
                       onPressed: _busy ? null : () => _publish(),
-                      label: const Text(
-                        'Publish another .zip as a new version… (up to 512 MiB)',
+                      label: Text(
+                        shelf.mayPublish == false
+                            ? 'Publish another version from home…'
+                            : 'Publish another .zip as a new version… '
+                                  '(up to 512 MiB)',
                       ),
                     ),
                   ),
                 ),
               if (_published != null) _afterPublish(context, pad),
+              if (_fromHome != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
+                  child: FromHome(plan: _fromHome!),
+                ),
               if (_error != null)
                 Padding(
                   padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
@@ -1468,7 +1490,11 @@ class _ItemDialogState extends State<ItemDialog> {
                     ),
                     FilledButton(
                       onPressed: _busy ? null : () => _publish(file: f),
-                      child: const Text('Publish the download… (.zip)'),
+                      child: Text(
+                        shelf.mayPublish == false
+                            ? 'Publish it from home…'
+                            : 'Publish the download… (.zip)',
+                      ),
                     ),
                   ],
                 ),
@@ -1610,6 +1636,89 @@ class _ItemDialogState extends State<ItemDialog> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+/// A publish this page will not make, laid out to be made at home: why,
+/// the files the command's folder holds, and the command, to copy.
+class FromHome extends StatefulWidget {
+  const FromHome({super.key, required this.plan});
+
+  final PublishFromHome plan;
+
+  @override
+  State<FromHome> createState() => _FromHomeState();
+}
+
+class _FromHomeState extends State<FromHome> {
+  bool _copied = false;
+
+  @override
+  void didUpdateWidget(FromHome old) {
+    super.didUpdateWidget(old);
+    if (old.plan != widget.plan) _copied = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wab = WabColors.of(context);
+    final text = Theme.of(context).textTheme;
+    final plan = widget.plan;
+    final mono = text.bodySmall?.copyWith(fontFamily: 'WabMono');
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: wab.mutedColor.withValues(alpha: 0.08),
+        border: Border(left: BorderSide(color: wab.mutedColor, width: 3)),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${plan.why}.', style: text.bodyMedium),
+          const SizedBox(height: 6),
+          Text(plan.how, style: text.bodyMedium),
+          if (plan.files.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'DIR holds',
+              style: text.bodySmall?.copyWith(color: wab.hintColor),
+            ),
+            for (final f in plan.files) SelectableText(f, style: mono),
+          ],
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: wab.backgroundColor,
+              border: Border.all(color: wab.lineColor.withValues(alpha: 0.7)),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: SelectableText(plan.command, style: mono),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: Icon(_copied ? Icons.check : Icons.copy, size: 16),
+              label: Text(_copied ? 'Copied' : 'Copy the command'),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: plan.command));
+                if (mounted) setState(() => _copied = true);
+              },
+            ),
+          ),
+          for (final n in plan.notes)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                n,
+                style: text.bodySmall?.copyWith(color: wab.woodyColor),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

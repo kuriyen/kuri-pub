@@ -8,7 +8,8 @@ import 'dart:io' show Process;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:flutter/material.dart' show Dialog, Size;
+import 'package:flutter/material.dart' show Dialog, Size, TextField;
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_pub_front/depot.dart';
 import 'package:kuri_pub_front/front.dart';
@@ -798,6 +799,161 @@ void main() {
       expect(shelf.message, contains('Delivered'));
     });
 
+    test(
+      'a pairing that cannot publish is known on load, and nothing is read',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final depot = home()..denied = {'has', 'put', 'publish', 'set_channel'};
+        final shelf = Shelf(
+          Depot(depot),
+          fetch: FakeNexus().call,
+          openKeys: NexusKey.open,
+        );
+        await shelf.load();
+        expect(shelf.mayPublish, isFalse);
+        expect(depot.asked.where((m) => m == 'has'), hasLength(1));
+
+        final camera = shelf.find('mod.bg3', 'Camera')!;
+        var read = false;
+        // Larger than the page reads, so only the pairing can be the reason.
+        final archive = PickedArchive('download.zip', 900 << 20, () async {
+          read = true;
+          return Uint8List(0);
+        });
+        final refused = await shelf
+            .publishArchive(camera, archive, version: '1.1')
+            .then<PublishFromHome?>((_) => null)
+            .catchError((Object e) => e as PublishFromHome);
+        expect(read, isFalse);
+        expect(depot.asked, isNot(contains('publish')));
+        expect(refused!.why, PublishFromHome.notGranted);
+        expect(refused.files, ['Camera.pak']);
+        final lines = refused.command.split('\n');
+        expect(lines, hasLength(3));
+        expect(lines[0], startsWith('kuri-pub-upload '));
+        expect(await shellArgs(lines[0]), [
+          'STATE',
+          'mod.bg3',
+          'Camera',
+          '1.1',
+          'DIR',
+          '--meta',
+          'source.url',
+          'https://www.nexusmods.com/baldursgate3/mods/100',
+          '--meta',
+          'nexus.game',
+          'baldursgate3',
+          '--meta',
+          'nexus.mod',
+          '100',
+        ]);
+        expect(lines[1], startsWith('kuri-pub-upload '));
+        expect(await shellArgs(lines[1]), [
+          'STATE',
+          'mod.bg3',
+          'My BG3',
+          '2',
+          '--dep',
+          'mod.bg3',
+          'Tooltips',
+          '1.3.0',
+          '--dep',
+          'mod.bg3',
+          'Camera',
+          '1.1',
+        ], reason: 'the list follows, in its order');
+        expect(lines[2], startsWith('kuri-pub-channel '));
+        expect(await shellArgs(lines[2]), [
+          'STATE',
+          'mod.bg3',
+          'My BG3',
+          'stable',
+          '2',
+          '--from',
+          '1',
+        ]);
+      },
+    );
+
+    test('from home, a Nexus file is named, and a version not known is '
+        'VERSION', () async {
+      final (shelf, depot, _) = await opened();
+      final camera = shelf.find('mod.bg3', 'Camera')!;
+      expect(shelf.mayPublish, isTrue);
+      final unknown = await shelf.fromHome(camera);
+      expect(unknown.how, contains('VERSION is the new version'));
+      expect(
+        await shellArgs(unknown.command.split('\n').first),
+        containsAllInOrder(['Camera', 'VERSION', 'DIR']),
+      );
+      final file = NexusFile(
+        id: 501,
+        name: 'Camera',
+        version: '1.2',
+        category: 'MAIN',
+        fileName: 'Camera-100-1-2.zip',
+        sizeKb: 10,
+        uploaded: DateTime.utc(2026, 12, 12),
+      );
+      final known = await shelf.fromHome(camera, version: '1.2', file: file);
+      expect(known.how, contains('Camera-100-1-2.zip'));
+      expect(known.how, isNot(contains('VERSION')));
+      expect(
+        known.command.split('\n').first,
+        contains("--meta 'nexus.file' '501'"),
+      );
+      // A list version an earlier try left is not named again.
+      depot.add({
+        'kind': 'mod.bg3',
+        'name': 'My BG3',
+        'version': '2',
+        'deps': const <Object>[],
+      });
+      final again = await shelf.fromHome(camera, version: '1.2', file: file);
+      expect(await shellArgs(again.command.split('\n')[1]), contains('3'));
+      expect(depot.asked, isNot(contains('publish')));
+    });
+
+    test(
+      'a channel that cannot be asked again is still named, --from guarding it',
+      () async {
+        final (shelf, depot, _) = await opened();
+        final camera = shelf.find('mod.bg3', 'Camera')!;
+        final p = await shelf.publishArchive(
+          camera,
+          zip({'Camera.pak': 'camera 1.1'}),
+          version: '1.1',
+        );
+        final list = shelf.find('mod.bg3', 'My BG3')!;
+        depot.denied = {'set_channel'};
+        // Where a channel points is asked again after the move is refused;
+        // that second asking fails.
+        depot.failWhen = (method, args) =>
+            method == 'manifest' &&
+            args['channel'] != null &&
+            depot.asked.contains('set_channel');
+        final refused = await shelf
+            .bumpList(list, p)
+            .then<PublishFromHome?>((_) => null)
+            .catchError((Object e) => e as PublishFromHome);
+        expect(
+          depot.asked.where((m) => m == 'manifest').length,
+          greaterThan(0),
+        );
+        expect(refused!.why, startsWith('My BG3 2 is published'));
+        expect(refused.command.split('\n'), hasLength(1));
+        expect(await shellArgs(refused.command), [
+          'STATE',
+          'mod.bg3',
+          'My BG3',
+          'stable',
+          '2',
+          '--from',
+          '1',
+        ]);
+      },
+    );
+
     test('the next version of a list', () {
       expect(nextVersion('1'), '2');
       expect(nextVersion('2026.12.9'), '2026.12.10');
@@ -875,4 +1031,122 @@ void main() {
       reason: 'no key, so no check',
     );
   });
+
+  testWidgets('a pairing that cannot publish shows the command to run at '
+      'home, and copies it', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final depot = home()..denied = {'has', 'put', 'publish', 'set_channel'};
+    var picked = 0;
+    final shelf = await _openTab(
+      tester,
+      depot,
+      pick: () async {
+        picked++;
+        return null;
+      },
+    );
+    expect(shelf.mayPublish, isFalse);
+
+    await tester.tap(find.text('Camera').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('up to 512 MiB'), findsNothing);
+    await tester.tap(find.text('Publish another version from home…'));
+    await tester.runAsync(() => pumpEventQueue());
+    await tester.pumpAndSettle();
+
+    expect(picked, 0, reason: 'no archive is asked for, to be refused');
+    expect(depot.asked, isNot(contains('publish')));
+    expect(find.textContaining('does not allow publishing'), findsOneWidget);
+    expect(find.text('Camera.pak'), findsOneWidget);
+    expect(
+      find.textContaining(
+        "kuri-pub-upload STATE 'mod.bg3' 'Camera' "
+        "'VERSION' DIR",
+      ),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Copy the command'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy the command'));
+    await tester.pumpAndSettle();
+    expect(copied, startsWith("kuri-pub-upload STATE 'mod.bg3' 'Camera'"));
+    expect(copied!.split('\n'), hasLength(3));
+    expect(find.text('Copied'), findsOneWidget);
+  });
+
+  testWidgets('a search typed outlives the toolbar\'s change of shape at '
+      '600 px', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await _openTab(tester, home());
+    expect(find.text('Tooltips'), findsWidgets);
+
+    await tester.enterText(find.byType(TextField), 'cam');
+    await tester.pumpAndSettle();
+    expect(find.text('Tooltips'), findsNothing);
+    expect(find.text('Camera'), findsWidgets);
+
+    for (final width in [500.0, 1400.0]) {
+      tester.view.physicalSize = Size(width, 1000);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'cam',
+        reason: 'at $width px',
+      );
+      expect(find.text('Tooltips'), findsNothing, reason: 'at $width px');
+      expect(find.text('Camera'), findsWidgets, reason: 'at $width px');
+    }
+  });
+}
+
+/// The front on `depot`, at the patch tab, its shelf loaded.
+Future<Shelf> _openTab(
+  WidgetTester tester,
+  MemoryDepot depot, {
+  Future<PickedArchive?> Function()? pick,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  final front = Front();
+  await tester.runAsync(() => front.openOn(Depot(depot)));
+  late Shelf shelf;
+  await tester.pumpWidget(
+    KuriPub(
+      front: front,
+      shelfFor: (d) =>
+          shelf = Shelf(d, fetch: FakeNexus().call, openKeys: NexusKey.open),
+      hooks: PatchHooks(
+        openLink: (_) {},
+        pickArchive: pick ?? () async => null,
+      ),
+    ),
+  );
+  await tester.tap(find.text('Patch'));
+  await tester.pumpAndSettle();
+  await tester.runAsync(() async {
+    while (shelf.loading || shelf.items.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  });
+  await tester.pumpAndSettle();
+  return shelf;
 }
