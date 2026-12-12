@@ -828,8 +828,8 @@ void main() {
         expect(depot.asked, isNot(contains('publish')));
         expect(refused!.why, PublishFromHome.notGranted);
         expect(refused.files, ['Camera.pak']);
-        final lines = refused.command.split('\n');
-        expect(lines, hasLength(3));
+        final lines = refused.command.split(' &&\n');
+        expect(lines, hasLength(3), reason: 'each step after the one before');
         expect(lines[0], startsWith('kuri-pub-upload '));
         expect(await shellArgs(lines[0]), [
           'STATE',
@@ -883,7 +883,7 @@ void main() {
       final unknown = await shelf.fromHome(camera);
       expect(unknown.how, contains('VERSION is the new version'));
       expect(
-        await shellArgs(unknown.command.split('\n').first),
+        await shellArgs(unknown.command.split(' &&\n').first),
         containsAllInOrder(['Camera', 'VERSION', 'DIR']),
       );
       final file = NexusFile(
@@ -899,7 +899,7 @@ void main() {
       expect(known.how, contains('Camera-100-1-2.zip'));
       expect(known.how, isNot(contains('VERSION')));
       expect(
-        known.command.split('\n').first,
+        known.command.split(' &&\n').first,
         contains("--meta 'nexus.file' '501'"),
       );
       // A list version an earlier try left is not named again.
@@ -910,7 +910,7 @@ void main() {
         'deps': const <Object>[],
       });
       final again = await shelf.fromHome(camera, version: '1.2', file: file);
-      expect(await shellArgs(again.command.split('\n')[1]), contains('3'));
+      expect(await shellArgs(again.command.split(' &&\n')[1]), contains('3'));
       expect(depot.asked, isNot(contains('publish')));
     });
 
@@ -928,18 +928,20 @@ void main() {
         depot.denied = {'set_channel'};
         // Where a channel points is asked again after the move is refused;
         // that second asking fails.
-        depot.failWhen = (method, args) =>
-            method == 'manifest' &&
-            args['channel'] != null &&
-            depot.asked.contains('set_channel');
+        var rechecked = false;
+        depot.failWhen = (method, args) {
+          final again =
+              method == 'manifest' &&
+              args['channel'] != null &&
+              depot.asked.contains('set_channel');
+          if (again) rechecked = true;
+          return again;
+        };
         final refused = await shelf
             .bumpList(list, p)
             .then<PublishFromHome?>((_) => null)
             .catchError((Object e) => e as PublishFromHome);
-        expect(
-          depot.asked.where((m) => m == 'manifest').length,
-          greaterThan(0),
-        );
+        expect(rechecked, isTrue, reason: 'the channel was asked again');
         expect(refused!.why, startsWith('My BG3 2 is published'));
         expect(refused.command.split('\n'), hasLength(1));
         expect(await shellArgs(refused.command), [

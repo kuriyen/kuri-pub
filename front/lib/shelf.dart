@@ -136,7 +136,8 @@ class PublishFromHome implements Exception {
   });
   final String why;
 
-  /// One command a line, run in their order.
+  /// One command a line, run in their order; where a step needs the one
+  /// before it, the line ends in `&&`.
   final String command;
 
   /// What to do with [command].
@@ -680,7 +681,9 @@ class Shelf extends ChangeNotifier {
         : 'put the new files in one folder, DIR, at the paths below';
     return PublishFromHome(
       PublishFromHome.notGranted,
-      lines.join('\n'),
+      // Each step only once the one before it has worked: a channel moved
+      // after a failed list upload would go to a version someone else made.
+      lines.join(' &&\n'),
       how:
           'From a machine at home, $into, and run'
           '${v == 'VERSION' ? ' (VERSION is the new version\'s name)' : ''}:',
