@@ -914,6 +914,22 @@ void main() {
       expect(depot.asked, isNot(contains('publish')));
     });
 
+    test('from home, a list whose versions cannot be read is a note, and the '
+        'item\'s own upload still stands', () async {
+      final (shelf, depot, _) = await opened();
+      final camera = shelf.find('mod.bg3', 'Camera')!;
+      depot.failWhen = (method, args) =>
+          method == 'versions' && args['name'] == 'My BG3';
+      final plan = await shelf.fromHome(camera, version: '1.2');
+      expect(plan.command.split(' &&\n'), hasLength(1));
+      expect(
+        await shellArgs(plan.command),
+        containsAllInOrder(['Camera', '1.2', 'DIR']),
+      );
+      expect(plan.notes.single, contains('My BG3 1 names Camera'));
+      expect(plan.notes.single, contains('could not be read'));
+    });
+
     test(
       'a channel that cannot be asked again is still named, --from guarding it',
       () async {

@@ -637,9 +637,20 @@ class Shelf extends ChangeNotifier {
         );
         continue;
       }
-      final known = {
-        for (final k in await _allVersions(l.kind, l.name)) k.version,
-      };
+      // A list whose versions cannot be read now is named, not fatal: the
+      // item's own upload still stands, and the person is not left with
+      // only an error.
+      final Set<String> known;
+      try {
+        known = {for (final k in await _allVersions(l.kind, l.name)) k.version};
+      } on Object catch (e) {
+        notes.add(
+          '${l.name} ${l.version} names ${item.name} ${item.version}, but '
+          'its versions could not be read ($e): publish its next version '
+          'once the depot answers',
+        );
+        continue;
+      }
       var next = nextVersion(l.version);
       while (known.contains(next)) {
         next = nextVersion(next);
