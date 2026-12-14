@@ -290,3 +290,45 @@ class Chat {
     await _stream.finish();
   }
 }
+
+/// Asks `builder` to take back its move of `channel` from `from` to `to`,
+/// which left the channel at `expect`: a page's Undo, which a page that may
+/// not move channels itself makes through the builder. Where the channel
+/// stands after. The builder's refusal is a [DepotFault]: `channel_moved`
+/// if the channel moved since, `not_found` if that was not the builder's
+/// last move of it.
+Future<({String? previous, int seq})> undoThrough(
+  LinkClient builder, {
+  required String kind,
+  required String name,
+  required String channel,
+  required String from,
+  required String to,
+  required int expect,
+}) async {
+  final Uint8List reply;
+  try {
+    reply = await builder.call(
+      method: 'undo',
+      argsCbor: cbor.encode(
+        CborValue({
+          'kind': kind,
+          'name': name,
+          'channel': channel,
+          'from': from,
+          'to': to,
+          'expect': expect,
+        }),
+      ),
+    );
+  } on LinkError catch (e) {
+    if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);
+    rethrow;
+  }
+  final r = cbor.decode(reply).toObject() as Map;
+  final seq = r['seq'];
+  return (
+    previous: r['previous'] as String?,
+    seq: seq is BigInt ? seq.toInt() : seq as int,
+  );
+}

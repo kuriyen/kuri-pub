@@ -40,11 +40,14 @@ version (`/.kuri/serving.json`, which the follower writes after it swaps),
 then reloads into it and opens Settings again: the person sees the new
 page, not a version to keep. What was said is kept in the origin's local
 storage, the last 200 lines, so it is still there after the reload. **Undo**, in Settings
-after a change, moves the channel back to the version the change replaced,
-as the builder reported the move (`previous` and `seq`), and only from the
-position the change left it at (`set_channel` with `expect`): a move made
-since, by anyone, is not undone. It is kept with the app and channel it
-was made to, and offered only there. A page paired read-only is refused both by the gateway.
+after a change, asks the builder to move the channel back to the version
+the change replaced, as the builder reported the move (`previous` and
+`seq`): `undo` on `pub-build`, since the page's pairing may not move
+channels itself (docs/builder.md, "Undo"). The builder does it only from
+the position the change left it at, and only for its own last move: a
+move made since, by anyone, is not undone. It is kept with the app and
+channel it was made to, and offered only there. A page paired read-only
+is refused both by the gateway.
 
 The page keeps its key and the home's address in the origin's local storage
 (through `shared_preferences`), so a reload reconnects without a ticket;

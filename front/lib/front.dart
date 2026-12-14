@@ -602,11 +602,17 @@ class Front extends ChangeNotifier {
     if (change == null) return false;
     undoError = null;
     try {
-      await depot.setChannel(
-        change.kind,
-        change.name,
-        change.channel,
-        change.from,
+      // The builder made the change, and only it takes it back: a page's
+      // pairing may not move channels.
+      final builder = _builder ??= await _reachBuilder?.call();
+      if (builder == null) throw StateError('no builder is reachable');
+      await undoThrough(
+        builder,
+        kind: change.kind,
+        name: change.name,
+        channel: change.channel,
+        from: change.to,
+        to: change.from,
         expect: change.seq,
       );
       await _forget(change);
@@ -620,12 +626,15 @@ class Front extends ChangeNotifier {
       if (f.code == 'channel_moved') {
         undoError = 'The app changed since: nothing undone';
         await _forget(change);
+      } else if (f.code == 'not_found') {
+        undoError = 'This change is not the last one made: nothing undone';
+        await _forget(change);
       } else {
         undoError = '$f';
       }
     } catch (e) {
-      // Not the depot's answer: the gateway's refusal (a page paired
-      // read-only), or the connection.
+      // Not the builder's answer: the gateway's refusal (a page paired
+      // without the builder), or the connection.
       undoError = 'Not undone: $e';
     } finally {
       notifyListeners();

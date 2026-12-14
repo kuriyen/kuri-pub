@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'dart:async';
 
+import 'package:cbor/cbor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
@@ -197,32 +198,58 @@ void main() {
 
   const change = Change('app', 'page', 'stable', '1.0', '1.0+p1', 3);
 
-  test('Undo moves the channel back from where the change put it', () async {
-    final front = await frontOn(FakeClient({}));
+  /// A builder that answers `undo` with `reply`.
+  FakeClient answeringUndo(
+    Object reply, {
+    Map<String, Object> streams = const {},
+  }) => FakeClient({'undo': reply}, streams: streams);
+
+  test('Undo asks the builder to take back its move', () async {
+    final builder = answeringUndo(golden('set_channel'));
+    final front = await frontOn(builder);
     await (await keep()).setLastChange(change);
     expect(await front.undo(), isTrue);
-    expect(depot.asked.last.method, 'set_channel');
-    expect(depot.asked.last.args, {
-      'kind': 'app',
-      'name': 'page',
-      'channel': 'stable',
-      'version': '1.0',
-      'expect': 3,
-    });
+    expect(builder.asked.last.method, 'undo');
+    // As the builder reads `undo` (kuri_pub::chat::UndoArgs).
+    expect(
+      builder.asked.last.args,
+      cbor.decode(golden('undo_args')).toObject(),
+    );
+    expect(builder.asked.last.args, containsPair('from', '1.0+p1'));
+    expect(builder.asked.last.args, containsPair('to', '1.0'));
+    // The page moves no channel itself: its pairing may not.
+    expect(depot.asked.where((a) => a.method == 'set_channel'), isEmpty);
     expect(reloads, 1);
     expect(front.lastChange, isNull);
   });
 
+  test('Undo of a move that is not the builder\'s last is let go', () async {
+    final front = await frontOn(
+      answeringUndo(
+        const LinkError(
+          fault: FaultCode.app,
+          message: 'not_found: the builder\'s last move of stable was not it',
+        ),
+      ),
+    );
+    await (await keep()).setLastChange(change);
+    expect(await front.undo(), isFalse);
+    expect(
+      front.undoError,
+      'This change is not the last one made: nothing undone',
+    );
+    expect(reloads, 0);
+    expect(front.lastChange, isNull, reason: 'it would only be refused again');
+  });
+
   test('Undo leaves alone a channel that moved since the change', () async {
     final front = await frontOn(
-      FakeClient({}),
-      on: FakeClient({
-        'kinds': golden('kinds'),
-        'set_channel': const LinkError(
+      answeringUndo(
+        const LinkError(
           fault: FaultCode.app,
           message: 'channel_moved: stable is at 4',
         ),
-      }),
+      ),
     );
     await (await keep()).setLastChange(change);
     expect(await front.undo(), isFalse);
@@ -233,14 +260,12 @@ void main() {
 
   test('Undo that fails otherwise says why, and can be tried again', () async {
     final front = await frontOn(
-      FakeClient({}),
-      on: FakeClient({
-        'kinds': golden('kinds'),
-        'set_channel': const LinkError(
+      answeringUndo(
+        const LinkError(
           fault: FaultCode.denied,
-          message: 'not granted: pub/set_channel',
+          message: 'not granted: pub-build',
         ),
-      }),
+      ),
     );
     await (await keep()).setLastChange(change);
     expect(await front.undo(), isFalse);
@@ -341,7 +366,9 @@ void main() {
 
   test('Undo while a change waits for the server wins', () async {
     final stream = FakeStream(golden('chat_live'));
-    final front = await frontOn(FakeClient({}, streams: {'chat': stream}));
+    final front = await frontOn(
+      answeringUndo(golden('set_channel'), streams: {'chat': stream}),
+    );
     // The server stays at what the change replaced: the change's wait goes
     // on, until Undo, which asks for exactly that.
     front
@@ -383,14 +410,12 @@ void main() {
 
   test('Undo does not forget a newer change another tab kept', () async {
     final front = await frontOn(
-      FakeClient({}),
-      on: FakeClient({
-        'kinds': golden('kinds'),
-        'set_channel': const LinkError(
+      answeringUndo(
+        const LinkError(
           fault: FaultCode.app,
           message: 'channel_moved: stable is at 4',
         ),
-      }),
+      ),
     );
     final kept = await keep();
     await kept.setLastChange(change);
@@ -407,10 +432,12 @@ void main() {
       const Change('app', 'page', 'beta', '1.0', '1.0+p1', 3),
       const Change('app', 'other', 'stable', '1.0', '1.0+p1', 3),
     ]) {
-      final front = await frontOn(FakeClient({}));
+      final builder = answeringUndo(golden('set_channel'));
+      final front = await frontOn(builder);
       await (await keep()).setLastChange(other);
       expect(front.lastChange, isNull, reason: '$other');
       expect(await front.undo(), isFalse);
+      expect(builder.asked, isEmpty);
     }
     expect(depot.asked.where((a) => a.method == 'set_channel'), isEmpty);
   });
