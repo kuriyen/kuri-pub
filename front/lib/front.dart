@@ -96,6 +96,10 @@ class Front extends ChangeNotifier {
   String status = 'Starting…';
   bool statusIsError = false;
 
+  /// What the person should know beyond [status], too long for the bar it
+  /// sits in: why a link did not pair, and what to do. Shown in the page.
+  String? notice;
+
   Connection? _connection;
   Depot? _depot;
   Depot get depot => _depot!;
@@ -199,9 +203,10 @@ class Front extends ChangeNotifier {
   String result = '';
   bool resultIsError = false;
 
-  void _say(String text, {bool error = false}) {
+  void _say(String text, {bool error = false, String? notice}) {
     status = text;
     statusIsError = error;
+    this.notice = notice;
     notifyListeners();
   }
 
@@ -234,9 +239,8 @@ class Front extends ChangeNotifier {
           home = paired;
           await keep.save(mine, paired);
         } else if (key == null || home == null) {
-          final stale = redeemed.stale!;
           phase = Phase.staleTicket;
-          _say(stale, error: true);
+          _say('Not paired', error: true, notice: redeemed.stale);
           return;
         }
         // Paired already: the stale ticket changes nothing, and the page
@@ -286,7 +290,7 @@ class Front extends ChangeNotifier {
     String ticket,
   ) async {
     final slow = Timer(pairingSlow, () {
-      if (phase == Phase.pairing) _say('$_noAnswer…');
+      if (phase == Phase.pairing) _say(status, notice: '$_noAnswer…');
     });
     try {
       return (

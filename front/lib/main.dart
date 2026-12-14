@@ -202,7 +202,8 @@ class _KuriPubState extends State<KuriPub> {
             ),
             Phase.unpaired ||
             Phase.damagedTicket ||
-            Phase.staleTicket => const Unpaired(),
+            Phase.staleTicket => Unpaired(notice: front.notice),
+            Phase.pairing => Pairing(notice: front.notice),
             _ => const SizedBox.shrink(),
           },
         );
@@ -211,18 +212,40 @@ class _KuriPubState extends State<KuriPub> {
   );
 }
 
-class Unpaired extends StatelessWidget {
-  const Unpaired({super.key});
+/// While a link pairs: after a while without an answer, what that may
+/// mean.
+class Pairing extends StatelessWidget {
+  const Pairing({super.key, this.notice});
+
+  final String? notice;
 
   @override
-  Widget build(BuildContext context) => const Padding(
-    padding: EdgeInsets.all(24),
+  Widget build(BuildContext context) =>
+      Padding(padding: const EdgeInsets.all(24), child: Text(notice ?? ''));
+}
+
+class Unpaired extends StatelessWidget {
+  const Unpaired({super.key, this.notice});
+
+  /// Why the link this page was opened with did not pair, if it did not.
+  final String? notice;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(24),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Pair this browser', style: TextStyle(fontSize: 20)),
-        SizedBox(height: 8),
-        Text(
+        if (notice case final notice?) ...[
+          Text(
+            notice,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          const SizedBox(height: 16),
+        ],
+        const Text('Pair this browser', style: TextStyle(fontSize: 20)),
+        const SizedBox(height: 8),
+        const Text(
           'Open this page with a browser ticket after the #, from '
           '`kuri-link-gateway pair browser`. The page reads it and removes it '
           'from the address bar and the history.',
