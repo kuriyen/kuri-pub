@@ -213,6 +213,11 @@ once. It never moves a channel to a version that was not on it just
 before its own move, so `undo` gives a page no way to move a channel that
 it could not already move by asking for a change.
 
+`undo` is not held back by a conversation under way, as a second `chat` is
+(`busy`). An Undo in the middle of one moves the channel back at once; the
+conversation's next move then finds the channel no longer where it left
+it, and is refused (`channel_moved`) rather than made over the Undo.
+
 ## The recipe
 
 `kuri-pub.build`, at the root of a source tree, in TOML:
