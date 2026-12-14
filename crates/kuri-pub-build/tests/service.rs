@@ -576,6 +576,37 @@ async fn undo_takes_back_the_builders_last_move_and_no_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_undo_done_is_done_though_its_record_cannot_be_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        move_channel(&h.look, "stable", "1.0").await;
+        converse(open_on(&h.person, "stable").await.unwrap(), &["one"]).await;
+        let (at, seq) = stable(&h.look).await;
+        assert_eq!(at, "1.0+p1");
+
+        // The builder's state can no longer be written.
+        let state = h.dir.path().join("builder");
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = fs::write(state.join("probe"), b"").is_ok();
+        let undone = undo(&h.person, "1.0+p1", "1.0", seq).await;
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+        if writable {
+            eprintln!("skipped: permissions do not stop this user writing");
+            return;
+        }
+
+        let moved = undone.expect("the channel moved back, so the undo is done");
+        assert_eq!(stable(&h.look).await, ("1.0".into(), moved.seq));
+        // The record stayed, and still nothing is undone twice.
+        let again = undo(&h.person, "1.0+p1", "1.0", seq).await.unwrap_err();
+        assert_eq!(again.code, Code::ChannelMoved, "{again}");
+    })
+    .await
+    .expect("within patience");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_chat_refuses() {
     tokio::time::timeout(PATIENCE, async {
         let h = home().await;
