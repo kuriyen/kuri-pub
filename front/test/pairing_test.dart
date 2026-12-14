@@ -58,6 +58,7 @@ void main() {
     expect(f.statusIsError, isTrue);
     expect(f.notice, contains('10 minutes'));
     expect(f.notice, contains('may be off'));
+    expect(f.notice, isNot(contains('yet')), reason: 'it gave up');
   });
 
   test('a ticket the home refused is named as spent or out of date', () async {

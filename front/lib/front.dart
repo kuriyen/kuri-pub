@@ -274,13 +274,15 @@ class Front extends ChangeNotifier {
     );
   }
 
-  static const _noAnswer =
-      'No answer from the home through its relay yet. A link pairs '
-      'once, within 10 minutes of being made';
+  static const _once = 'A link pairs once, within 10 minutes of being made';
+
+  static const _waiting =
+      'No answer from the home through its relay yet. $_once…';
 
   static const _staleOrOff =
-      '$_noAnswer: if this one is older, or was used already, ask for a '
-      'new one. If it is new, the home may be off.';
+      'No answer from the home through its relay. $_once: if this one is '
+      'older, or was used already, ask for a new one. If it is new, the '
+      'home may be off.';
 
   /// Redeems `ticket` for `key`: the home's address, or, for a ticket
   /// the home refused or never answered, why it is no good, to show.
@@ -290,7 +292,7 @@ class Front extends ChangeNotifier {
     String ticket,
   ) async {
     final slow = Timer(pairingSlow, () {
-      if (phase == Phase.pairing) _say(status, notice: '$_noAnswer…');
+      if (phase == Phase.pairing) _say(status, notice: _waiting);
     });
     try {
       return (
