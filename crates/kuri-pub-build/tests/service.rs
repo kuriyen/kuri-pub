@@ -771,3 +771,26 @@ async fn a_builder_name_serves_its_own_app_and_no_other() {
         .expect("the builder is free");
     converse(io, &[]).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arguments_the_builder_cannot_read_never_reach_another_app() {
+    let h = home().await;
+    // Under its own name, a page that sends its arguments in another shape,
+    // here an array, is refused as the builder refuses them: never served
+    // for another app, and never NotFound there.
+    let text = |s: &str| Value::Text(s.into());
+    let chat = Value::Array(vec![text("app"), text("other"), text("1.0"), Value::Null]);
+    let undo = Value::Array(vec![
+        text("app"),
+        text("other"),
+        text("stable"),
+        text("1.0"),
+        text("0.9"),
+        Value::Integer(1.into()),
+    ]);
+    let chat = h.person.open(chat::CHAT, chat).await.map(|_| ());
+    let undo = h.person.call(chat::UNDO, undo).await.map(|_| ());
+    for refused in [chat, undo] {
+        assert_eq!(fault_of(refused.unwrap_err()).code, Code::BadName);
+    }
+}

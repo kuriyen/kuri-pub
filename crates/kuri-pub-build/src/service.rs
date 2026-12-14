@@ -21,7 +21,6 @@ use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value
 use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message, UndoArgs};
 use kuri_pub::methods::SetChannelReply;
 use kuri_pub::{Channel, Code, Fault, Kind, Manifest, Name, Origin, Version};
-use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
@@ -302,30 +301,26 @@ pub struct ServedFor {
     app: Option<(Kind, Name)>,
 }
 
-/// The app a `chat` or `undo` is about, whichever of the two it is.
-#[derive(Deserialize)]
-struct About {
-    kind: Kind,
-    name: Name,
-}
-
 impl ServedFor {
     fn check(&self, method: &str, args: &Value) -> Result<(), AppError> {
         let Some((kind, name)) = &self.app else {
             return Ok(());
         };
-        if method != chat::CHAT && method != chat::UNDO {
-            return Ok(());
-        }
-        // Arguments that do not even name an app are the builder's to
-        // refuse, with the fault it gives for them.
-        let Ok(about) = args.deserialized::<About>() else {
+        // Read as the builder reads them, with the same type: arguments
+        // this cannot read, the builder cannot either, and it refuses them
+        // with the fault it gives for them. A narrower reading here would
+        // let through what it fails to read and the builder reads.
+        let about = match method {
+            chat::CHAT => args.deserialized::<ChatArgs>().map(|a| (a.kind, a.name)),
+            chat::UNDO => args.deserialized::<UndoArgs>().map(|a| (a.kind, a.name)),
+            _ => return Ok(()),
+        };
+        let Ok((asked_kind, asked_name)) = about else {
             return Ok(());
         };
-        if (&about.kind, &about.name) != (kind, name) {
+        if (&asked_kind, &asked_name) != (kind, name) {
             return Err(AppError::BadArgs(format!(
-                "this builder serves {kind}/{name} here, not {}/{}",
-                about.kind, about.name
+                "this builder serves {kind}/{name} here, not {asked_kind}/{asked_name}"
             )));
         }
         Ok(())
