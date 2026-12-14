@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ciborium::Value;
-use kuri_pub::chat::{Event, Message};
+use kuri_pub::chat::{Event, Message, UndoArgs};
 use kuri_pub::methods::{
     ChannelPointer, DeliverReply, Delivered, KindCount, ListItem, ListPage, ManifestReply,
     SetChannelReply, VersionItem, VersionsPage,
 };
-use kuri_pub::{Dep, Digest, Kind, ManifestBuilder, Name, Version, cbor};
+use kuri_pub::{Channel, Dep, Digest, Kind, ManifestBuilder, Name, Version, cbor};
 use serde::Serialize;
 
 fn golden(name: &str, reply: &impl Serialize) {
@@ -226,6 +226,23 @@ fn set_channel() {
         &SetChannelReply {
             previous: Some("1.0".into()),
             seq: 3,
+        },
+    );
+}
+
+/// What a page sends the builder to take back a change (`undo`): not a
+/// reply, but kept the same way, since the page encodes it by hand.
+#[test]
+fn undo_args() {
+    golden(
+        "undo_args",
+        &UndoArgs {
+            kind: Kind::new("app").unwrap(),
+            name: Name::new("page").unwrap(),
+            channel: Channel::new("stable").unwrap(),
+            from: Version::new("1.0+p1").unwrap(),
+            to: Version::new("1.0").unwrap(),
+            expect: 3,
         },
     );
 }

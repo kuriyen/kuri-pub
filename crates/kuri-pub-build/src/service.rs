@@ -1,6 +1,8 @@
-//! The Kuri Link app `pub-build` (builder.md, "The conversation"): one
-//! method, `chat`, opened on a channel an app follows or on one version. The person's words come in; the
-//! agent's words, progress, and each candidate or failure go out.
+//! The Kuri Link app `pub-build` (builder.md, "The conversation"): the
+//! method `chat`, opened on a channel an app follows or on one version. The
+//! person's words come in; the agent's words, progress, and each candidate
+//! or failure go out. And `undo`, a call that takes back the builder's last
+//! move of a channel, for a page that may not move channels itself.
 //!
 //! A conversation is three tasks: one reads the person's words, one works
 //! through them in order, and one writes the events. Through a relay and a
@@ -15,14 +17,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
-use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message};
+use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message, UndoArgs};
 use kuri_pub::methods::SetChannelReply;
-use kuri_pub::{Channel, Code, Fault, Manifest, Origin};
+use kuri_pub::{Channel, Code, Fault, Manifest, Origin, Version};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::blobs::Blobs;
 use crate::candidate::next_version;
+use crate::ledger::{Ledger, Moved};
 use crate::work::{Agent, Outcome, Sandbox, Work};
 use kuri_pub_client::Pub as Depot;
 
@@ -59,6 +62,7 @@ struct Inner {
     depot: Mutex<Option<Depot>>,
     busy: AtomicBool,
     opened: AtomicU64,
+    ledger: Ledger,
 }
 
 fn failed(f: Fault) -> AppError {
@@ -86,12 +90,14 @@ impl Builder {
     /// A builder with no depot yet: it refuses every conversation with
     /// `storage` until [`Builder::reach`] hands it one.
     pub fn new(settings: Settings) -> Builder {
+        let ledger = Ledger::new(&settings.state);
         Builder {
             inner: Arc::new(Inner {
                 settings,
                 depot: Mutex::new(None),
                 busy: AtomicBool::new(false),
                 opened: AtomicU64::new(0),
+                ledger,
             }),
         }
     }
@@ -108,6 +114,44 @@ impl Builder {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or_else(|| Fault::new(Code::Storage, "this builder has not reached a depot yet"))
+    }
+
+    /// `undo`: moves the channel back, if `args` name the builder's own last
+    /// move of it and the channel still stands where that move left it.
+    /// Any other move, or a channel moved since, is refused.
+    async fn undo(&self, args: Value) -> Result<SetChannelReply, Fault> {
+        let args: UndoArgs = args
+            .deserialized()
+            .map_err(|e| Fault::new(Code::BadName, format!("undo: {e}")))?;
+        let depot = self.depot()?;
+        let ledger = &self.inner.ledger;
+        let storage = |e: std::io::Error| Fault::new(Code::Storage, format!("undo: {e}"));
+        let named = Moved {
+            to: args.from.clone(),
+            replaced: args.to.clone(),
+            seq: args.expect,
+        };
+        if ledger
+            .last(&args.kind, &args.name, &args.channel)
+            .map_err(storage)?
+            != Some(named.clone())
+        {
+            return Err(Fault::new(
+                Code::NotFound,
+                format!(
+                    "the builder's last move of {} was not {} to {} at {}",
+                    args.channel, args.to, args.from, args.expect
+                ),
+            ));
+        }
+        let back = depot.manifest(&args.kind, &args.name, &args.to).await?;
+        let moved = depot
+            .set_channel(&back, &args.channel, Some(args.expect))
+            .await?;
+        ledger
+            .forget(&args.kind, &args.name, &args.channel, &named)
+            .map_err(storage)?;
+        Ok(moved)
     }
 
     /// Everything `chat` checks before it accepts: the base, that it can
@@ -199,9 +243,15 @@ impl Service for Builder {
         self: Arc<Self>,
         _caller: Caller,
         method: String,
-        _args: Value,
+        args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
-        Box::pin(async move { Err(AppError::NoSuchMethod(method)) })
+        Box::pin(async move {
+            if method != chat::UNDO {
+                return Err(AppError::NoSuchMethod(method));
+            }
+            let moved = self.undo(args).await.map_err(failed)?;
+            Value::serialized(&moved).map_err(|e| AppError::Failed(e.to_string()))
+        })
     }
 
     fn accept_open(
@@ -223,7 +273,7 @@ impl Service for Builder {
     }
 
     fn method_names(&self) -> Vec<String> {
-        vec![chat::CHAT.to_owned()]
+        vec![chat::CHAT.to_owned(), chat::UNDO.to_owned()]
     }
 }
 
@@ -354,6 +404,12 @@ async fn work_through(
                         if moves.expect.is_some() {
                             moves.expect = Some(moved.seq);
                         }
+                        let kept = keep_for_undo(&inner.ledger, &made.manifest, &moves, &moved);
+                        if let Err(e) = kept {
+                            let _ = events.send(Event::Step(format!(
+                                "this change cannot be undone from the page: {e}"
+                            )));
+                        }
                         let _ = events.send(
                             Event::candidate(
                                 made.manifest.version(),
@@ -381,6 +437,27 @@ async fn work_through(
             }
         }
     }
+}
+
+/// Keeps a move the builder just made as the channel's last, for `undo`.
+/// A move that replaced nothing leaves nothing to go back to.
+fn keep_for_undo(
+    ledger: &Ledger,
+    to: &Manifest,
+    moves: &Moves,
+    moved: &SetChannelReply,
+) -> std::io::Result<()> {
+    let replaced = moved.previous.as_deref().and_then(|v| Version::new(v).ok());
+    ledger.record(
+        to.kind(),
+        to.name(),
+        &moves.channel,
+        replaced.map(|replaced| Moved {
+            to: to.version().clone(),
+            replaced,
+            seq: moved.seq,
+        }),
+    )
 }
 
 async fn publish(

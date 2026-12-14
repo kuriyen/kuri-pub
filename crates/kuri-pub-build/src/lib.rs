@@ -13,6 +13,7 @@ pub mod candidate;
 #[cfg(unix)]
 pub mod config;
 pub mod diff;
+pub mod ledger;
 pub mod proc;
 #[cfg(unix)]
 pub mod proxy;

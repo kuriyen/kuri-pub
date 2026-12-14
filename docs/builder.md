@@ -164,7 +164,7 @@ front end would: `preview`, and `versions` of the app.
   conversation opened on a version. One opened on a channel, as this
   repository's front end now opens it from its settings, has no such step:
   the result moves the channel the app follows, and Undo moves it back
-  (front/README.md).
+  (Undo, below).
 - Whatever serves an app (a page's web server, an installer) follows a
   channel, so `preview` can be looked at before `stable` moves.
 
@@ -185,6 +185,24 @@ served as an untrusted page:
    what the agent can change. The header limits `connect-src` to the
    home's relay. Once a candidate is kept it holds the page's key, and this
    header is what still stands between that key and anywhere else.
+
+## Undo
+
+A page whose pairing may not move channels takes a change back through the
+builder: `undo`, a call on `pub-build`, with the move named whole,
+`{kind, name, channel, from, to, expect}`: the channel moved from `to` to
+`from`, which left it at `expect`. The builder moves it back only if
+
+- that was its own last move of that channel, which it keeps on disk with
+  the version it replaced and the position after (a page undoes after it
+  has reloaded, and the builder may have restarted in between); and
+- the channel still stands at `expect` (`set_channel` with `expect`), so a
+  move made since, by anyone, is not undone.
+
+It answers as `set_channel` does, and forgets the move: a move is undone
+once. It never moves a channel to a version that was not on it just
+before its own move, so `undo` gives a page no way to move a channel that
+it could not already move by asking for a change.
 
 ## The recipe
 
@@ -220,3 +238,5 @@ conversation opens. Its own:
 - `not_patchable`: the version's origin is neither `build` nor `patch`, or
   the next candidate's version would pass 64 bytes.
 - `busy`: the builder holds one conversation at a time.
+- From `undo`: `not_found`, the move named is not the builder's last move
+  of that channel; and `channel_moved`, the channel moved since.

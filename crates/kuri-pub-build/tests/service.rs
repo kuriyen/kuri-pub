@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kuri_link::{Allowlist, CallError, Client, Duplex, Node, NodeKey, Relays, Value};
-use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
+use kuri_pub::chat::{self, ChatArgs, Event, Items, Message, UndoArgs};
 use kuri_pub::methods::{
     self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult, SetChannelArgs,
+    SetChannelReply,
 };
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, ManifestBuilder, Name, Origin, PatchRecord, Version,
@@ -491,6 +492,84 @@ async fn a_conversation_on_a_channel_moves_that_channel() {
             manifest_at(&h.look, Some("1.0+p2+p1"), None).await.version,
             "1.0+p2+p1"
         );
+    })
+    .await
+    .expect("within patience");
+}
+
+/// Asks the builder to take back its move of `stable` from `from` to `to`
+/// at `expect`.
+async fn undo(
+    person: &Client,
+    from: &str,
+    to: &str,
+    expect: u64,
+) -> Result<SetChannelReply, Fault> {
+    let args = UndoArgs {
+        kind: kind(),
+        name: name(),
+        channel: Channel::new("stable").unwrap(),
+        from: Version::new(from).unwrap(),
+        to: Version::new(to).unwrap(),
+        expect,
+    };
+    person
+        .call(chat::UNDO, Value::serialized(&args).unwrap())
+        .await
+        .map(|v| v.deserialized().unwrap())
+        .map_err(fault_of)
+}
+
+/// Where `stable` stands: its version and position.
+async fn stable(look: &Client) -> (String, u64) {
+    let found = manifest_at(look, None, Some("stable")).await;
+    (found.version.to_string(), found.seq.unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_takes_back_the_builders_last_move_and_no_other() {
+    tokio::time::timeout(PATIENCE, async {
+        let h = home().await;
+        move_channel(&h.look, "stable", "1.0").await;
+        let (_, before) = stable(&h.look).await;
+        converse(open_on(&h.person, "stable").await.unwrap(), &["one", "two"]).await;
+        let (at, seq) = stable(&h.look).await;
+        assert_eq!(at, "1.0+p2");
+
+        // Not its last move: the first one, and a move it never made.
+        for (from, to, expect) in [("1.0+p1", "1.0", seq - 1), ("1.0+p2", "1.0", seq)] {
+            let refused = undo(&h.person, from, to, expect).await.unwrap_err();
+            assert_eq!(refused.code, Code::NotFound, "{refused}");
+        }
+        assert_eq!(stable(&h.look).await, (at.clone(), seq));
+
+        // Its last move: back to what that move replaced, once.
+        let moved = undo(&h.person, "1.0+p2", "1.0+p1", seq).await.unwrap();
+        assert_eq!(moved.previous.as_deref(), Some("1.0+p2"));
+        assert_eq!(stable(&h.look).await, ("1.0+p1".into(), moved.seq));
+        let again = undo(&h.person, "1.0+p2", "1.0+p1", seq).await.unwrap_err();
+        assert_eq!(again.code, Code::NotFound, "{again}");
+        assert!(before < seq);
+
+        // A later conversation's move is the one kept, on disk.
+        let io = when_free(|| open_on(&h.person, "stable")).await;
+        converse(io, &["three"]).await;
+        let (at, seq) = stable(&h.look).await;
+        let ledger = kuri_pub_build::ledger::Ledger::new(&h.dir.path().join("builder"));
+        let last = ledger
+            .last(&kind(), &name(), &Channel::new("stable").unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!((last.to.to_string(), last.seq), (at.clone(), seq));
+
+        // Someone else moved the channel since: nothing is undone, and the
+        // channel stays where they put it.
+        move_channel(&h.look, "stable", "1.0").await;
+        let moved_on = undo(&h.person, &at, &last.replaced.to_string(), seq)
+            .await
+            .unwrap_err();
+        assert_eq!(moved_on.code, Code::ChannelMoved, "{moved_on}");
+        assert_eq!(stable(&h.look).await.0, "1.0");
     })
     .await
     .expect("within patience");

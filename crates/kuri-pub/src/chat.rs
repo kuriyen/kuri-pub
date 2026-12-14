@@ -27,6 +27,12 @@ pub const APP: &str = "pub-build";
 /// The method that opens a conversation: `open`, with [`ChatArgs`].
 pub const CHAT: &str = "chat";
 
+/// The method that takes back the builder's last move of a channel:
+/// `call`, with [`UndoArgs`], answered as `set_channel` is
+/// ([`SetChannelReply`](crate::methods::SetChannelReply)). A page that
+/// may not move channels itself undoes its change through this.
+pub const UNDO: &str = "undo";
+
 /// The largest item, encoded, in either direction.
 pub const MAX_ITEM: usize = 64 * 1024;
 
@@ -53,6 +59,26 @@ pub struct ChatArgs {
     /// The channel whose version to change, and which then moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<Channel>,
+}
+
+/// The arguments of [`UNDO`]: a move the builder made, named whole. The
+/// builder moves `channel` from `from` back to `to` only if that was its
+/// own last move of it, and the channel still stands at `expect`, where
+/// that move left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoArgs {
+    /// The app's kind.
+    pub kind: Kind,
+    /// The app's name.
+    pub name: Name,
+    /// The channel moved.
+    pub channel: Channel,
+    /// The version the builder moved it to.
+    pub from: Version,
+    /// The version that move replaced, to go back to.
+    pub to: Version,
+    /// The channel's position after the move.
+    pub expect: u64,
 }
 
 /// What a conversation's [`ChatArgs`] name as its base.
