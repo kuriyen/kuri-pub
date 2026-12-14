@@ -39,6 +39,16 @@ async fn main() {
     }
 }
 
+/// The packed tree in STATE, removed however the run ends. It is named
+/// for this process, so two runs on one STATE do not pack into one file.
+struct Packed(PathBuf);
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [state, kind, name, version, tree_dir, out] = &args[..] else {
@@ -54,10 +64,10 @@ async fn run() -> Result<(), String> {
 
     // Everything is read and hashed before the depot is reached, so a tree
     // that cannot be packed publishes nothing.
-    let packed = state.join("publish.tar");
-    let source = pack(tree_dir, &packed)?;
+    let packed = Packed(state.join(format!("publish-{}.tar", std::process::id())));
+    let source = pack(tree_dir, &packed.0)?;
     let files = outputs(out)?;
-    let mut paths: Vec<(Digest, PathBuf)> = vec![(source.clone(), packed.clone())];
+    let mut paths: Vec<(Digest, PathBuf)> = vec![(source.clone(), packed.0.clone())];
     let mut m = ManifestBuilder::new(&kind, &name, &version).origin(&Origin::Build {
         source: source.clone(),
     });
@@ -112,7 +122,7 @@ async fn run() -> Result<(), String> {
     }
     .await;
     node.shutdown().await;
-    let _ = std::fs::remove_file(&packed);
+    drop(packed);
     result?;
     println!(
         "{kind}/{name} {version}: {} ({} files, source {source})",

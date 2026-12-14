@@ -101,14 +101,21 @@ async fn it_publishes_a_base_with_its_source() {
             .await
             .unwrap_err();
         assert!(e.contains("no files to publish"), "{e}");
+        // Packed before the outputs were read, and removed all the same.
+        assert_eq!(
+            tars(&state),
+            Vec::<String>::new(),
+            "a failed run leaves no tree"
+        );
         assert!(state.join("home.ticket").exists());
 
         let said = publish(&[s, "app", "page", "1.0", t, o]).await.unwrap();
         assert!(said.starts_with("app/page 1.0: "), "{said}");
         assert!(said.contains("(2 files, source sha256:"), "{said}");
         assert!(!state.join("home.ticket").exists());
-        assert!(
-            !state.join("publish.tar").exists(),
+        assert_eq!(
+            tars(&state),
+            Vec::<String>::new(),
             "the packed tree is removed"
         );
         // Once more is the same version, and fine.
@@ -150,4 +157,13 @@ async fn it_publishes_a_base_with_its_source() {
     })
     .await
     .expect("within a minute");
+}
+
+/// The packed trees left in STATE.
+fn tars(state: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".tar"))
+        .collect()
 }
