@@ -341,14 +341,29 @@ class Shelf extends ChangeNotifier {
   /// Whether this page's pairing may publish: true, false, or null where
   /// the depot did not answer. Kuri Link tells a page nothing of its
   /// pairing, so this asks the gateway, which refuses a method the pairing
-  /// lacks before it reads the arguments. `has` alone is no answer, since a
-  /// read-only pairing holds it too; `publish` with a manifest the depot
-  /// must refuse is, and records nothing.
+  /// lacks before it reads the arguments. Publishing takes `has`, `put` and
+  /// `publish`, and `has` alone is no answer, since a read-only pairing
+  /// holds it too. So each is asked with arguments the depot must refuse,
+  /// and nothing is recorded: no digests; an empty blob under a digest no
+  /// bytes hash to, which the depot keeps nothing of; an empty manifest.
   Future<bool?> _askMayPublish() async {
-    final has = await _reaches(() => depot.has(const []));
-    if (has != true) return has;
-    return _reaches(() => depot.publish(const {}));
+    for (final ask in <Future<Object?> Function()>[
+      () => depot.has(const []),
+      () => depot.put(_noBlob, Uint8List(0)),
+      () => depot.publish(const {}),
+    ]) {
+      final reached = await _reaches(ask);
+      if (reached != true) return reached;
+    }
+    return true;
   }
+
+  /// A digest of no content: the depot cannot hold it, so a `put` under it
+  /// is refused at the end for its bytes.
+  static const _noBlob = Digest(
+    'sha256',
+    '0000000000000000000000000000000000000000000000000000000000000000',
+  );
 
   /// Whether the gateway let `ask` through to the depot.
   Future<bool?> _reaches(Future<Object?> Function() ask) async {

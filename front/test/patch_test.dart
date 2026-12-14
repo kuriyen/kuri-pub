@@ -722,6 +722,7 @@ void main() {
     test('a file too large is refused unread, a bomb as it unpacks', () async {
       final (shelf, depot, _) = await opened();
       final camera = shelf.find('mod.bg3', 'Camera')!;
+      final puts = depot.asked.where((m) => m == 'put').length;
       var read = false;
       await expectLater(
         shelf.publishArchive(
@@ -756,7 +757,11 @@ void main() {
           ),
         ),
       );
-      expect(depot.asked, isNot(contains('put')));
+      expect(
+        depot.asked.where((m) => m == 'put'),
+        hasLength(puts),
+        reason: 'nothing uploaded past the probe on load',
+      );
     });
 
     test('a path is taken exactly, or from exactly one folder', () async {
@@ -821,6 +826,18 @@ void main() {
       expect(shelf.message, contains('Delivered'));
     });
 
+    test('a pairing that may publish but not put cannot publish', () async {
+      SharedPreferences.setMockInitialValues({});
+      final depot = home()..denied = {'put'};
+      final shelf = Shelf(
+        Depot(depot),
+        fetch: FakeNexus().call,
+        openKeys: NexusKey.open,
+      );
+      await shelf.load();
+      expect(shelf.mayPublish, isFalse);
+    });
+
     test('a read-only pairing that holds has still cannot publish', () async {
       SharedPreferences.setMockInitialValues({});
       // front/README.md's read-only pairing: has, but no put or publish.
@@ -849,6 +866,7 @@ void main() {
         expect(shelf.mayPublish, isTrue);
         expect(depot.asked.where((m) => m == 'publish'), hasLength(1));
         expect(depot.published, isEmpty);
+        expect(depot.blobs.keys, isNot(contains(startsWith('0000'))));
       },
     );
 
