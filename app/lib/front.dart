@@ -162,6 +162,10 @@ class Front extends ChangeNotifier {
 
   Keep? _keep;
 
+  /// Which ticket is the latest the page tried: a late answer to an
+  /// earlier one is not taken.
+  int _pairings = 0;
+
   /// The last change made from this page to this app, which Undo takes
   /// back; null if it was made to another app or channel.
   Change? get lastChange {
@@ -234,23 +238,28 @@ class Front extends ChangeNotifier {
         return;
       }
       if (ticket != null) {
+        final attempt = ++_pairings;
         phase = Phase.pairing;
         _say('Pairing through the home\'s relay…');
         final mine = key ?? newKey();
-        final ({PeerAddr? home, String? stale}) redeemed;
+        final ({PeerAddr? home, String? stale, Future<PeerAddr>? late})
+        redeemed;
         try {
           redeemed = await _redeem(mine, ticket);
         } on DamagedTicket {
           _damaged();
           return;
         }
-        if (redeemed case (home: final PeerAddr paired, stale: _)) {
+        if (redeemed case (home: final PeerAddr paired, stale: _, late: _)) {
           key = mine;
           home = paired;
           await keep.save(mine, paired);
         } else if (key == null || home == null) {
           phase = Phase.staleTicket;
           _say('Not paired', error: true, notice: redeemed.stale);
+          if (redeemed.late case final late?) {
+            unawaited(_takeLate(attempt, mine, late));
+          }
           return;
         }
         // Paired already: the stale ticket changes nothing, and the page
@@ -261,19 +270,53 @@ class Front extends ChangeNotifier {
         _say('Not paired');
         return;
       }
-      phase = Phase.connecting;
-      _say('Connecting…');
-      _connection = await connectWith(key, home);
-      _depot = _connection!.depot;
-      _reachBuilder = _connection!.builder;
-      reachLibrary = _connection!.library;
-      phase = Phase.ready;
-      _say('Connected');
-      await showKinds();
+      await _connect(key, home);
     } catch (e) {
       phase = Phase.failed;
       _say('$e', error: true);
       rethrow;
+    }
+  }
+
+  Future<void> _connect(Uint8List key, PeerAddr home) async {
+    phase = Phase.connecting;
+    _say('Connecting…');
+    _connection = await connectWith(key, home);
+    _depot = _connection!.depot;
+    _reachBuilder = _connection!.builder;
+    reachLibrary = _connection!.library;
+    phase = Phase.ready;
+    _say('Connected');
+    await showKinds();
+  }
+
+  /// A pairing the page gave up on that the home answers after all. The
+  /// ticket is spent by then, so the page keeps what it paired and goes
+  /// on as if it had come in time, unless it has moved on since: another
+  /// ticket tried here, or a pairing kept since by this tab or another
+  /// (opening a new link in a new tab is the usual next step), stands.
+  Future<void> _takeLate(
+    int attempt,
+    Uint8List key,
+    Future<PeerAddr> late,
+  ) async {
+    final PeerAddr home;
+    try {
+      home = await late;
+    } catch (_) {
+      return;
+    }
+    bool current() => attempt == _pairings && phase == Phase.staleTicket;
+    if (!current()) return;
+    final keep = _keep!;
+    try {
+      await keep.reload();
+      if (!current() || keep.home != null) return;
+      await keep.save(key, home);
+      await _connect(key, home);
+    } catch (e) {
+      phase = Phase.failed;
+      _say('$e', error: true);
     }
   }
 
@@ -296,22 +339,26 @@ class Front extends ChangeNotifier {
       'home may be off.';
 
   /// Redeems `ticket` for `key`: the home's address, or, for a ticket
-  /// the home refused or never answered, why it is no good, to show.
-  /// Other errors go up as they are.
-  Future<({PeerAddr? home, String? stale})> _redeem(
+  /// the home refused or never answered, why it is no good, to show, and
+  /// the pairing still under way if it was only given up on. Other errors
+  /// go up as they are.
+  Future<({PeerAddr? home, String? stale, Future<PeerAddr>? late})> _redeem(
     Uint8List key,
     String ticket,
   ) async {
     final slow = Timer(pairingSlow, () {
       if (phase == Phase.pairing) _say(status, notice: _waiting);
     });
+    // Future.sync: a pairing that throws at once is caught below as well.
+    final attempt = Future.sync(() => pairWith(key, ticket));
     try {
       return (
-        home: await pairWith(key, ticket).timeout(pairingPatience),
+        home: await attempt.timeout(pairingPatience),
         stale: null,
+        late: null,
       );
     } on TimeoutException {
-      return (home: null, stale: _staleOrOff);
+      return (home: null, stale: _staleOrOff, late: attempt);
     } on LinkError catch (e) {
       if (e.fault == FaultCode.denied) {
         return (
@@ -319,12 +366,15 @@ class Front extends ChangeNotifier {
           stale:
               'The home refused this link: it was used already, is more '
               'than 10 minutes old, or was withdrawn. Ask for a new one.',
+          late: null,
         );
       }
       // Never answered (no way through, or a stream that broke): the same,
       // to the person, as running out of patience. The text was read as a
       // ticket before, so it is not a damaged one.
-      if (e.fault == null) return (home: null, stale: _staleOrOff);
+      if (e.fault == null) {
+        return (home: null, stale: _staleOrOff, late: null);
+      }
       rethrow;
     } finally {
       slow.cancel();

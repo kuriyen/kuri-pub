@@ -25,6 +25,9 @@ class Keep {
   static Future<Keep> open() async =>
       Keep(await SharedPreferences.getInstance());
 
+  /// Reads again what another tab of this page may have kept since.
+  Future<void> reload() => _prefs.reload();
+
   Uint8List? get key {
     final text = _prefs.getString(_key);
     return text == null ? null : base64.decode(text);

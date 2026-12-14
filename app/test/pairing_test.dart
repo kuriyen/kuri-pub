@@ -114,6 +114,94 @@ void main() {
     expect(kept.key, _key);
   });
 
+  test('a pairing given up on that comes in late is kept', () async {
+    keep();
+    final answer = Completer<PeerAddr>();
+    final f = front(() => answer.future);
+    await f.open('KURI-LINK:ANY');
+    expect(f.phase, Phase.staleTicket);
+    // The home pairs the key after the page stopped waiting: the ticket is
+    // spent, so a page that dropped this would be paired nowhere.
+    answer.complete(_new);
+    await pumpEventQueue();
+    final kept = await Keep.open();
+    expect(kept.home?.id, _new.id);
+    expect(kept.key, _key);
+    expect(f.phase, Phase.failed, reason: 'it went on to connect');
+    expect(f.status, contains('Connected'));
+  });
+
+  test('a late pairing does not undo a pairing made since', () async {
+    keep();
+    final first = Completer<PeerAddr>();
+    var asked = 0;
+    final f = front(() => asked++ == 0 ? first.future : Future.value(_kept));
+    await f.open('KURI-LINK:FIRST');
+    expect(f.phase, Phase.staleTicket);
+    // A new link, which pairs at once; then the first answers after all.
+    await expectLater(f.open('KURI-LINK:SECOND'), throwsA(isA<Connected>()));
+    first.complete(_new);
+    await pumpEventQueue();
+    expect((await Keep.open()).home?.id, _kept.id);
+  });
+
+  test('a late pairing does not undo one another tab kept since', () async {
+    keep();
+    final answer = Completer<PeerAddr>();
+    final f = front(() => answer.future);
+    await f.open('KURI-LINK:ANY');
+    expect(f.phase, Phase.staleTicket);
+    // Another tab opens a new link and pairs: the store changes under this
+    // tab's copy of it.
+    keep(paired: true);
+    answer.complete(_new);
+    await pumpEventQueue();
+    expect(f.phase, Phase.staleTicket);
+    expect((await Keep.open()).home?.id, _kept.id);
+  });
+
+  test('only the latest ticket tried is taken when it comes late', () async {
+    keep();
+    final first = Completer<PeerAddr>(), second = Completer<PeerAddr>();
+    var asked = 0;
+    final f = front(() => asked++ == 0 ? first.future : second.future);
+    await f.open('KURI-LINK:FIRST');
+    await f.open('KURI-LINK:SECOND');
+    first.complete(_new);
+    await pumpEventQueue();
+    expect((await Keep.open()).home, isNull);
+    second.complete(_kept);
+    await pumpEventQueue();
+    expect((await Keep.open()).home?.id, _kept.id);
+  });
+
+  test('a late pairing does not take over a page opened again', () async {
+    keep();
+    final answer = Completer<PeerAddr>();
+    final f = front(() => answer.future);
+    await f.open('KURI-LINK:ANY');
+    expect(f.phase, Phase.staleTicket);
+    // Told the link is stale, the person opens the page again, with a link
+    // that came damaged: they have moved on from the stale one.
+    await f.open('');
+    expect(f.phase, Phase.damagedTicket);
+    answer.complete(_new);
+    await pumpEventQueue();
+    expect(f.phase, Phase.damagedTicket);
+    expect((await Keep.open()).home, isNull);
+  });
+
+  test('a late pairing that fails changes nothing', () async {
+    keep();
+    final answer = Completer<PeerAddr>();
+    final f = front(() => answer.future);
+    await f.open('KURI-LINK:ANY');
+    answer.completeError(const LinkError(message: 'gone'));
+    await pumpEventQueue();
+    expect(f.phase, Phase.staleTicket);
+    expect((await Keep.open()).home, isNull);
+  });
+
   test('another failure is shown as it is', () async {
     keep();
     final f = front(
