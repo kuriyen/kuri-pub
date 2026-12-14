@@ -2,7 +2,10 @@
 // a version, pick versions or a list, and deliver them to the depot's share,
 // where a PC's mod manager reads them.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 
 import 'depot.dart';
@@ -22,12 +25,29 @@ Future<void> main() async {
     ..markReopen = markReopen
     ..takeReopen = takeReopen;
   runApp(KuriPub(front: front));
+  unawaited(loadFullKai());
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());
     await front.open(ticket, app: await readThisApp());
   }();
   exposeHooks(front, ready, ticket);
   await ready.catchError((_) {}); // shown on the screen by `front`
+}
+
+/// WenKai whole: 15 MB, so it is fetched only once the first frame is
+/// drawn. Until it is in, text in the theme is drawn in WabKai's Latin cut,
+/// and any other character in the fallback fonts the page serves (Noto);
+/// once it is in, the engine lays text out again with it.
+Future<void> loadFullKai() async {
+  await WidgetsBinding.instance.endOfFrame;
+  try {
+    await (FontLoader(
+      kWabKaiFullFamily,
+    )..addFont(rootBundle.load('fonts/wabisabi/WabKai-Regular.ttf'))).load();
+  } catch (e) {
+    // The fallback fonts stand in; nothing else depends on it.
+    debugPrint('WenKai not loaded: $e');
+  }
 }
 
 class KuriPub extends StatefulWidget {
@@ -59,17 +79,22 @@ final _wabLight = _allKai(WabTheme.materialTheme(lightTheme: true));
 final _wabDark = _allKai(WabTheme.materialTheme(lightTheme: false));
 
 ThemeData _allKai(ThemeData t) {
-  TextStyle? kai(TextStyle? s) => s?.copyWith(fontFamily: kWabKaiFamily);
+  // WabKai is only WenKai's Latin cut here, so every style names the chain
+  // that goes on to the whole font (lib/wabisabi/README.md).
+  TextStyle? kai(TextStyle? s) => s?.copyWith(
+    fontFamily: kWabKaiFamily,
+    fontFamilyFallback: kWabKaiFallback,
+  );
+  TextTheme all(TextTheme tt) =>
+      tt.apply(fontFamily: kWabKaiFamily, fontFamilyFallback: kWabKaiFallback);
   return t.copyWith(
-    textTheme: t.textTheme.apply(fontFamily: kWabKaiFamily),
-    primaryTextTheme: t.primaryTextTheme.apply(fontFamily: kWabKaiFamily),
+    textTheme: all(t.textTheme),
+    primaryTextTheme: all(t.primaryTextTheme),
     appBarTheme: t.appBarTheme.copyWith(
       titleTextStyle:
-          kai(t.appBarTheme.titleTextStyle) ??
-          t.textTheme.titleLarge?.copyWith(fontFamily: kWabKaiFamily),
+          kai(t.appBarTheme.titleTextStyle) ?? kai(t.textTheme.titleLarge),
       toolbarTextStyle:
-          kai(t.appBarTheme.toolbarTextStyle) ??
-          t.textTheme.bodyMedium?.copyWith(fontFamily: kWabKaiFamily),
+          kai(t.appBarTheme.toolbarTextStyle) ?? kai(t.textTheme.bodyMedium),
     ),
   );
 }

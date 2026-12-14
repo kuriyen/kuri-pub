@@ -175,9 +175,15 @@ This page loads them from its own `fonts/` instead
 one but its origin and the home's relay. `build.sh` fetches the files the
 engine names (725, about 24 MB) once into `FONT_CACHE` and copies them in;
 they are split, so a browser loads only the few it shows. The harness names
-an app in Chinese and checks that its font came from `fonts/`.
+an app in Chinese and checks that its font came from this origin: WenKai
+whole, or a Noto fallback from `fonts/` if WenKai is not in yet.
 
-The fonts are Google's Noto and Roboto, under the SIL Open Font License; whoever
+The page's own face is wabisabi's WenKai (`lib/wabisabi/README.md`). Its
+Latin cut, 220 KB, comes with the first frame; the whole font, 15 MB, is
+fetched after it. Until then a Chinese character is drawn in the Noto
+fallback above, and once WenKai is in, text is laid out again in it.
+
+The fallback fonts are Google's Noto and Roboto, under the SIL Open Font License; whoever
 hosts a build in public hosts them too, and the license goes with them.
 
 ## Publishing

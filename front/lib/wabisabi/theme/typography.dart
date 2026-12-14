@@ -6,6 +6,10 @@ import 'wab_theme.dart';
 /// lists are only a last resort. This keeps CJK glyphs from switching between
 /// platform fonts when the system default already covers the character.
 const String kWabKaiFamily = 'WabKai';
+
+/// WenKai whole, loaded once the page is up (kuri-pub's copy: `WabKai` is
+/// only its Latin cut, so a page's first load stays small).
+const String kWabKaiFullFamily = 'WabKaiFull';
 const String kWabDisplayFamily = 'WabKai';
 const String kWabMonoFamily = 'WabMono';
 

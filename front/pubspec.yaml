@@ -29,11 +29,15 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # wabisabi's fonts, for its theme in lib/wabisabi/ (see its README).
+  # wabisabi's fonts, for its theme in lib/wabisabi/ (see its README). The
+  # page starts with WabKai's Latin cut; WenKai whole (15 MB) is an asset,
+  # loaded after the first frame as WabKaiFull (lib/main.dart).
+  assets:
+    - fonts/wabisabi/WabKai-Regular.ttf
   fonts:
     - family: WabKai
       fonts:
-        - asset: fonts/wabisabi/WabKai-Regular.ttf
+        - asset: fonts/wabisabi/WabKai-Latin.ttf
     - family: WabMono
       fonts:
         - asset: fonts/wabisabi/WabMono-Regular.ttf

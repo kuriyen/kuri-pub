@@ -311,17 +311,22 @@ async function main() {
   const again = await evaluate("window.kuriPub.deliver()");
   check(again.items.every((i) => i.copied === 0), "delivering again wrote something");
   t = performance.now();
+  // What this load asks for, apart from the loads before it.
+  const sinceReload = requested.length;
   await send("Page.navigate", { url: `http://127.0.0.1:${pagePort}/index.html` });
   await until("the page again", () => evaluate("window.kuriPub !== undefined && !window.kuriPub.ticketRead"));
   await evaluate("window.kuriPub.ready.then(() => true)");
   result.reconnect_after_reload_ms = performance.now() - t;
   check((await evaluate("window.kuriPub.showKinds()")).length === 2, "kinds after a reload");
 
-  // A name in Chinese: Flutter's own fonts lack it, and the fallback comes
-  // from the page's own fonts/, never from Google's CDN.
+  // A name in Chinese: the page's Latin cut of WenKai lacks it, so it is
+  // drawn in WenKai whole, which the page fetches after its first frame,
+  // or before that is in, in a Noto fallback from the page's own fonts/;
+  // never from Google's CDN.
   const apps = await evaluate("window.kuriPub.showNames('app')");
   check(apps.items.map((i) => i.name).join() === "筆記", "the app's name");
-  await until("a CJK fallback font", async () => requested.some((r) => r.startsWith("/fonts/notosans")));
+  await until("a CJK font from this origin", async () => requested.slice(sinceReload).some((r) =>
+    r.startsWith("/fonts/notosans") || r === "/assets/fonts/wabisabi/WabKai-Regular.ttf"));
   result.fallback_fonts_loaded = requested.filter((r) => r.startsWith("/fonts/")).map((r) => r.split("/")[2]);
   if (process.env.SHOT_CJK) {
     await sleep(1000);

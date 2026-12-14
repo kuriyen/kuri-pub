@@ -10,6 +10,7 @@ import 'type_scale.dart';
 /// The system names below are pure last-resort fallbacks.
 const List<String> kWabKaiFallback = [
   'WabKai',
+  'WabKaiFull',
   'Kaiti SC',
   'STKaiti',
   'KaiTi',
@@ -23,6 +24,7 @@ const List<String> kWabKaiFallback = [
 /// 行意重筆; then system Kai faces; then the kai chain.
 const List<String> kWabDisplayFallback = [
   'WabKai',
+  'WabKaiFull',
   'Xingkai SC',
   'STXingkai',
   'HanziPen SC',
@@ -37,6 +39,7 @@ const List<String> kWabDisplayFallback = [
 const List<String> kWabMonoFallback = [
   'WabMono',
   'WabKai',
+  'WabKaiFull',
   'JetBrains Mono',
   'SF Mono',
   'SFMono-Regular',
