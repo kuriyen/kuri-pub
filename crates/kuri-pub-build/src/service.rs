@@ -148,9 +148,10 @@ impl Builder {
         let moved = depot
             .set_channel(&back, &args.channel, Some(args.expect))
             .await?;
-        ledger
-            .forget(&args.kind, &args.name, &args.channel, &named)
-            .map_err(storage)?;
+        // The channel is back: that is the answer, whatever happens to
+        // the record. A record left behind undoes nothing twice, since the
+        // channel no longer stands at `expect` and the depot refuses.
+        let _ = ledger.forget(&args.kind, &args.name, &args.channel, &named);
         Ok(moved)
     }
 
