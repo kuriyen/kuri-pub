@@ -241,6 +241,9 @@ async fn make(
         let whose = format!("{} {}", m.name(), m.version());
         let mut any = false;
         for f in m.files() {
+            // A manifest's path segments hold no `\`, `:` or other name
+            // Windows refuses (the contract's segment rule, checked when the
+            // manifest is read), so the last one is a file name as it is.
             let base = f.path.rsplit('/').next().unwrap_or(&f.path);
             if !base.to_ascii_lowercase().ends_with(".pak") {
                 continue;

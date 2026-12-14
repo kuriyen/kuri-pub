@@ -1,7 +1,8 @@
-//! Where a channel points, and moving it: the way back when a kept page
-//! is broken. The page is where a person keeps a candidate; once a broken
-//! one is kept, the page cannot move `stable` back, so this does it from a
-//! home machine.
+//! Where a channel points, and moving it: the way back when a change
+//! breaks the page. The builder moves the channel the app follows to each
+//! change it makes, and the page's Undo moves it back; a page the change
+//! broke cannot ask for that, so this does it from a home machine. The
+//! patch tab's from-home plans use it too, with `--from`.
 //!
 //! ```text
 //! kuri-pub-channel STATE KIND NAME CHANNEL [VERSION [--from VERSION]]

@@ -223,11 +223,6 @@ fn files(dir: &Path) -> Result<Vec<(String, Digest, u64, PathBuf)>, String> {
     Ok(out)
 }
 
-/// Hashes the file at `rel` under `dir`, refusing a link anywhere on the
-/// way: the tree was read without one, and one put in since, in place of
-/// the file or of a directory above it, would reach outside it. (The
-/// depot checks each upload against its digest, so what is uploaded later
-/// is what was hashed here, or nothing.)
 /// Opens `rel` (`/` between segments) under `dir` one segment at a time,
 /// each without following a link.
 #[cfg(unix)]
@@ -267,6 +262,11 @@ fn open_within(dir: &Path, rel: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Hashes the file at `rel` under `dir`, refusing a link anywhere on the
+/// way: the tree was read without one, and one put in since, in place of
+/// the file or of a directory above it, would reach outside it. (The
+/// depot checks each upload against its digest, so what is uploaded later
+/// is what was hashed here, or nothing.)
 fn hash_file(dir: &Path, rel: &str) -> std::io::Result<(Digest, u64)> {
     let mut file = open_within(dir, rel)?;
     let mut hash = Sha256::new();

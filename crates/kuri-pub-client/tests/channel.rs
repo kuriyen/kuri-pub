@@ -1,6 +1,7 @@
-//! `kuri-pub-channel`, the way back when a kept page is broken, between
+//! `kuri-pub-channel`, the way back when a change breaks the page, between
 //! a real gateway and a depot behind it: paired from a ticket once, it
-//! says where `stable` points and moves it back to the version before.
+//! says where `stable` points and moves it back to the version before, and
+//! with `--from` moves it only from the version named.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::Command;

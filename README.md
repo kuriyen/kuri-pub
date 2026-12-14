@@ -229,17 +229,20 @@ the archive writer.
 
 ## The way back
 
-A kept candidate that breaks the page also breaks the page's way to move
-`stable` back. `kuri-pub-channel` does it from a home machine instead:
+A change that breaks the page also breaks its Undo, the page's way to
+move `stable` back. `kuri-pub-channel` does it from a home machine instead:
 
 ```text
-kuri-pub-channel STATE KIND NAME CHANNEL            # where it points, and the versions
-kuri-pub-channel STATE KIND NAME CHANNEL VERSION    # move it there
+kuri-pub-channel STATE KIND NAME CHANNEL                         # where it points, and the versions
+kuri-pub-channel STATE KIND NAME CHANNEL VERSION                 # move it there
+kuri-pub-channel STATE KIND NAME CHANNEL VERSION --from VERSION  # only if it points there
 ```
 
 STATE is a directory of its own, paired once from a device ticket left
 there as `home.ticket`, like a follower's. It moves the channel only if
-nobody moved it since it looked.
+nobody moved it since it looked. With `--from`, a command written while
+the channel was at one version leaves it alone once someone has moved it
+on: the patch tab's from-home plans are written that way.
 
 Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
