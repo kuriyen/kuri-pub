@@ -338,9 +338,22 @@ class Shelf extends ChangeNotifier {
     unawaited(_askNexus(items));
   }
 
+  /// Whether this page's pairing may publish: true, false, or null where
+  /// the depot did not answer. Kuri Link tells a page nothing of its
+  /// pairing, so this asks the gateway, which refuses a method the pairing
+  /// lacks before it reads the arguments. `has` alone is no answer, since a
+  /// read-only pairing holds it too; `publish` with a manifest the depot
+  /// must refuse is, and records nothing.
   Future<bool?> _askMayPublish() async {
+    final has = await _reaches(() => depot.has(const []));
+    if (has != true) return has;
+    return _reaches(() => depot.publish(const {}));
+  }
+
+  /// Whether the gateway let `ask` through to the depot.
+  Future<bool?> _reaches(Future<Object?> Function() ask) async {
     try {
-      await depot.has(const []);
+      await ask();
       return true;
     } on LinkError catch (e) {
       if (e.fault == FaultCode.denied || e.fault == FaultCode.methodNotFound) {

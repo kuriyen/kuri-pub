@@ -22,6 +22,9 @@ class MemoryDepot implements LinkClient {
   /// Methods asked, in order.
   final List<String> asked = [];
 
+  /// The versions `publish` recorded, as `kind/name@version`.
+  final List<String> published = [];
+
   /// Methods refused as a gateway refuses a pairing that lacks them.
   Set<String> denied = {};
 
@@ -165,6 +168,7 @@ class MemoryDepot implements LinkClient {
         ];
       case 'publish':
         final m = (a['manifest'] as Map).cast<String, Object?>();
+        if (m['files'] is! List) _fault('bad_manifest', 'no files');
         for (final f in (m['files'] as List).cast<Map>()) {
           final b = blobs[(f['digest'] as Map)['hex']];
           if (b == null || b.length != f['size']) {
@@ -183,6 +187,7 @@ class MemoryDepot implements LinkClient {
           _fault('conflict', 'stored sha256:${digestOf(had)['hex']}');
         }
         _store(m);
+        published.add('${m['kind']}/${m['name']}@${m['version']}');
         return {'digest': digestOf(m), 'created': true};
       case 'set_channel':
         final kind = a['kind'] as String, name = a['name'] as String;

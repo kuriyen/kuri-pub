@@ -457,7 +457,7 @@ void main() {
           ),
           throwsA(isA<ArgumentError>()),
         );
-        expect(depot.asked, isNot(contains('publish')));
+        expect(depot.published, isEmpty);
       },
     );
 
@@ -799,6 +799,37 @@ void main() {
       expect(shelf.message, contains('Delivered'));
     });
 
+    test('a read-only pairing that holds has still cannot publish', () async {
+      SharedPreferences.setMockInitialValues({});
+      // front/README.md's read-only pairing: has, but no put or publish.
+      final depot = home()..denied = {'put', 'publish', 'set_channel'};
+      final shelf = Shelf(
+        Depot(depot),
+        fetch: FakeNexus().call,
+        openKeys: NexusKey.open,
+      );
+      await shelf.load();
+      expect(shelf.mayPublish, isFalse);
+      expect(depot.published, isEmpty);
+    });
+
+    test(
+      'a pairing that may publish is told so, and the probe records nothing',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final depot = home();
+        final shelf = Shelf(
+          Depot(depot),
+          fetch: FakeNexus().call,
+          openKeys: NexusKey.open,
+        );
+        await shelf.load();
+        expect(shelf.mayPublish, isTrue);
+        expect(depot.asked.where((m) => m == 'publish'), hasLength(1));
+        expect(depot.published, isEmpty);
+      },
+    );
+
     test(
       'a pairing that cannot publish is known on load, and nothing is read',
       () async {
@@ -825,7 +856,7 @@ void main() {
             .then<PublishFromHome?>((_) => null)
             .catchError((Object e) => e as PublishFromHome);
         expect(read, isFalse);
-        expect(depot.asked, isNot(contains('publish')));
+        expect(depot.published, isEmpty);
         expect(refused!.why, PublishFromHome.notGranted);
         expect(refused.files, ['Camera.pak']);
         final lines = refused.command.split(' &&\n');
@@ -911,7 +942,7 @@ void main() {
       });
       final again = await shelf.fromHome(camera, version: '1.2', file: file);
       expect(await shellArgs(again.command.split(' &&\n')[1]), contains('3'));
-      expect(depot.asked, isNot(contains('publish')));
+      expect(depot.published, isEmpty);
     });
 
     test('from home, a list whose versions cannot be read is a note, and the '
@@ -1091,7 +1122,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(picked, 0, reason: 'no archive is asked for, to be refused');
-    expect(depot.asked, isNot(contains('publish')));
+    expect(depot.published, isEmpty);
     expect(find.textContaining('does not allow publishing'), findsOneWidget);
     expect(find.text('Camera.pak'), findsOneWidget);
     expect(
