@@ -1756,55 +1756,80 @@ Future<String?> askVersion(
   required String archive,
   required String suggested,
   NexusFile? fromNexus,
-}) {
-  final text = TextEditingController(text: suggested);
-  return showDialog<String>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) {
-        final why = badSegment(text.text);
-        return AlertDialog(
-          title: const Text('Publish as which version?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(archive),
-              if (fromNexus != null)
-                Text(
-                  'Recorded as Nexus file ${fromNexus.id}: make sure this is '
-                  'the file you downloaded.',
-                )
-              else
-                const Text(
-                  'Not recorded as any Nexus file, so later checks compare '
-                  'version text only.',
-                ),
-              TextField(
-                controller: text,
-                autofocus: true,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: 'Version',
-                  errorText: why == null ? null : 'Not a version: $why',
-                ),
-              ),
-            ],
+}) => showDialog<String>(
+  context: context,
+  builder: (context) =>
+      _AskVersion(archive: archive, suggested: suggested, fromNexus: fromNexus),
+);
+
+class _AskVersion extends StatefulWidget {
+  const _AskVersion({
+    required this.archive,
+    required this.suggested,
+    this.fromNexus,
+  });
+
+  final String archive;
+  final String suggested;
+  final NexusFile? fromNexus;
+
+  @override
+  State<_AskVersion> createState() => _AskVersionState();
+}
+
+class _AskVersionState extends State<_AskVersion> {
+  // Owned here, so it lives as long as the dialog, its closing included.
+  late final _text = TextEditingController(text: widget.suggested);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final why = badSegment(_text.text);
+    return AlertDialog(
+      title: const Text('Publish as which version?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.archive),
+          if (widget.fromNexus != null)
+            Text(
+              'Recorded as Nexus file ${widget.fromNexus!.id}: make sure this is '
+              'the file you downloaded.',
+            )
+          else
+            const Text(
+              'Not recorded as any Nexus file, so later checks compare '
+              'version text only.',
+            ),
+          TextField(
+            controller: _text,
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Version',
+              errorText: why == null ? null : 'Not a version: $why',
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: why == null
-                  ? () => Navigator.of(context).pop(text.text)
-                  : null,
-              child: const Text('Publish'),
-            ),
-          ],
-        );
-      },
-    ),
-  );
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: why == null
+              ? () => Navigator.of(context).pop(_text.text)
+              : null,
+          child: const Text('Publish'),
+        ),
+      ],
+    );
+  }
 }
