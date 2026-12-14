@@ -31,7 +31,8 @@ serves this file itself, outside the version's files, so no version can
 change which app or channel it claims. Without the file, there is no
 Settings.
 
-What the person types goes to `chat` on the Kuri Link app `pub-build`,
+What the person types goes to `chat` on the builder's Kuri Link app for
+this one, `pub-build:KIND:NAME` with the kind and name the server reports,
 behind the same gateway (`lib/builder.dart`; docs/builder.md, "The
 conversation"), opened on that channel. The builder's words, steps and
 failures come back on the same stream. When a change is made, the builder
@@ -42,7 +43,7 @@ page, not a version to keep. What was said is kept in the origin's local
 storage, the last 200 lines, so it is still there after the reload. **Undo**, in Settings
 after a change, asks the builder to move the channel back to the version
 the change replaced, as the builder reported the move (`previous` and
-`seq`): `undo` on `pub-build`, since the page's pairing may not move
+`seq`): `undo` on that same name, since the page's pairing may not move
 channels itself (docs/builder.md, "Undo"). The builder does it only from
 the position the change left it at, and only for its own last move: a
 move made since, by anyone, is not undone. It is kept with the app and

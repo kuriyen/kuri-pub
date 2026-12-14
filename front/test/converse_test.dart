@@ -55,6 +55,9 @@ void main() {
 
   Future<Front> frontOn(
     FakeClient builder, {
+    // Reaches the builder only when asked, saying for which app, instead of
+    // starting with it.
+    List<String>? reached,
     FakeClient? on,
     ThisApp? app = page,
     Keep? kept,
@@ -77,7 +80,13 @@ void main() {
       };
     await front.openOn(
       Depot(depot),
-      builder: builder,
+      builder: reached == null ? builder : null,
+      reachBuilder: reached == null
+          ? null
+          : (kind, name) async {
+              reached.add(builderFor(kind, name));
+              return builder;
+            },
       app: app,
       keep: kept ?? await keep(),
     );
@@ -203,6 +212,34 @@ void main() {
     Object reply, {
     Map<String, Object> streams = const {},
   }) => FakeClient({'undo': reply}, streams: streams);
+
+  test('each app has its own builder name, as the builder writes it', () {
+    // The same string as kuri_pub::chat::app_for's test.
+    expect(builderFor('app', 'kuri-pub'), 'pub-build:app:kuri-pub');
+    expect(builderFor('mod.bg3', 'a.b'), 'pub-build:mod.bg3:a.b');
+  });
+
+  test('a conversation reaches the builder under this app\'s name', () async {
+    final reached = <String>[];
+    final front = await frontOn(
+      FakeClient({}, streams: {'chat': FakeStream(Uint8List(0))}),
+      reached: reached,
+      app: const ThisApp('app', 'page', 'stable'),
+    );
+    await front.converse('make it blue');
+    expect(reached, ['pub-build:app:page']);
+  });
+
+  test('Undo reaches the builder under its change\'s app name', () async {
+    final reached = <String>[];
+    final front = await frontOn(
+      answeringUndo(golden('set_channel')),
+      reached: reached,
+    );
+    await (await keep()).setLastChange(change);
+    expect(await front.undo(), isTrue);
+    expect(reached, ['pub-build:app:page']);
+  });
 
   test('Undo asks the builder to take back its move', () async {
     final builder = answeringUndo(golden('set_channel'));

@@ -1,6 +1,6 @@
 // The builder as the front end sees it: a conversation on one version
 // (docs/builder.md, "The conversation"), opened as `chat` on the Kuri Link
-// app `pub-build`. The person's words go out as items `{say}`; the
+// app the builder serves for this one, [builderFor]. The person's words go out as items `{say}`; the
 // builder's events come back as items of their own, a CBOR sequence each
 // way.
 
@@ -15,6 +15,11 @@ import 'depot.dart';
 
 /// Kuri Link's name for the builder's application (`kuri_pub::chat::APP`).
 const buildApp = 'pub-build';
+
+/// The Kuri Link app through which the builder serves `kind/name` alone,
+/// `pub-build:KIND:NAME` (`kuri_pub::chat::app_for`). A page is paired for
+/// its own app's name, so it reaches that app's builder and no other's.
+String builderFor(String kind, String name) => '$buildApp:$kind:$name';
 
 /// The most a `say` may hold, in UTF-8 bytes (`kuri_pub::chat::MAX_SAY`).
 const maxSay = 16 * 1024;

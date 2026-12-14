@@ -106,7 +106,7 @@ class Front extends ChangeNotifier {
 
   /// The builder's client, once asked for; how to get it.
   LinkClient? _builder;
-  Future<LinkClient> Function()? _reachBuilder;
+  Future<LinkClient> Function(String kind, String name)? _reachBuilder;
 
   /// This app, when its server says what it is; asking for a change is
   /// offered only then.
@@ -169,16 +169,18 @@ class Front extends ChangeNotifier {
   }
 
   /// Starts on `depot` already open, as a test does with a fake one, and
-  /// on `builder` if one is given.
+  /// on `builder` if one is given, or reaching one through `reachBuilder`.
   @visibleForTesting
   Future<void> openOn(
     Depot depot, {
     LinkClient? builder,
+    Future<LinkClient> Function(String kind, String name)? reachBuilder,
     ThisApp? app,
     Keep? keep,
   }) async {
     _depot = depot;
     _builder = builder;
+    _reachBuilder = reachBuilder;
     this.app = app;
     _keep = keep;
     await _recall();
@@ -425,7 +427,10 @@ class Front extends ChangeNotifier {
       conversation = c;
       notifyListeners();
       try {
-        final builder = _builder ??= await _reachBuilder?.call();
+        final builder = _builder ??= await _reachBuilder?.call(
+          app.kind,
+          app.name,
+        );
         if (builder == null) throw StateError('no builder is reachable');
         _chat = await Chat.open(builder, app.kind, app.name, app.channel);
       } catch (e) {
@@ -606,7 +611,10 @@ class Front extends ChangeNotifier {
     try {
       // The builder made the change, and only it takes it back: a page's
       // pairing may not move channels.
-      final builder = _builder ??= await _reachBuilder?.call();
+      final builder = _builder ??= await _reachBuilder?.call(
+        change.kind,
+        change.name,
+      );
       if (builder == null) throw StateError('no builder is reachable');
       await undoThrough(
         builder,

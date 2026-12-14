@@ -211,9 +211,11 @@ class Connection {
   final Depot depot;
   final PeerAddr home;
 
-  /// A client of the builder, `pub-build`, behind the same gateway. A
-  /// page paired for browsing only is refused at its first request.
-  Future<LinkClient> builder() => node.connect(peer: home, app: buildApp);
+  /// A client of the builder for `kind/name`, behind the same gateway, under
+  /// that app's own name ([builderFor]). A page paired for browsing only, or
+  /// for another app, is refused at its first request.
+  Future<LinkClient> builder(String kind, String name) =>
+      node.connect(peer: home, app: builderFor(kind, name));
 
   /// Binds this device's node to the relays of `home`, an address [pair]
   /// returned, and opens the depot on it.
