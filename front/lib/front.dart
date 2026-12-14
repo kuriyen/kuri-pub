@@ -435,7 +435,7 @@ class Front extends ChangeNotifier {
         _chat = await Chat.open(builder, app.kind, app.name, app.channel);
       } catch (e) {
         c._close();
-        c.lines.add(ChatLine('error', '$e'));
+        c.lines.add(ChatLine('error', notPairedFor(e, app.name) ?? '$e'));
         notifyListeners();
         return false;
       }
@@ -644,12 +644,28 @@ class Front extends ChangeNotifier {
       }
     } catch (e) {
       // Not the builder's answer: the gateway's refusal (a page paired
-      // without the builder), or the connection.
-      undoError = 'Not undone: $e';
+      // without this app's builder), or the connection.
+      undoError = notPairedFor(e, change.name) ?? 'Not undone: $e';
     } finally {
       notifyListeners();
     }
     return false;
+  }
+
+  /// What to tell the person when the builder for `name` will not take
+  /// this page's request, as words about pairing rather than the wire's
+  /// code: the gateway refuses a page whose pairing lacks that app's
+  /// builder (`denied`), and the builder refuses, as bad arguments, one
+  /// about another app than the name it came in on. Null for anything else.
+  @visibleForTesting
+  static String? notPairedFor(Object e, String name) {
+    if (e is! LinkError) return null;
+    if (e.fault != FaultCode.denied && e.fault != FaultCode.badRequest) {
+      return null;
+    }
+    return 'This page may not ask for changes to $name: its pairing does '
+        'not include $name\'s builder. Pair it again with a link made for '
+        '$name.';
   }
 
   /// Forgets `change`, unless another tab has kept a newer one since.

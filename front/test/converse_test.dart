@@ -213,6 +213,41 @@ void main() {
     Map<String, Object> streams = const {},
   }) => FakeClient({'undo': reply}, streams: streams);
 
+  test(
+    'a page not paired for its builder is told so, not a wire code',
+    () async {
+      for (final fault in [FaultCode.denied, FaultCode.badRequest]) {
+        final front = await frontOn(
+          FakeClient(
+            {},
+            streams: {'chat': LinkError(fault: fault, message: 'refused')},
+          ),
+        );
+        await front.converse('make it blue');
+        final said = front.conversation!.lines.last;
+        expect(said.who, 'error');
+        expect(said.text, contains('may not ask for changes to page'));
+        expect(said.text, isNot(contains('refused')));
+      }
+      // Undo, refused the same way.
+      final front = await frontOn(
+        FakeClient({
+          'undo': const LinkError(fault: FaultCode.denied, message: 'refused'),
+        }),
+      );
+      await (await keep()).setLastChange(change);
+      expect(await front.undo(), isFalse);
+      expect(front.undoError, contains('may not ask for changes to page'));
+      // Kept, to be tried again once the page is paired for it.
+      expect(front.lastChange, change);
+      // Anything else is said as it is.
+      expect(
+        Front.notPairedFor(const LinkError(message: 'no route'), 'page'),
+        isNull,
+      );
+    },
+  );
+
   test('each app has its own builder name, as the builder writes it', () {
     // The same string as kuri_pub::chat::app_for's test.
     expect(builderFor('app', 'kuri-pub'), 'pub-build:app:kuri-pub');
@@ -297,16 +332,11 @@ void main() {
 
   test('Undo that fails otherwise says why, and can be tried again', () async {
     final front = await frontOn(
-      answeringUndo(
-        const LinkError(
-          fault: FaultCode.denied,
-          message: 'not granted: pub-build',
-        ),
-      ),
+      answeringUndo(const LinkError(message: 'no route to the home')),
     );
     await (await keep()).setLastChange(change);
     expect(await front.undo(), isFalse);
-    expect(front.undoError, contains('not granted'));
+    expect(front.undoError, contains('no route to the home'));
     expect(front.lastChange, change);
   });
 
