@@ -193,6 +193,28 @@ Future<List<String>> shellArgs(String command) async {
 
 void main() {
   group('Nexus', () {
+    test('an answer of another shape is Nexus\'s error, not a crash', () async {
+      final answers = {
+        '/v1/users/validate.json': '{"name": 7}',
+        '/v1/games/bg3/mods/1.json': '[]',
+        '/v1/games/bg3/mods/1/files.json': '{"files": [{"file_id": "x"}]}',
+      };
+      final nexus = Nexus(
+        (url, _) async => Fetched(200, answers[url.path]!),
+        'key',
+      );
+      final shaped = throwsA(
+        isA<NexusError>().having(
+          (e) => e.message,
+          'message',
+          contains('shape'),
+        ),
+      );
+      await expectLater(nexus.validate(), shaped);
+      await expectLater(nexus.mod('bg3', 1), shaped);
+      await expectLater(nexus.files('bg3', 1), shaped);
+    });
+
     test('a ref is read from meta, and refused in a shape no address holds', () {
       final r = NexusRef.of(nexusMeta(100, file: 500))!;
       expect((r.game, r.mod, r.file), ('baldursgate3', 100, 500));

@@ -189,31 +189,38 @@ class Nexus {
     }
   }
 
-  Future<NexusUser> validate() async {
-    final j = await _get('/v1/users/validate.json') as Map<String, dynamic>;
-    return NexusUser((j['name'] ?? '') as String, j['is_premium'] == true);
+  /// Reads an answer with `read`; an answer of another shape than the one
+  /// read is Nexus's fault, said as such, not a crash of the page.
+  Future<T> _read<T>(String path, T Function(Map<String, dynamic>) read) async {
+    final j = await _get(path);
+    try {
+      return read(j as Map<String, dynamic>);
+    } on TypeError {
+      throw const NexusError(0, 'Nexus\'s answer is not in the shape expected');
+    }
   }
+
+  Future<NexusUser> validate() => _read(
+    '/v1/users/validate.json',
+    (j) => NexusUser((j['name'] ?? '') as String, j['is_premium'] == true),
+  );
 
   /// A mod, asked once per page load and game.
   Future<NexusMod> mod(String game, int id) => _mods[(game, id)] ??=
-      () async {
-        final j =
-            await _get('/v1/games/$game/mods/$id.json') as Map<String, dynamic>;
-        return NexusMod.parse(j);
-      }().catchError((Object e) {
+      _read('/v1/games/$game/mods/$id.json', NexusMod.parse).catchError((
+        Object e,
+      ) {
         _mods.remove((game, id));
         throw e;
       });
 
-  Future<List<NexusFile>> files(String game, int id) async {
-    final j =
-        await _get('/v1/games/$game/mods/$id/files.json')
-            as Map<String, dynamic>;
-    return [
+  Future<List<NexusFile>> files(String game, int id) => _read(
+    '/v1/games/$game/mods/$id/files.json',
+    (j) => [
       for (final f in (j['files'] as List? ?? const []).cast<Map>())
         NexusFile.parse(f.cast<String, dynamic>()),
-    ];
-  }
+    ],
+  );
 }
 
 /// What a check against Nexus found.
