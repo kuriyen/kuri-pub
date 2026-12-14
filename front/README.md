@@ -83,7 +83,11 @@ read:
 and kept in this origin's local storage. It is sent to `api.nexusmods.com`,
 in the `apikey` header, and nowhere else: never to the depot, into a
 manifest, or to a log. Nexus's API answers any origin, so no server of ours
-stands between. A free account's key is enough: with it, the tab shows each
+stands between. Local storage is readable by any script this origin runs,
+so the key is as safe as the page's scripts are: the policy below lets
+only the page's own files run, and nothing the page loads from elsewhere
+is run. Encrypting it would not help, since the same scripts could
+decrypt it. To take it away, use **Forget the key** in the tab (Nexus key), or revoke it on Nexus. A free account's key is enough: with it, the tab shows each
 mod's picture and summary and checks for updates. Without a key, Nexus is
 never asked, and each item links to its files on Nexus.
 

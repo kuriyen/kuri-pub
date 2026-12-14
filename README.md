@@ -151,14 +151,15 @@ browser left to guess would mix an old file into a new version; with
 `no-cache` it asks each time, and an unchanged file costs a 304. The CSP
 header is the policy of
 `front/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
-home's relay: a browser applies both, so the agent's changes to the
-`<meta>` can only narrow it further. With Caddy, for example, where
+home's relay and Nexus's two hosts (the patch tab's API and covers;
+front/README.md, "Build"): a browser applies both, so the agent's changes
+to the `<meta>` can only narrow it further. With Caddy, for example, where
 `RELAY` is the relay's host name and `STYLE` the two `sha256-` sources of
 the `<meta>`'s `style-src`:
 
 ```text
 (page) {
-	header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' STYLE; img-src 'self'; connect-src 'self' https://RELAY wss://RELAY; base-uri 'self'; form-action 'none'"
+	header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' STYLE; img-src 'self' https://staticdelivery.nexusmods.com; connect-src 'self' https://RELAY wss://RELAY https://api.nexusmods.com https://staticdelivery.nexusmods.com; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
 	header Cache-Control no-cache
 	file_server
 }
