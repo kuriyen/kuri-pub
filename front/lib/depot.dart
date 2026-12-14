@@ -152,7 +152,12 @@ class Delivered {
   final int bytes;
 }
 
-int _int(Object? v) => v is BigInt ? v.toInt() : v as int;
+/// A CBOR unsigned integer as decoded: an `int`, or a `BigInt` where the
+/// decoder gives one, as it may on the web for a large value.
+int cborInt(Object? v) => v is BigInt ? v.toInt() : v as int;
+
+/// [cborInt], or null for an absent value.
+int? cborIntOrNull(Object? v) => v == null ? null : cborInt(v);
 
 /// The depot, opened through Kuri Link.
 class Depot {
@@ -179,7 +184,7 @@ class Depot {
     final r = await _call('kinds', {}) as List;
     return [
       for (final k in r.cast<Map>())
-        KindCount(k['kind'] as String, _int(k['names'])),
+        KindCount(k['kind'] as String, cborInt(k['names'])),
     ];
   }
 
@@ -187,7 +192,7 @@ class Depot {
     final r = await _call('list', {'kind': kind, 'after': after}) as Map;
     return Page([
       for (final i in (r['items'] as List).cast<Map>())
-        NameEntry(i['name'] as String, _int(i['versions']), {
+        NameEntry(i['name'] as String, cborInt(i['versions']), {
           for (final MapEntry(:key, :value) in (i['channels'] as Map).entries)
             key as String: (value as Map)['version'] as String,
         }),
@@ -208,7 +213,7 @@ class Depot {
           i['version'] as String,
           Digest.of(i['manifest']),
           DateTime.fromMillisecondsSinceEpoch(
-            _int(i['published']),
+            cborInt(i['published']),
             isUtc: true,
           ),
         ),
@@ -231,7 +236,7 @@ class Depot {
       digest: Digest.of(r['digest']),
       files: [
         for (final f in (m['files'] as List).cast<Map>())
-          FileEntry(f['path'] as String, _int(f['size'])),
+          FileEntry(f['path'] as String, cborInt(f['size'])),
       ],
       deps: [
         for (final d in ((m['deps'] ?? const []) as List).cast<Map>())
@@ -267,7 +272,7 @@ class Depot {
                 'channel': channel,
               })
               as Map;
-      return (version: r['version'] as String, seq: _int(r['seq']));
+      return (version: r['version'] as String, seq: cborInt(r['seq']));
     } on DepotFault catch (f) {
       if (f.code == 'not_found') return null;
       rethrow;
@@ -293,7 +298,7 @@ class Depot {
               'expect': expect,
             })
             as Map;
-    return (previous: r['previous'] as String?, seq: _int(r['seq']));
+    return (previous: r['previous'] as String?, seq: cborInt(r['seq']));
   }
 
   /// Which of `digests` the depot holds, in their order (at most 1024).
@@ -383,9 +388,9 @@ class Depot {
           name: i['name'] as String,
           version: i['version'] as String,
           dir: i['dir'] as String,
-          files: _int(i['files']),
-          copied: _int(i['copied']),
-          bytes: _int(i['bytes']),
+          files: cborInt(i['files']),
+          copied: cborInt(i['copied']),
+          bytes: cborInt(i['bytes']),
         ),
     ];
   }

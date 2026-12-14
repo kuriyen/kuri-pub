@@ -6,9 +6,11 @@
 //! ones are; what is real is the program, both nodes, and the gateway.
 //!
 //! The second test is the whole loop on loopback, ending with the way back:
-//! the page is followed at `stable` and `preview`, a candidate is asked for,
-//! looked at on `preview`, kept, and found broken, and `stable` is moved back
-//! from a home machine, outside the page.
+//! the page is followed at `stable` and `preview`; a change to one version
+//! is asked for and lands on `preview`; it is moved to `stable` and found
+//! broken; and `stable` is moved back from a home machine, outside the page,
+//! from the position it was seen at, as `kuri-pub-channel --from` does, so a
+//! move made meanwhile is not undone.
 
 #![cfg(unix)]
 
@@ -415,7 +417,7 @@ async fn a_candidate_looked_at_kept_and_taken_back_from_outside_the_page() {
     assert_eq!(served(&depot, &www, "preview").await, "broken\n");
     assert_eq!(served(&depot, &www, "stable").await, "base\n");
 
-    // Kept, as the page's Keep does: from where `stable` was just seen.
+    // Moved to `stable`, from where it was just seen.
     let kept = depot
         .manifest(&kind(), &name(), &Version::new(&candidate.version).unwrap())
         .await
@@ -424,8 +426,9 @@ async fn a_candidate_looked_at_kept_and_taken_back_from_outside_the_page() {
     depot.set_channel(&kept, &stable, seen.seq).await.unwrap();
     assert_eq!(served(&depot, &www, "stable").await, "broken\n");
 
-    // The page is broken, its Keep and its conversation with it. From a
-    // home machine, paired on its own, `stable` goes back to 1.0.
+    // The page is broken, and its conversation with it. From a home
+    // machine, paired on its own, `stable` goes back to 1.0 from where it is
+    // seen now (`kuri-pub-channel --from`).
     let (_machine, outside, _) = home.phone().await;
     let outside = Pub(outside);
     let seen = outside.on_channel(&kind(), &name(), &stable).await.unwrap();

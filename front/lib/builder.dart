@@ -1,8 +1,10 @@
-// The builder as the front end sees it: a conversation on one version
-// (docs/builder.md, "The conversation"), opened as `chat` on the Kuri Link
-// app the builder serves for this one, [builderFor]. The person's words go out as items `{say}`; the
+// The builder as the front end sees it (docs/builder.md, "The
+// conversation"): a conversation on the channel this app is served from,
+// opened as `chat` on the Kuri Link app the builder serves for this app
+// alone, [builderFor]. The person's words go out as items `{say}`; the
 // builder's events come back as items of their own, a CBOR sequence each
-// way.
+// way. Each change the builder makes moves the channel itself, and Undo,
+// [undoThrough], asks it to move the channel back.
 
 import 'dart:async';
 import 'dart:convert';
@@ -139,7 +141,7 @@ ChatEvent? readEvent(CborValue item) {
         Digest.of(c['patch']),
         c['channel'] as String,
         previous: c['previous'] as String?,
-        seq: c['seq'] as int?,
+        seq: cborIntOrNull(c['seq']),
       );
   }
 }
@@ -331,9 +333,5 @@ Future<({String? previous, int seq})> undoThrough(
     rethrow;
   }
   final r = cbor.decode(reply).toObject() as Map;
-  final seq = r['seq'];
-  return (
-    previous: r['previous'] as String?,
-    seq: seq is BigInt ? seq.toInt() : seq as int,
-  );
+  return (previous: r['previous'] as String?, seq: cborInt(r['seq']));
 }

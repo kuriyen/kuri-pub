@@ -21,6 +21,15 @@ void main() {
   late FakeClient client;
   late Depot depot;
 
+  test('a CBOR integer reads the same as an int or a BigInt', () {
+    // The web's decoder may give a BigInt where the VM's gives an int.
+    expect(cborInt(7), 7);
+    expect(cborInt(BigInt.from(7)), 7);
+    expect(cborIntOrNull(BigInt.from(7)), 7);
+    expect(cborIntOrNull(null), isNull);
+    expect(() => cborInt('7'), throwsA(isA<TypeError>()));
+  });
+
   setUp(() {
     client = FakeClient({
       'kinds': golden('kinds'),
