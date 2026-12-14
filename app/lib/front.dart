@@ -714,14 +714,14 @@ class Front extends ChangeNotifier {
   /// What to tell the person when the builder for `name` will not take
   /// this page's request, as words about pairing rather than the wire's
   /// code: the gateway refuses a page whose pairing lacks that app's
-  /// builder (`denied`), and the builder refuses, as bad arguments, one
-  /// about another app than the name it came in on. Null for anything else.
+  /// builder (`denied`). Null for anything else, bad arguments included:
+  /// the page asks each builder about its own app only, so the builder's
+  /// refusal of one about another app never comes from it, and a request
+  /// the builder could not read is no matter of pairing.
   @visibleForTesting
   static String? notPairedFor(Object e, String name) {
     if (e is! LinkError) return null;
-    if (e.fault != FaultCode.denied && e.fault != FaultCode.badRequest) {
-      return null;
-    }
+    if (e.fault != FaultCode.denied) return null;
     return 'This page may not ask for changes to $name: its pairing does '
         'not include $name\'s builder. Pair it again with a link made for '
         '$name.';

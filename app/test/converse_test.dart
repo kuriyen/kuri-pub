@@ -216,35 +216,41 @@ void main() {
   test(
     'a page not paired for its builder is told so, not a wire code',
     () async {
-      for (final fault in [FaultCode.denied, FaultCode.badRequest]) {
-        final front = await frontOn(
-          FakeClient(
-            {},
-            streams: {'chat': LinkError(fault: fault, message: 'refused')},
-          ),
-        );
-        await front.converse('make it blue');
-        final said = front.conversation!.lines.last;
-        expect(said.who, 'error');
-        expect(said.text, contains('may not ask for changes to page'));
-        expect(said.text, isNot(contains('refused')));
-      }
-      // Undo, refused the same way.
       final front = await frontOn(
+        FakeClient(
+          {},
+          streams: {
+            'chat': const LinkError(
+              fault: FaultCode.denied,
+              message: 'refused',
+            ),
+          },
+        ),
+      );
+      await front.converse('make it blue');
+      final said = front.conversation!.lines.last;
+      expect(said.who, 'error');
+      expect(said.text, contains('may not ask for changes to page'));
+      expect(said.text, isNot(contains('refused')));
+      // Undo, refused the same way.
+      final undoing = await frontOn(
         FakeClient({
           'undo': const LinkError(fault: FaultCode.denied, message: 'refused'),
         }),
       );
       await (await keep()).setLastChange(change);
-      expect(await front.undo(), isFalse);
-      expect(front.undoError, contains('may not ask for changes to page'));
+      expect(await undoing.undo(), isFalse);
+      expect(undoing.undoError, contains('may not ask for changes to page'));
       // Kept, to be tried again once the page is paired for it.
-      expect(front.lastChange, change);
-      // Anything else is said as it is.
-      expect(
-        Front.notPairedFor(const LinkError(message: 'no route'), 'page'),
-        isNull,
-      );
+      expect(undoing.lastChange, change);
+      // Anything else is said as it is: no way through, and bad arguments,
+      // which are no matter of pairing.
+      for (final e in const [
+        LinkError(message: 'no route'),
+        LinkError(fault: FaultCode.badRequest, message: 'bad_args'),
+      ]) {
+        expect(Front.notPairedFor(e, 'page'), isNull);
+      }
     },
   );
 
