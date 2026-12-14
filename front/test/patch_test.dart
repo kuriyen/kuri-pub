@@ -434,6 +434,27 @@ void main() {
       expect(camera.manifest.files.single.path, 'Camera.pak');
     });
 
+    test('a path the archive holds twice is not guessed between', () async {
+      final (shelf, depot, _) = await opened();
+      final camera = shelf.find('mod.bg3', 'Camera')!;
+      // Two entries that name one path once read: the zip keeps both.
+      await expectLater(
+        shelf.publishArchive(
+          camera,
+          zip({'Camera.pak': 'one', './Camera.pak': 'two'}),
+          version: '2',
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('Camera.pak, ./Camera.pak'), contains('not clear')),
+          ),
+        ),
+      );
+      expect(depot.published, isEmpty);
+    });
+
     test(
       'an archive that lacks a file, or a version taken, is refused',
       () async {

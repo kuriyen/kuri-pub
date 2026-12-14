@@ -779,7 +779,10 @@ class Shelf extends ChangeNotifier {
         files: [for (final f in prev.files) f.path],
       );
     }
-    final entries = <String, ArchiveFile>{};
+    // Every entry, not one per path: a zip can hold two entries under one
+    // name, and which of them the mod's author meant is not for the page to
+    // guess, so such a path is as ambiguous as two that differ in case.
+    final entries = <(String, ArchiveFile)>[];
     for (final e in ZipDecoder().decodeBytes(archive).files) {
       if (!e.isFile || e.isSymbolicLink) continue;
       var path = e.name.replaceAll('\\', '/');
@@ -789,20 +792,20 @@ class Shelf extends ChangeNotifier {
       while (path.startsWith('/')) {
         path = path.substring(1);
       }
-      entries[path] = e;
+      entries.add((path, e));
     }
     final missing = <String>[], ambiguous = <String>[];
     final chosen = <(String, ArchiveFile)>[];
     for (final f in prev.files) {
       final want = f.path.toLowerCase();
       final exact = [
-        for (final MapEntry(:key, :value) in entries.entries)
+        for (final (key, value) in entries)
           if (key.toLowerCase() == want) value,
       ];
       final found = exact.isNotEmpty
           ? exact
           : [
-              for (final MapEntry(:key, :value) in entries.entries)
+              for (final (key, value) in entries)
                 if (key.toLowerCase().endsWith('/$want')) value,
             ];
       switch (found) {
