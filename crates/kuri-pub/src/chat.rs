@@ -21,8 +21,25 @@ use crate::cbor;
 use crate::digest::{Digest, ReportedDigest};
 use crate::names::{Channel, Kind, Name, Version};
 
-/// The Kuri Link app a builder serves.
+/// The Kuri Link app a builder serves while pages paired before per-app
+/// names move over; it answers for any app. Each app has its own name,
+/// [`app_for`].
 pub const APP: &str = "pub-build";
+
+/// The longest application name a Kuri Link gateway registers.
+pub const MAX_APP_NAME: usize = 200;
+
+/// The Kuri Link app through which a builder serves the app `kind/name`
+/// alone: `pub-build:KIND:NAME`. A page is paired for this name, so the
+/// gateway lets it reach its own app's builder and no other's. Neither a
+/// kind nor a name holds `:`, so the name reads back one way.
+///
+/// `None` for an app whose name Kuri Link cannot register: one with
+/// whitespace, or longer than [`MAX_APP_NAME`] in all.
+pub fn app_for(kind: &Kind, name: &Name) -> Option<String> {
+    let app = format!("{APP}:{kind}:{name}");
+    (app.len() <= MAX_APP_NAME && !app.chars().any(char::is_whitespace)).then_some(app)
+}
 
 /// The method that opens a conversation: `open`, with [`ChatArgs`].
 pub const CHAT: &str = "chat";

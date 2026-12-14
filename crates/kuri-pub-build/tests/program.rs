@@ -115,6 +115,7 @@ fn configure(dir: &Path) {
     std::fs::write(
         dir.join("build.toml"),
         r#"state = "state"
+apps = ["app/page"]
 [agent]
 script = "agent.sh"
 program = "program"
@@ -193,8 +194,8 @@ impl Home {
         std::fs::write(state.join("home.ticket"), format!("{device}\n")).unwrap();
     }
 
-    /// A phone paired with the gateway, and its clients of `pub` and
-    /// `pub-build` there.
+    /// A phone paired with the gateway, and its clients there of `pub` and
+    /// of the builder under the name of `app/page`.
     async fn phone(&self) -> (Node, Client, Client) {
         let phone = Node::builder()
             .relays(Relays::None)
@@ -208,7 +209,10 @@ impl Home {
             .await
             .expect("the phone pairs");
         let depot = phone.connect(at.clone(), kuri_pub::APP).await.unwrap();
-        let builder = phone.connect(at, chat::APP).await.unwrap();
+        let builder = phone
+            .connect(at, &chat::app_for(&kind(), &name()).unwrap())
+            .await
+            .unwrap();
         (phone, depot, builder)
     }
 }

@@ -224,3 +224,25 @@ fn the_args_name_a_version_or_a_channel() {
     ]);
     assert!(bad.deserialized::<ChatArgs>().is_err());
 }
+
+#[test]
+fn each_app_has_its_own_builder_name_and_it_reads_one_way() {
+    let app = |k: &str, n: &str| app_for(&Kind::new(k).unwrap(), &Name::new(n).unwrap());
+    // The page's own name, which front/lib/builder.dart writes the same way.
+    assert_eq!(
+        app("app", "kuri-pub").as_deref(),
+        Some("pub-build:app:kuri-pub")
+    );
+    // A qualified kind keeps its dot; `:` still splits it one way.
+    assert_eq!(
+        app("mod.bg3", "a.b").as_deref(),
+        Some("pub-build:mod.bg3:a.b")
+    );
+    // Kuri Link registers no name with whitespace, nor one over its limit.
+    assert_eq!(app("app", "two words"), None);
+    // A name alone stays under it; a long qualified kind can pass it.
+    let kind = format!("{}.{}", "k".repeat(64), "q".repeat(64));
+    let fits = "n".repeat(MAX_APP_NAME - "pub-build:".len() - kind.len() - 1);
+    assert_eq!(app(&kind, &fits).map(|a| a.len()), Some(MAX_APP_NAME));
+    assert_eq!(app(&kind, &format!("{fits}n")), None);
+}

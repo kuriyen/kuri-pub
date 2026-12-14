@@ -103,7 +103,8 @@ kuri-pub-build CONFIG
 A builder changes a version at a person's request and publishes the result
 as a candidate ([docs/builder.md](docs/builder.md)). It runs on a machine
 with the agent and the app's toolchains, and is two nodes: a back end behind
-the gateway that serves `pub-build`, and a client, paired as a device, that
+the gateway that serves `pub-build:KIND:NAME` for each app in CONFIG's
+`apps`, and a client, paired as a device, that
 calls `pub` through the gateway. CONFIG, a TOML file, names the agent, its
 credentials, the one host it may reach, the build sandbox, and a `state`
 directory; the crate's `config` module describes every key. The builder

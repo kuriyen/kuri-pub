@@ -1,4 +1,5 @@
-//! The Kuri Link app `pub-build` (builder.md, "The conversation"): the
+//! The builder's Kuri Link apps (builder.md, "The conversation"), one per
+//! app whose pages may ask, `pub-build:KIND:NAME` ([`ServedFor`]): the
 //! method `chat`, opened on a channel an app follows or on one version. The
 //! person's words come in; the agent's words, progress, and each candidate
 //! or failure go out. And `undo`, a call that takes back the builder's last
@@ -19,7 +20,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::chat::{self, Base, ChatArgs, Event, Items, Message, UndoArgs};
 use kuri_pub::methods::SetChannelReply;
-use kuri_pub::{Channel, Code, Fault, Manifest, Origin, Version};
+use kuri_pub::{Channel, Code, Fault, Kind, Manifest, Name, Origin, Version};
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
@@ -51,7 +53,9 @@ pub struct Settings {
     pub tools: Arc<dyn Tools>,
 }
 
-/// The app `pub-build`. Cheap to clone; every clone is the same builder.
+/// The builder. Cheap to clone; every clone is the same builder, which holds
+/// one conversation at a time whichever app it is about. Served as Kuri Link
+/// apps through [`Builder::served_for`].
 #[derive(Clone)]
 pub struct Builder {
     inner: Arc<Inner>,
@@ -99,6 +103,16 @@ impl Builder {
                 opened: AtomicU64::new(0),
                 ledger,
             }),
+        }
+    }
+
+    /// This builder as it serves `app` alone, under [`chat::app_for`]'s name;
+    /// or, for `None`, any app, under [`chat::APP`], while pages paired
+    /// before per-app names move over.
+    pub fn served_for(&self, app: Option<(Kind, Name)>) -> ServedFor {
+        ServedFor {
+            builder: Arc::new(self.clone()),
+            app,
         }
     }
 
@@ -275,6 +289,76 @@ impl Service for Builder {
 
     fn method_names(&self) -> Vec<String> {
         vec![chat::CHAT.to_owned(), chat::UNDO.to_owned()]
+    }
+}
+
+/// The builder as one Kuri Link app serves it ([`Builder::served_for`]).
+/// The gateway lets a page reach only the names it was paired for, so the
+/// name a request came in on says which app it may be about: a `chat` or
+/// `undo` about any other is refused before the builder hears of it.
+#[derive(Clone)]
+pub struct ServedFor {
+    builder: Arc<Builder>,
+    app: Option<(Kind, Name)>,
+}
+
+/// The app a `chat` or `undo` is about, whichever of the two it is.
+#[derive(Deserialize)]
+struct About {
+    kind: Kind,
+    name: Name,
+}
+
+impl ServedFor {
+    fn check(&self, method: &str, args: &Value) -> Result<(), AppError> {
+        let Some((kind, name)) = &self.app else {
+            return Ok(());
+        };
+        if method != chat::CHAT && method != chat::UNDO {
+            return Ok(());
+        }
+        // Arguments that do not even name an app are the builder's to
+        // refuse, with the fault it gives for them.
+        let Ok(about) = args.deserialized::<About>() else {
+            return Ok(());
+        };
+        if (&about.kind, &about.name) != (kind, name) {
+            return Err(AppError::BadArgs(format!(
+                "this builder serves {kind}/{name} here, not {}/{}",
+                about.kind, about.name
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Service for ServedFor {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        if let Err(e) = self.check(&method, &args) {
+            return Box::pin(async move { Err(e) });
+        }
+        self.builder.clone().call(caller, method, args)
+    }
+
+    fn accept_open(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<OpenHandler, AppError>> {
+        if let Err(e) = self.check(&method, &args) {
+            return Box::pin(async move { Err(e) });
+        }
+        self.builder.clone().accept_open(caller, method, args)
+    }
+
+    fn method_names(&self) -> Vec<String> {
+        self.builder.method_names()
     }
 }
 

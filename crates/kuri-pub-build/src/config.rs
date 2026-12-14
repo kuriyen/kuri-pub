@@ -6,6 +6,8 @@
 //! ```toml
 //! state = "/var/lib/kuri-pub-build"   # keys, addresses, conversations, blobs
 //! channel = "preview"                  # moved to each candidate; the default
+//! apps = ["app/kuri-pub"]              # whose pages may ask, KIND/NAME
+//! unbound = false                      # also serve `pub-build`, for any app
 //!
 //! [agent]
 //! script = "tools/agent-sandbox.sh"
@@ -19,6 +21,12 @@
 //! env = "/var/lib/kuri-pub-build/env"  # made by `build-sandbox.sh prepare`
 //! limit_secs = 1800                    # a build and its test; the default
 //! ```
+//!
+//! Each app in `apps` is served as its own Kuri Link app,
+//! `pub-build:KIND:NAME`, and a page is paired for its own; `unbound` serves
+//! `pub-build` as well, which answers for any app, and is only for pages
+//! paired before per-app names, until they move over. Neither means no page
+//! could ask, and is refused.
 //!
 //! A relative path is taken from the file's own directory. A key the file
 //! does not know is refused: a misspelled one would otherwise leave its
@@ -39,7 +47,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_pub::Channel;
+use kuri_pub::chat::app_for;
+use kuri_pub::{Channel, Kind, Name};
 use serde::Deserialize;
 
 use crate::agent::ClaudeCode;
@@ -60,6 +69,12 @@ pub struct Config {
     /// The channel moved to each candidate.
     #[serde(default = "preview")]
     pub channel: String,
+    /// The apps whose pages may ask, each `KIND/NAME`.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    /// Also serve `pub-build`, which answers for any app.
+    #[serde(default)]
+    pub unbound: bool,
     /// The agent.
     pub agent: AgentConfig,
     /// The build sandbox.
@@ -119,6 +134,10 @@ impl Config {
         let text = std::fs::read_to_string(path).map_err(|e| at(&e))?;
         let mut config: Config = toml::from_str(&text).map_err(|e| at(&e))?;
         Channel::new(&config.channel).map_err(|e| at(&e))?;
+        let served = served(&config.apps).map_err(|e| at(&e))?;
+        if served.is_empty() && !config.unbound {
+            return Err(at(&"apps names none and unbound is off: no page could ask"));
+        }
         if config.agent.allow.is_empty() {
             return Err(at(
                 &"[agent] allow names nothing: the agent could reach no model",
@@ -138,6 +157,11 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// The apps in `apps`, with the Kuri Link name each is served under.
+    pub fn served(&self) -> Vec<(String, Kind, Name)> {
+        served(&self.apps).expect("checked when read")
     }
 
     /// The path of `name` under `state`.
@@ -189,6 +213,27 @@ impl Tools for Installed {
     }
 }
 
+/// `apps` read: each `KIND/NAME` once, with the name it is served under.
+fn served(apps: &[String]) -> Result<Vec<(String, Kind, Name)>, String> {
+    let mut served: Vec<(String, Kind, Name)> = Vec::new();
+    for app in apps {
+        let bad = |why: &dyn std::fmt::Display| format!("apps: {app:?} {why}");
+        let (kind, name) = app
+            .split_once('/')
+            .ok_or_else(|| bad(&"is not KIND/NAME"))?;
+        let kind = Kind::new(kind).map_err(|e| bad(&e))?;
+        let name = Name::new(name).map_err(|e| bad(&e))?;
+        let as_app = app_for(&kind, &name).ok_or_else(|| {
+            bad(&"cannot be a Kuri Link name: it holds whitespace or is too long")
+        })?;
+        if served.iter().any(|(a, _, _)| *a == as_app) {
+            return Err(bad(&"is named twice"));
+        }
+        served.push((as_app, kind, name));
+    }
+    Ok(served)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +251,7 @@ mod tests {
 
     const WHOLE: &str = r#"
 state = "state"
+apps = ["app/kuri-pub"]
 [agent]
 script = "a.sh"
 program = "/opt/agent"
@@ -224,6 +270,15 @@ env = "/env"
         assert_eq!(c.agent.program, Path::new("/opt/agent"));
         assert!(c.agent.credentials.is_absolute());
         assert_eq!((c.agent.limit_secs, c.sandbox.limit_secs), (600, 1800));
+        assert!(!c.unbound);
+        let served: Vec<_> = c.served().into_iter().map(|(app, ..)| app).collect();
+        assert_eq!(served, ["pub-build:app:kuri-pub"]);
+    }
+
+    #[test]
+    fn unbound_alone_will_do_while_pages_move_over() {
+        let c = read(&WHOLE.replace(r#"apps = ["app/kuri-pub"]"#, "unbound = true")).unwrap();
+        assert!(c.unbound && c.served().is_empty());
     }
 
     #[test]
@@ -239,6 +294,26 @@ env = "/env"
                 "build.toml",
             ),
             (WHOLE.replace("[sandbox]", "[sandbx]"), "unknown field"),
+            (
+                WHOLE.replace(r#"apps = ["app/kuri-pub"]"#, ""),
+                "no page could ask",
+            ),
+            (
+                WHOLE.replace(r#""app/kuri-pub""#, r#""kuri-pub""#),
+                "is not KIND/NAME",
+            ),
+            (
+                WHOLE.replace(r#""app/kuri-pub""#, r#""app/kuri pub""#),
+                "cannot be a Kuri Link name",
+            ),
+            (
+                WHOLE.replace(r#""app/kuri-pub""#, r#""app/kuri-pub", "app/kuri-pub""#),
+                "named twice",
+            ),
+            (
+                WHOLE.replace(r#""app/kuri-pub""#, r#""App/kuri-pub""#),
+                "kind",
+            ),
         ] {
             let e = read(&text).unwrap_err();
             assert!(e.contains(why), "{e}");

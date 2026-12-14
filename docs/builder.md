@@ -14,9 +14,10 @@ app it changes: not on the storage host and not on a facade, which keep no
 work trees. Which machine, and which agent, is configuration.
 
 The builder is two Kuri Link nodes in one process, with two keys:
-- **Its back end**, behind the home's gateway, serves the app `pub-build`.
-  The gateway pairs it as a back end (`pair back-end`), as it does a depot
-  or a facade.
+- **Its back end**, behind the home's gateway, serves one Kuri Link app
+  for each app whose pages may ask, `pub-build:KIND:NAME` (below). The
+  gateway pairs it as a back end (`pair back-end`), as it does a depot or a
+  facade.
 - **Its client**, a second node that is not behind the gateway, pairs with
   the gateway as a device and calls `pub` through it: `get` for the base's
   source, then `put`, `publish` and `set_channel` for the candidate. A node
@@ -27,16 +28,24 @@ The builder is two Kuri Link nodes in one process, with two keys:
 gateway: it reads and writes files in its work tree and nothing else. Every
 `put`, `publish` and `set_channel` is the builder process's own.
 
-**Allowing browsing without allowing changes** needs the gateway to grant a
-device some apps and not others. Kuri Link's authorizer is asked about the
-app and the method of every request, but the gateway's own program admits
-every paired device to every app and method today, so this is new work in
-the gateway, not in this repository.
+**Allowing browsing without allowing changes** is the gateway's: it grants
+a device some apps and methods and not others (`pair … --app APP[/METHOD]`).
+
+**A page changes its own app and no other.** The builder serves each app in
+its configuration's `apps` under a name of that app's own,
+`pub-build:KIND:NAME` (`kuri_pub::chat::app_for`; neither a kind nor a name
+holds `:`), and answers there only about that app: a `chat` or `undo` about
+another is refused as bad arguments. A page is paired for its own app's
+name, so the gateway refuses it every other. An app whose name holds
+whitespace, or would make that name longer than Kuri Link's 200 bytes,
+cannot be served. `unbound = true` also serves `pub-build`, which answers
+for any app: it is for pages paired before per-app names, until their
+pairings name their app, and is off unless set.
 
 ## The agent's confinement
 
 A request from a front end ends up as text the agent acts on, so whoever
-can talk to `pub-build` can make the agent run commands. The builder
+can talk to the builder can make the agent run commands. The builder
 therefore gives the agent:
 - a fresh work tree holding only the base version's source tree;
 - no credentials but its model's;
@@ -89,7 +98,7 @@ base, and prepares from that. The builder only ever calls `build`.
 
 ## The conversation
 
-`open chat` on the app `pub-build`
+`open chat` on the app's builder name, `pub-build:KIND:NAME`
 
 | Args | Client → server | Server → client |
 |---|---|---|
@@ -176,7 +185,7 @@ served as an untrusted page:
    `stable`, so it shares no storage with the page in use and cannot read
    that page's key.
 2. **The preview page pairs on its own, read-only**: the methods contract.md
-   §3 lists as a read-only grant, and no access to `pub-build`. (This needs
+   §3 lists as a read-only grant, and no access to the builder. (This needs
    the gateway's per-app grants, above.)
 3. **Keeping a candidate, and the conversation, happen on the page in
    use**, never on the candidate.
@@ -189,7 +198,7 @@ served as an untrusted page:
 ## Undo
 
 A page whose pairing may not move channels takes a change back through the
-builder: `undo`, a call on `pub-build`, with the move named whole,
+builder: `undo`, a call on the app's builder name, with the move named whole,
 `{kind, name, channel, from, to, expect}`: the channel moved from `to` to
 `from`, which left it at `expect`. The builder moves it back only if
 
@@ -230,7 +239,7 @@ the agent's own test. A person changes the recipe in a base version.
 A changed tree packs to at most 512 MiB, the most a version's source may
 take when the builder fetches it.
 
-## Faults of `pub-build`
+## Faults of the builder
 
 As in contract.md §4, a fault is Kuri Link's `App` with `<code>: <detail>`.
 `bad_name` and `not_found` mean what they mean there, about the version the

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_link::{Allowlist, CallError, Client, Duplex, Node, NodeKey, Relays, Value};
+use kuri_link::{Allowlist, CallError, Client, Duplex, FaultCode, Node, NodeKey, Relays, Value};
 use kuri_pub::chat::{self, ChatArgs, Event, Items, Message, UndoArgs};
 use kuri_pub::methods::{
     self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult, SetChannelArgs,
@@ -89,8 +89,13 @@ struct Home {
     _builder: Node,
     _person: Node,
     _look: Node,
-    /// The person's client of `pub-build`.
+    /// The person's client of the builder, under the name of the app the
+    /// tests change, `app/page`.
     person: Client,
+    /// A client of the builder under another app's name, `app/other`.
+    other: Client,
+    /// A client of the builder under `pub-build`, which answers for any app.
+    unbound: Client,
     /// A client of the depot, to look.
     look: Client,
 }
@@ -190,7 +195,15 @@ async fn home() -> Home {
         .relays(Relays::None)
         .bind_addr(loopback())
         .authorizer(Allowlist::new([person_key.public()]))
-        .serve(chat::APP, builder.clone())
+        .serve(
+            &app_for(&kind(), &name()),
+            builder.served_for(Some((kind(), name()))),
+        )
+        .serve(
+            &app_for(&kind(), &other()),
+            builder.served_for(Some((kind(), other()))),
+        )
+        .serve(chat::APP, builder.served_for(None))
         .bind()
         .await
         .unwrap();
@@ -207,10 +220,16 @@ async fn home() -> Home {
         .bind()
         .await
         .unwrap();
+    let at = builder_node.bound_addr();
     let person = person_node
-        .connect(builder_node.bound_addr(), chat::APP)
+        .connect(at.clone(), &app_for(&kind(), &name()))
         .await
         .unwrap();
+    let other = person_node
+        .connect(at.clone(), &app_for(&kind(), &other()))
+        .await
+        .unwrap();
+    let unbound = person_node.connect(at, chat::APP).await.unwrap();
     let look_node = Node::builder()
         .secret_key(look_key)
         .relays(Relays::None)
@@ -231,6 +250,8 @@ async fn home() -> Home {
         _person: person_node,
         _look: look_node,
         person,
+        other,
+        unbound,
         look,
     }
 }
@@ -304,6 +325,26 @@ where
             Err(f) if f.code == Code::Busy => tokio::time::sleep(Duration::from_millis(20)).await,
             Err(f) => panic!("{f}"),
         }
+    }
+}
+
+/// The Kuri Link name the builder serves `kind/name` under.
+fn app_for(kind: &Kind, name: &Name) -> String {
+    chat::app_for(kind, name).unwrap()
+}
+
+/// Another app, whose builder name the person's page is not paired for in
+/// production; here the same key reaches it, to see the builder refuse.
+fn other() -> Name {
+    Name::new("other").unwrap()
+}
+
+/// The message of a request refused as bad arguments; panics on anything
+/// else.
+fn bad_args<T: std::fmt::Debug>(r: Result<T, CallError>) -> String {
+    match r {
+        Err(CallError::Fault(f)) if f.code == FaultCode::BadRequest => f.message,
+        other => panic!("not refused as bad arguments: {other:?}"),
     }
 }
 
@@ -693,4 +734,40 @@ async fn a_builder_that_fails_is_not_held_by_a_person_who_stays() {
     })
     .await
     .expect("within patience");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_builder_name_serves_its_own_app_and_no_other() {
+    let h = home().await;
+    // Under another app's name, neither a conversation nor an Undo about
+    // this app reaches the builder.
+    let chat = ChatArgs {
+        kind: kind(),
+        name: name(),
+        channel: None,
+        version: Some(Version::new("1.0").unwrap()),
+    };
+    let why = bad_args(open_with(&h.other, chat.clone()).await.map(|_| ()));
+    assert!(why.contains("app/other here, not app/page"), "{why}");
+    let undo_args = Value::serialized(&UndoArgs {
+        kind: kind(),
+        name: name(),
+        channel: Channel::new("stable").unwrap(),
+        from: Version::new("1.0").unwrap(),
+        to: Version::new("0.9").unwrap(),
+        expect: 1,
+    })
+    .unwrap();
+    bad_args(h.other.call(chat::UNDO, undo_args.clone()).await);
+    // Under its own name, and under `pub-build`, the same Undo reaches the
+    // builder, which finds no move of its own to take back.
+    for client in [&h.person, &h.unbound] {
+        let found = client.call(chat::UNDO, undo_args.clone()).await;
+        assert_eq!(fault_of(found.unwrap_err()).code, Code::NotFound);
+    }
+    // The refusals held nothing: the builder is free for a conversation.
+    let io = open_with(&h.person, chat)
+        .await
+        .expect("the builder is free");
+    converse(io, &[]).await;
 }

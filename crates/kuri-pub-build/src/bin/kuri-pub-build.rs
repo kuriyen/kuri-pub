@@ -71,10 +71,16 @@ mod unix {
             .proxy()
             .map_err(|e| format!("the agent's proxy: {e}"))?;
         let builder = Builder::new(config.settings(proxy));
-        let node = Node::builder()
-            .secret_key(backend_key)
-            .relays(Relays::None)
-            .serve(kuri_pub::chat::APP, builder.clone())
+        // One Kuri Link app per app whose pages may ask, so a page's pairing
+        // reaches its own app's builder and no other's.
+        let mut node = Node::builder().secret_key(backend_key).relays(Relays::None);
+        for (app, kind, name) in config.served() {
+            node = node.serve(&app, builder.served_for(Some((kind, name))));
+        }
+        if config.unbound {
+            node = node.serve(kuri_pub::chat::APP, builder.served_for(None));
+        }
+        let node = node
             .behind_gateway(gateway.addr().clone())
             .bind()
             .await
@@ -109,9 +115,13 @@ mod unix {
                 addr
             }
         };
+        let mut apps: Vec<String> = config.served().into_iter().map(|(app, ..)| app).collect();
+        if config.unbound {
+            apps.push(kuri_pub::chat::APP.to_owned());
+        }
         eprintln!(
             "serving {} as {} through the gateway {}; calling {} as {}",
-            kuri_pub::chat::APP,
+            apps.join(" "),
             node.id().fmt_short(),
             gateway.id.fmt_short(),
             kuri_pub::APP,
