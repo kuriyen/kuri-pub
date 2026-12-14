@@ -5,7 +5,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import 'package:kuri_link/kuri_link.dart' show LinkClient, newKey;
+import 'package:kuri_link/kuri_link.dart'
+    show FaultCode, LinkClient, LinkError, PeerAddr, newKey;
 
 import 'builder.dart';
 import 'depot.dart';
@@ -83,6 +84,7 @@ enum Phase {
   starting,
   unpaired,
   damagedTicket,
+  staleTicket,
   pairing,
   connecting,
   ready,
@@ -134,6 +136,20 @@ class Front extends ChangeNotifier {
   /// Which wait for the server is the current one: a later change, or an
   /// Undo, makes every earlier wait give up without reloading.
   int _going = 0;
+
+  /// How the page redeems a ticket, and opens the depot once paired:
+  /// [pair] and [Connection.open], or a test's stand-ins.
+  Future<PeerAddr> Function(Uint8List key, String ticket) pairWith = pair;
+  Future<Connection> Function(Uint8List key, PeerAddr home) connectWith =
+      Connection.open;
+
+  /// How long pairing waits before it says the ticket may be stale, and
+  /// how long at most before it gives up on it. The relay refuses the
+  /// temporary key of a ticket that is out of date, and that refusal
+  /// reaches the page as no answer at all, so only a deadline tells it
+  /// apart from a home that is slow.
+  Duration pairingSlow = const Duration(seconds: 15);
+  Duration pairingPatience = const Duration(seconds: 45);
 
   Keep? _keep;
 
@@ -199,19 +215,32 @@ class Front extends ChangeNotifier {
       var key = keep.key;
       var home = keep.home;
       if (ticket != null && ticket.isEmpty) {
-        phase = Phase.damagedTicket;
-        _say(
-          'The ticket after the # is damaged: copy it again, whole',
-          error: true,
-        );
+        _damaged();
         return;
       }
       if (ticket != null) {
         phase = Phase.pairing;
         _say('Pairing through the home\'s relay…');
-        key ??= newKey();
-        home = await pair(key, ticket);
-        await keep.save(key, home);
+        final mine = key ?? newKey();
+        final ({PeerAddr? home, String? stale}) redeemed;
+        try {
+          redeemed = await _redeem(mine, ticket);
+        } on DamagedTicket {
+          _damaged();
+          return;
+        }
+        if (redeemed case (home: final PeerAddr paired, stale: _)) {
+          key = mine;
+          home = paired;
+          await keep.save(mine, paired);
+        } else if (key == null || home == null) {
+          final stale = redeemed.stale!;
+          phase = Phase.staleTicket;
+          _say(stale, error: true);
+          return;
+        }
+        // Paired already: the stale ticket changes nothing, and the page
+        // goes on with the pairing it keeps.
       }
       if (key == null || home == null) {
         phase = Phase.unpaired;
@@ -220,7 +249,7 @@ class Front extends ChangeNotifier {
       }
       phase = Phase.connecting;
       _say('Connecting…');
-      _connection = await Connection.open(key, home);
+      _connection = await connectWith(key, home);
       _depot = _connection!.depot;
       _reachBuilder = _connection!.builder;
       phase = Phase.ready;
@@ -230,6 +259,58 @@ class Front extends ChangeNotifier {
       phase = Phase.failed;
       _say('$e', error: true);
       rethrow;
+    }
+  }
+
+  void _damaged() {
+    phase = Phase.damagedTicket;
+    _say(
+      'The ticket after the # is damaged: copy it again, whole',
+      error: true,
+    );
+  }
+
+  static const _noAnswer =
+      'No answer from the home through its relay yet. A link pairs '
+      'once, within 10 minutes of being made';
+
+  static const _staleOrOff =
+      '$_noAnswer: if this one is older, or was used already, ask for a '
+      'new one. If it is new, the home may be off.';
+
+  /// Redeems `ticket` for `key`: the home's address, or, for a ticket
+  /// the home refused or never answered, why it is no good, to show.
+  /// Other errors go up as they are.
+  Future<({PeerAddr? home, String? stale})> _redeem(
+    Uint8List key,
+    String ticket,
+  ) async {
+    final slow = Timer(pairingSlow, () {
+      if (phase == Phase.pairing) _say('$_noAnswer…');
+    });
+    try {
+      return (
+        home: await pairWith(key, ticket).timeout(pairingPatience),
+        stale: null,
+      );
+    } on TimeoutException {
+      return (home: null, stale: _staleOrOff);
+    } on LinkError catch (e) {
+      if (e.fault == FaultCode.denied) {
+        return (
+          home: null,
+          stale:
+              'The home refused this link: it was used already, is more '
+              'than 10 minutes old, or was withdrawn. Ask for a new one.',
+        );
+      }
+      // Never answered (no way through, or a stream that broke): the same,
+      // to the person, as running out of patience. The text was read as a
+      // ticket before, so it is not a damaged one.
+      if (e.fault == null) return (home: null, stale: _staleOrOff);
+      rethrow;
+    } finally {
+      slow.cancel();
     }
   }
 

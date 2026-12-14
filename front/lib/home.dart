@@ -178,13 +178,29 @@ class Change {
 /// Pairing needs only the key, to sign with, so this node binds to no relay:
 /// a relay that carries only paired keys refuses a node bound to it before
 /// its key is paired. The ticket's short-lived node does the relay work.
+///
+/// Throws [DamagedTicket] if `ticket` is not one, before anything is sent.
 Future<PeerAddr> pair(Uint8List key, String ticket) async {
+  try {
+    ticketBackEnd(ticket: ticket);
+  } on LinkError catch (e) {
+    throw DamagedTicket(e.message);
+  }
   final node = await LinkNode.startWithKey(key: key, relays: const []);
   try {
     return await node.pair(ticket: ticket);
   } finally {
     await node.shutdown();
   }
+}
+
+/// What [pair] throws for text that is not a ticket.
+class DamagedTicket implements Exception {
+  const DamagedTicket(this.why);
+  final String why;
+
+  @override
+  String toString() => 'DamagedTicket: $why';
 }
 
 /// The depot, open: the node bound to the home's relays, and the client.

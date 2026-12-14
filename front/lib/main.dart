@@ -200,7 +200,9 @@ class _KuriPubState extends State<KuriPub> {
                 ],
               ),
             ),
-            Phase.unpaired || Phase.damagedTicket => const Unpaired(),
+            Phase.unpaired ||
+            Phase.damagedTicket ||
+            Phase.staleTicket => const Unpaired(),
             _ => const SizedBox.shrink(),
           },
         );
