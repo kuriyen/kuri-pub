@@ -68,6 +68,22 @@ the file is its own user's and no one else may open it (`chmod 600`). It
 never writes a key to a log, an error or a reply, and no device ever holds a
 Kavita key, token or password.
 
+### What a person sees of others' books
+
+A series Kavita does not show the person is `not_found` to them, and so is
+anything the bridge asks about it on their behalf (whether it is wanted,
+putting it on the list). Kavita 0.9.1.4 answers such a series with 404, but
+no release promises that, so the bridge counts a series as shown only if
+Kavita answers with that very series: an empty answer, `null` or another
+series is `not_found` too.
+
+A reading list someone has promoted is listed to everyone, under its own
+title and with its whole count. Its chapters are not: Kavita 0.9.1.4 gives
+each reader only the chapters of libraries they may read, so a list of
+books someone else may read comes to them empty, though its count says
+how many it holds. A list's title and count are its owner's to choose, so
+promote a list only if its title is fit for everyone in the home.
+
 ## Pages
 
 Kavita gives a PDF only whole, and a home's scans run to hundreds of MB, so
@@ -121,4 +137,7 @@ Kavita's machine and point it at loopback (`http://127.0.0.1:…`), or reach
 Kavita over https. The bridge follows no redirect. Reading from away goes through pub: pairing, the relay and
 the bridge. The bridge is tested against Kavita 0.9.1.4, and says at each start
 which Kavita it found; Kavita's API is not promised stable between its
-releases, so pin Kavita's image and move it with the bridge.
+releases, so pin Kavita's image and move it with the bridge. Before moving
+it, check first the two things above that the bridge takes from Kavita on
+trust: a series a person may not read is not answered as theirs, and a
+promoted list gives them none of the chapters they may not read.
