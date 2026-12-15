@@ -163,6 +163,9 @@ class FakeLibrary implements LinkClient {
   /// When set, a page is sent only once it completes.
   Completer<void>? holdPages;
 
+  /// Method → what its answer waits for.
+  final Map<String, Completer<void>> holds = {};
+
   List<Asked> of(String method) => [
     for (final a in asked)
       if (a.method == method) a,
@@ -271,6 +274,7 @@ class FakeLibrary implements LinkClient {
   }) async {
     final args = cbor.decode(argsCbor).toObject() as Map;
     asked.add(Asked(method, args));
+    await holds[method]?.future;
     final fails = this.fails[method];
     if (fails != null) throw fails;
     return Uint8List.fromList(cbor.encode(CborValue(_answer(method, args))));

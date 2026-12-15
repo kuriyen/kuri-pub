@@ -415,18 +415,24 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Reads the next page of works.
+  /// Reads the next page of works on the shelf shown. A page that comes
+  /// once another shelf is shown is dropped.
   Future<void> loadMore() async {
     if (!more || loadingMore) return;
+    final mine = _shelving;
     loadingMore = true;
     moreError = null;
     notifyListeners();
     try {
       final next = await source.catalogue(page: _page + 1, on: shelf);
-      works = [...works, ...await _learn(next.works)];
+      if (mine != _shelving) return;
+      final learned = await _learn(next.works);
+      if (mine != _shelving) return;
+      works = [...works, ...learned];
       more = next.more;
       _page++;
     } catch (e) {
+      if (mine != _shelving) return;
       moreError = libraryTrouble(e);
     }
     loadingMore = false;
@@ -459,6 +465,7 @@ class Library extends ChangeNotifier {
     works = const [];
     listed = const [];
     more = false;
+    loadingMore = false;
     moreError = null;
     shelfError = null;
     loading = true;

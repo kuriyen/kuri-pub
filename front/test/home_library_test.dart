@@ -4,6 +4,8 @@
 // where the person is written once the pages rest, chapters that are not
 // images, and every refusal told in words.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -297,6 +299,30 @@ void main() {
         findsOneWidget,
       );
     });
+  });
+
+  testWidgets('more works that come once another shelf is shown are '
+      'dropped', (tester) async {
+    final bridge = FakeLibrary(perPage: 1);
+    final library = homeOn(bridge);
+    await shelf(tester, library);
+    final late = bridge.holds['series'] = Completer<void>();
+    await tester.tap(find.text('More'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(ListTile, 'Start here'));
+    await tester.pumpAndSettle();
+    late.complete();
+    await tester.pumpAndSettle();
+    expect(library.works, isEmpty, reason: 'a list holds chapters');
+    expect(find.widgetWithText(ListTile, 'Akira · Two'), findsOneWidget);
+    expect(find.text('More'), findsNothing);
+
+    bridge.holds.remove('series');
+    await tester.tap(find.widgetWithText(ListTile, 'All books'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Akira', 'Bone'], reason: 'More works again');
   });
 
   testWidgets('a phone has the shelves as chips', (tester) async {
