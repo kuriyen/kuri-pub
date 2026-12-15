@@ -318,6 +318,24 @@ void main() {
       expect(shelved(tester), ['Bone']);
     });
 
+    testWidgets('a work found and opened is known as opened', (tester) async {
+      final bridge = FakeLibrary();
+      await shelf(tester, homeOn(bridge));
+      await type(tester, 'aki');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(find.text('2 冊'), findsNothing, reason: 'not opened yet');
+      await tester.tap(coverOf('Akira'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(shelved(tester), ['Akira']);
+      expect(find.text('2 冊'), findsOneWidget, reason: 'its chapters known');
+      await tester.tap(coverOf('Akira'));
+      await tester.pumpAndSettle();
+      expect(bridge.of('volumes'), hasLength(1));
+    });
+
     testWidgets('asks with no more than the library takes', (tester) async {
       final bridge = FakeLibrary();
       await shelf(tester, homeOn(bridge));
@@ -381,6 +399,17 @@ void main() {
     progress.gate.complete();
     await tester.pumpAndSettle();
     expect(shelved(tester), ['Bone']);
+  });
+
+  test('a work opened twice has its volumes asked for once', () async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final bare = library.works.first;
+    await library.open(bare);
+    final again = await library.open(bare);
+    expect(again.volumes, hasLength(2));
+    expect(bridge.of('volumes'), hasLength(1));
   });
 
   test('a shelf chosen while the library is still loading keeps its own '

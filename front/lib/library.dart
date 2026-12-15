@@ -521,9 +521,17 @@ class Library extends ChangeNotifier {
   /// to read the volumes goes up; one to read the position keeps the one
   /// known, or leaves the work at its start.
   Future<Work> open(Work work) async {
+    // The work as last opened, with its volumes, if it was.
+    final had = _known[work.key];
+    if (had != null && had.volumes.isNotEmpty) work = had;
     final opened = await source.open(work);
     if (!identical(opened, work)) {
-      works = [for (final w in works) w.key == work.key ? opened : w];
+      Work now(Work w) => w.key == work.key ? opened : w;
+      works = [for (final w in works) now(w)];
+      found = switch (found) {
+        final some? => [for (final w in some) now(w)],
+        null => null,
+      };
     }
     _known[opened.key] = opened;
     try {
