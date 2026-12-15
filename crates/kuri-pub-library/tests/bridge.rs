@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Person, Service, Value};
 use kuri_pub::Code;
 use kuri_pub::library::{
-    self, ChapterArgs, ContinueArgs, Format, PageArgs, Progress, SeriesArgs, SeriesPage,
-    VolumesArgs,
+    self, ChapterArgs, Collection, ContinueArgs, Format, Found, ListItem, PageArgs, Paging,
+    Progress, ReadingList, ReadingListArgs, SearchArgs, SeriesArgs, SeriesPage, VolumesArgs,
+    WantArgs,
 };
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::Persons;
@@ -51,6 +52,10 @@ struct Fake {
     redirect: bool,
     /// Whether it sends half a PDF, then takes its time over the rest.
     slow: bool,
+    /// The series on ana's want-to-read list.
+    wanted: std::collections::BTreeSet<i64>,
+    /// The filter of each list of series asked for.
+    filters: Vec<serde_json::Value>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -182,9 +187,76 @@ fn answer(
         ("GET", "/api/Library/libraries") => {
             json(serde_json::json!([{ "id": 1, "name": "Scans", "type": 2 }]))
         }
-        ("POST", "/api/Series/all-v2") => json(serde_json::json!([{
-            "id": 3, "name": "樣書", "libraryId": 1, "pages": 2, "format": 4
-        }])),
+        ("POST", "/api/Series/all-v2") => {
+            fake.filters
+                .push(serde_json::from_slice(body).unwrap_or_default());
+            json(serde_json::json!([{
+                "id": 3, "name": "樣書", "libraryId": 1, "pages": 2, "format": 4,
+                "folderPath": "/media/scans/樣書"
+            }]))
+        }
+        ("GET", "/api/Series/3") if user == "ana" => json(serde_json::json!({ "id": 3 })),
+        ("GET", "/api/Search/search") => {
+            let series = if user == "ana" {
+                serde_json::json!([{ "seriesId": 3, "name": "樣書", "libraryId": 1,
+                    "libraryName": "Scans", "format": 4 }])
+            } else {
+                serde_json::json!([])
+            };
+            json(
+                serde_json::json!({ "series": series, "collections": [], "readingLists": [],
+                "files": [{ "id": 2, "filePath": "/media/scans/樣書/樣書.pdf" }] }),
+            )
+        }
+        ("POST", "/api/want-to-read/add-series" | "/api/want-to-read/remove-series") => {
+            let ids: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            for id in ids["seriesIds"].as_array().into_iter().flatten() {
+                let id = id.as_i64().unwrap_or(0);
+                if user != "ana" {
+                    // Kavita takes it without a word, as the real one does.
+                } else if path.ends_with("add-series") {
+                    fake.wanted.insert(id);
+                } else {
+                    fake.wanted.remove(&id);
+                }
+            }
+            ("200 OK", "application/json", Vec::new(), false)
+        }
+        ("POST", "/api/want-to-read/v2") => {
+            let wanted: Vec<_> = if user == "ana" {
+                fake.wanted
+                    .iter()
+                    .map(|id| {
+                        serde_json::json!({ "id": id, "name": "樣書", "libraryId": 1,
+                        "pages": 2, "format": 4 })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            json(serde_json::Value::Array(wanted))
+        }
+        ("GET", "/api/Collection") => json(if user == "ana" {
+            serde_json::json!([{ "id": 1, "title": "四庫", "itemCount": 2, "owner": "admin" }])
+        } else {
+            serde_json::json!([])
+        }),
+        ("POST", "/api/ReadingList/lists") => json(if user == "ana" {
+            serde_json::json!([{ "id": 1, "title": "先讀", "itemCount": 2 }])
+        } else {
+            serde_json::json!([])
+        }),
+        ("GET", "/api/ReadingList/items")
+            if user == "ana" && q.get("readingListId").is_some_and(|l| l == "1") =>
+        {
+            // Out of order, as nothing promises they come in it.
+            json(serde_json::json!([
+                { "order": 1, "chapterId": ARCHIVE_CHAPTER, "seriesId": 4, "seriesName": "Sample",
+                  "title": null, "pagesTotal": 1, "seriesFormat": 1 },
+                { "order": 0, "chapterId": PDF_CHAPTER, "seriesId": 3, "seriesName": "樣書",
+                  "title": "樣書 第一冊", "pagesTotal": 2, "seriesFormat": 4 }
+            ]))
+        }
         ("GET", "/api/Reader/chapter-info") if ana_may => {
             let (pages, format) = if chapter == PDF_CHAPTER {
                 (2, 4)
@@ -805,4 +877,185 @@ async fn a_request_given_up_mid_fetch_leaves_no_lock() {
         "nothing half-fetched is left: {:?}",
         files()
     );
+}
+
+#[tokio::test]
+async fn search_finds_what_the_person_may_read_and_nothing_of_the_server() {
+    let s = setup().await;
+    let search = |who: &str, query: &str| {
+        let (who, query, bridge) = (caller(Some(who)), query.to_owned(), &s.bridge);
+        async move { bridge.search(&who, SearchArgs { query }).await }
+    };
+    let found = search("ana", " 樣書 ").await.unwrap();
+    assert_eq!(
+        found,
+        [Found {
+            id: 3,
+            name: "樣書".into(),
+            library: 1,
+            format: Format::Pdf
+        }]
+    );
+    assert!(search("bo", "樣書").await.unwrap().is_empty());
+    for query in ["", "   ", &"字".repeat(library::MAX_QUERY + 1)] {
+        let e = search("ana", query).await.unwrap_err();
+        assert_eq!(e.code, Code::BadRange, "{e}");
+    }
+    assert!(
+        search("ana", &"字".repeat(library::MAX_QUERY))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn want_to_read_takes_only_what_kavita_shows_the_person() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let want = |who: &str, want: bool| {
+        let (who, bridge) = (caller(Some(who)), &s.bridge);
+        async move { bridge.want(&who, WantArgs { series: 3, want }).await }
+    };
+    want("ana", true).await.unwrap();
+    let listed = s
+        .bridge
+        .want_to_read(&ana, Paging::default())
+        .await
+        .unwrap();
+    assert_eq!(listed.items.iter().map(|i| i.id).collect::<Vec<_>>(), [3]);
+    let e = want("bo", true).await.unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    assert!(
+        !seen(&s.fake)
+            .iter()
+            .any(|r| r.starts_with("bo POST /api/want-to-read")),
+        "Kavita is not asked to list what bo may not see"
+    );
+    want("ana", false).await.unwrap();
+    let listed = s
+        .bridge
+        .want_to_read(&ana, Paging::default())
+        .await
+        .unwrap();
+    assert!(listed.items.is_empty());
+}
+
+#[tokio::test]
+async fn a_collections_series_are_the_series_list_filtered_by_it() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let found = s.bridge.collections(&ana).await.unwrap();
+    assert_eq!(
+        found,
+        [Collection {
+            id: 1,
+            title: "四庫".into(),
+            count: 2
+        }]
+    );
+    assert!(
+        s.bridge
+            .collections(&caller(Some("bo")))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let args = SeriesArgs {
+        library: Some(1),
+        collection: Some(1),
+        ..SeriesArgs::default()
+    };
+    s.bridge.series(&ana, args).await.unwrap();
+    let filter = s.fake.lock().unwrap().filters.last().cloned().unwrap();
+    assert_eq!(
+        filter["statements"],
+        serde_json::json!([
+            { "comparison": 0, "field": 19, "value": "1" },
+            { "comparison": 0, "field": 7, "value": "1" }
+        ]),
+        "in the library and in the collection"
+    );
+}
+
+#[tokio::test]
+async fn a_reading_list_is_read_in_its_order_and_only_by_its_reader() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let lists = s
+        .bridge
+        .reading_lists(&ana, Paging::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        lists.items,
+        [ReadingList {
+            id: 1,
+            title: "先讀".into(),
+            count: 2
+        }]
+    );
+    let items = s
+        .bridge
+        .reading_list(&ana, ReadingListArgs { list: 1 })
+        .await
+        .unwrap();
+    assert_eq!(
+        items,
+        [
+            ListItem {
+                chapter: PDF_CHAPTER,
+                series: 3,
+                series_name: "樣書".into(),
+                title: "樣書 第一冊".into(),
+                pages: 2,
+                format: Format::Pdf
+            },
+            ListItem {
+                chapter: ARCHIVE_CHAPTER,
+                series: 4,
+                series_name: "Sample".into(),
+                title: String::new(),
+                pages: 1,
+                format: Format::Images
+            },
+        ]
+    );
+    let e = s
+        .bridge
+        .reading_list(&caller(Some("bo")), ReadingListArgs { list: 1 })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+}
+
+#[tokio::test]
+async fn the_lists_answer_by_name_with_or_without_arguments() {
+    let s = setup().await;
+    let bridge = Arc::new(s.bridge);
+    let ana = caller(Some("ana"));
+    for method in [
+        library::WANT_TO_READ,
+        library::READING_LISTS,
+        library::COLLECTIONS,
+    ] {
+        bridge
+            .clone()
+            .call(ana.clone(), method.into(), Value::Null)
+            .await
+            .unwrap_or_else(|e| panic!("{method}: {e}"));
+    }
+    let found = bridge
+        .clone()
+        .call(
+            ana,
+            library::SEARCH.into(),
+            kuri_link::to_value(&SearchArgs {
+                query: "樣書".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let found: Vec<Found> = kuri_link::from_value(found).unwrap();
+    assert_eq!(found.len(), 1);
 }

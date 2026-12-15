@@ -24,8 +24,9 @@ use std::sync::Arc;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::library::{
-    self, Chapter, ChapterArgs, ContinueArgs, Format, Library, PageArgs, Progress, Series,
-    SeriesArgs, SeriesPage, Volume, VolumesArgs,
+    self, Chapter, ChapterArgs, Collection, ContinueArgs, Format, Found, Library, ListItem,
+    PageArgs, Paging, Progress, ReadingList, ReadingListArgs, ReadingListPage, SearchArgs, Series,
+    SeriesArgs, SeriesPage, Volume, VolumesArgs, WantArgs,
 };
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
@@ -105,20 +106,175 @@ impl Bridge {
     /// A page of the series the caller may read.
     pub async fn series(&self, caller: &Caller, args: SeriesArgs) -> Result<SeriesPage, Fault> {
         let s = self.session(caller)?;
-        let page = args.page.unwrap_or(1).max(1);
-        let per_page = args
-            .per_page
-            .unwrap_or(library::DEFAULT_PER_PAGE)
-            .clamp(1, library::MAX_PER_PAGE);
-        let statements: Vec<Statement> = args
-            .library
-            .map(|id| Statement {
+        let only = |field, id: Option<i64>| {
+            id.map(|id| Statement {
                 comparison: 0,
-                field: LIBRARIES_FIELD,
+                field,
                 value: id.to_string(),
             })
+        };
+        let statements = [
+            only(LIBRARIES_FIELD, args.library),
+            only(COLLECTIONS_FIELD, args.collection),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.series_page(s, "Series/all-v2", statements, args.page, args.per_page)
+            .await
+    }
+
+    /// One page of the series the caller wants to read.
+    pub async fn want_to_read(&self, caller: &Caller, args: Paging) -> Result<SeriesPage, Fault> {
+        let s = self.session(caller)?;
+        self.series_page(s, "want-to-read/v2", Vec::new(), args.page, args.per_page)
+            .await
+    }
+
+    /// Puts a series on what the caller wants to read, or takes it off. Kavita
+    /// takes a series its user cannot see onto the list without a word, so
+    /// the bridge asks for the series as the caller first.
+    pub async fn want(&self, caller: &Caller, args: WantArgs) -> Result<(), Fault> {
+        let s = self.session(caller)?;
+        let _: serde_json::Value = self
+            .kavita
+            .get(s, &format!("Series/{}", args.series), &[])
+            .await
+            .map_err(fault)?;
+        let path = if args.want {
+            "want-to-read/add-series"
+        } else {
+            "want-to-read/remove-series"
+        };
+        let body = KSeriesIds {
+            series_ids: vec![args.series],
+        };
+        self.kavita.post(s, path, &[], &body).await.map_err(fault)?;
+        Ok(())
+    }
+
+    /// The series whose names hold a text, as the caller may read them.
+    pub async fn search(&self, caller: &Caller, args: SearchArgs) -> Result<Vec<Found>, Fault> {
+        let s = self.session(caller)?;
+        let query = args.query.trim();
+        if query.is_empty() || query.chars().count() > library::MAX_QUERY {
+            return Err(Fault::new(
+                Code::BadRange,
+                format!("search for 1 to {} characters", library::MAX_QUERY),
+            ));
+        }
+        let found: KSearch = self
+            .kavita
+            .get(
+                s,
+                "Search/search",
+                &[
+                    ("queryString", query.to_owned()),
+                    ("includeChapterAndFiles", "false".to_owned()),
+                ],
+            )
+            .await
+            .map_err(fault)?;
+        Ok(found
+            .series
             .into_iter()
+            .map(|f| Found {
+                id: f.series_id,
+                name: f.name,
+                library: f.library_id,
+                format: format_of(f.format),
+            })
+            .collect())
+    }
+
+    /// The collections the caller may see.
+    pub async fn collections(&self, caller: &Caller) -> Result<Vec<Collection>, Fault> {
+        let s = self.session(caller)?;
+        let found: Vec<KCollection> = self.kavita.get(s, "Collection", &[]).await.map_err(fault)?;
+        Ok(found
+            .into_iter()
+            .map(|c| Collection {
+                id: c.id,
+                title: c.title,
+                count: count(c.item_count),
+            })
+            .collect())
+    }
+
+    /// One page of the caller's reading lists.
+    pub async fn reading_lists(
+        &self,
+        caller: &Caller,
+        args: Paging,
+    ) -> Result<ReadingListPage, Fault> {
+        let s = self.session(caller)?;
+        let (page, per_page) = paging(args.page, args.per_page);
+        let query = [
+            ("PageNumber", page.to_string()),
+            ("PageSize", per_page.to_string()),
+            ("includePromoted", "true".to_owned()),
+        ];
+        let reply = self
+            .kavita
+            .post(s, "ReadingList/lists", &query, &serde_json::json!({}))
+            .await
+            .map_err(fault)?;
+        let more = more_pages(&reply);
+        let found: Vec<KReadingList> = reply
+            .json()
+            .await
+            .map_err(|e| storage(format!("a list of reading lists: {}", e.without_url())))?;
+        let items = found
+            .into_iter()
+            .map(|l| ReadingList {
+                id: l.id,
+                title: l.title,
+                count: count(l.item_count),
+            })
             .collect();
+        Ok(ReadingListPage { items, more })
+    }
+
+    /// A reading list's chapters, in its order.
+    pub async fn reading_list(
+        &self,
+        caller: &Caller,
+        args: ReadingListArgs,
+    ) -> Result<Vec<ListItem>, Fault> {
+        let s = self.session(caller)?;
+        let mut found: Vec<KListItem> = self
+            .kavita
+            .get(
+                s,
+                "ReadingList/items",
+                &[("readingListId", args.list.to_string())],
+            )
+            .await
+            .map_err(fault)?;
+        found.sort_by_key(|i| i.order);
+        Ok(found
+            .into_iter()
+            .map(|i| ListItem {
+                chapter: i.chapter_id,
+                series: i.series_id,
+                series_name: i.series_name,
+                title: i.title,
+                pages: count(i.pages_total),
+                format: format_of(i.series_format),
+            })
+            .collect())
+    }
+
+    /// One page of a list of series from Kavita's filtered lists.
+    async fn series_page(
+        &self,
+        s: &Session,
+        path: &str,
+        statements: Vec<Statement>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+    ) -> Result<SeriesPage, Fault> {
+        let (page, per_page) = paging(page, per_page);
         let filter = Filter {
             statements,
             combination: 1,
@@ -134,15 +290,10 @@ impl Bridge {
         ];
         let reply = self
             .kavita
-            .post(s, "Series/all-v2", &query, &filter)
+            .post(s, path, &query, &filter)
             .await
             .map_err(fault)?;
-        let more = reply
-            .headers()
-            .get("Pagination")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| serde_json::from_str::<Pagination>(v).ok())
-            .is_some_and(|p| p.current_page < p.total_pages);
+        let more = more_pages(&reply);
         let found: Vec<KSeries> = reply
             .json()
             .await
@@ -427,6 +578,28 @@ impl Drop for Held<'_> {
 
 /// Kavita's filter field for "in this library".
 const LIBRARIES_FIELD: i32 = 19;
+/// Kavita's filter field for "in this collection".
+const COLLECTIONS_FIELD: i32 = 7;
+
+/// A request's page and page size, made sane.
+fn paging(page: Option<u32>, per_page: Option<u32>) -> (u32, u32) {
+    (
+        page.unwrap_or(1).max(1),
+        per_page
+            .unwrap_or(library::DEFAULT_PER_PAGE)
+            .clamp(1, library::MAX_PER_PAGE),
+    )
+}
+
+/// Whether Kavita's `Pagination` header says a later page holds more.
+fn more_pages(reply: &reqwest::Response) -> bool {
+    reply
+        .headers()
+        .get("Pagination")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| serde_json::from_str::<Pagination>(v).ok())
+        .is_some_and(|p| p.current_page < p.total_pages)
+}
 
 /// Kavita's volume number for chapters that are in no volume, and for
 /// specials: not a volume to show.
@@ -501,6 +674,15 @@ fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, AppError> {
     kuri_link::from_value(value)
 }
 
+/// Arguments that may be left out altogether, as `null`.
+fn args_or_default<T: for<'de> Deserialize<'de> + Default>(value: Value) -> Result<T, AppError> {
+    if value == Value::Null {
+        Ok(T::default())
+    } else {
+        args(value)
+    }
+}
+
 fn reply<T: Serialize>(value: Result<T, Fault>) -> Result<Value, AppError> {
     kuri_link::to_value(&value.map_err(failed)?)
 }
@@ -515,18 +697,21 @@ impl Service for Bridge {
         Box::pin(async move {
             match method.as_str() {
                 library::LIBRARIES => reply(self.libraries(&caller).await),
-                library::SERIES => {
-                    let a = if value == Value::Null {
-                        SeriesArgs::default()
-                    } else {
-                        args(value)?
-                    };
-                    reply(self.series(&caller, a).await)
-                }
+                library::SERIES => reply(self.series(&caller, args_or_default(value)?).await),
                 library::VOLUMES => reply(self.volumes(&caller, args(value)?).await),
                 library::PROGRESS => reply(self.progress(&caller, args(value)?).await),
                 library::SET_PROGRESS => reply(self.set_progress(&caller, args(value)?).await),
                 library::CONTINUE => reply(self.continue_at(&caller, args(value)?).await),
+                library::SEARCH => reply(self.search(&caller, args(value)?).await),
+                library::WANT_TO_READ => {
+                    reply(self.want_to_read(&caller, args_or_default(value)?).await)
+                }
+                library::WANT => reply(self.want(&caller, args(value)?).await),
+                library::COLLECTIONS => reply(self.collections(&caller).await),
+                library::READING_LISTS => {
+                    reply(self.reading_lists(&caller, args_or_default(value)?).await)
+                }
+                library::READING_LIST => reply(self.reading_list(&caller, args(value)?).await),
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })
@@ -672,6 +857,65 @@ impl KChapterInfo {
         });
         format!("{hash:016x}")
     }
+}
+
+#[derive(Deserialize)]
+struct KSearch {
+    #[serde(default, deserialize_with = "or_empty")]
+    series: Vec<KFound>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KFound {
+    series_id: i64,
+    name: String,
+    library_id: i64,
+    #[serde(default)]
+    format: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KCollection {
+    id: i64,
+    #[serde(default, deserialize_with = "or_empty")]
+    title: String,
+    #[serde(default)]
+    item_count: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KReadingList {
+    id: i64,
+    #[serde(default, deserialize_with = "or_empty")]
+    title: String,
+    #[serde(default)]
+    item_count: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KListItem {
+    #[serde(default)]
+    order: i64,
+    chapter_id: i64,
+    series_id: i64,
+    #[serde(default, deserialize_with = "or_empty")]
+    series_name: String,
+    #[serde(default, deserialize_with = "or_empty")]
+    title: String,
+    #[serde(default)]
+    pages_total: i64,
+    #[serde(default)]
+    series_format: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KSeriesIds {
+    series_ids: Vec<i64>,
 }
 
 #[derive(Deserialize)]

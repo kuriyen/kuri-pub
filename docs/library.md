@@ -21,12 +21,18 @@ not.
 | Method | Kind | Answers |
 |---|---|---|
 | `libraries` | call | the libraries the person may read |
-| `series` | call | one page of the series in a library, or in all, with whether more follow |
+| `series` | call | one page of the series in a library, a collection, or all, with whether more follow |
 | `volumes` | call | a series' volumes and their chapters, in reading order |
 | `page` | stream | one page's image |
 | `progress` | call | the page the person is on in a chapter |
 | `set_progress` | call | records that page |
 | `continue` | call | the chapter of a series the person reads next |
+| `search` | call | the series whose names hold a text |
+| `want_to_read` | call | one page of the series the person wants to read |
+| `want` | call | puts a series on that list, or takes it off |
+| `collections` | call | the collections the person may see |
+| `reading_lists` | call | one page of the person's reading lists |
+| `reading_list` | call | a reading list's chapters, in its order |
 
 Faults are kuri-pub's (`code: detail`), and two are the library's own:
 
