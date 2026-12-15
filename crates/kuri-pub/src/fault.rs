@@ -50,13 +50,16 @@ pub enum Code {
     NotPatchable,
     /// From `pub-build`: the builder already holds a conversation.
     Busy,
+    /// From `pub-library`: the calling device is no one's, or its person
+    /// has no place in the library.
+    NoPerson,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 15] = [
+pub const CODES: [Code; 16] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -72,6 +75,7 @@ pub const CODES: [Code; 15] = [
     Code::NoShare,
     Code::NotPatchable,
     Code::Busy,
+    Code::NoPerson,
 ];
 
 impl Code {
@@ -93,6 +97,7 @@ impl Code {
             Code::NoShare => "no_share",
             Code::NotPatchable => "not_patchable",
             Code::Busy => "busy",
+            Code::NoPerson => "no_person",
             Code::Unknown(code) => code,
         }
     }

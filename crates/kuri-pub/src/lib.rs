@@ -36,6 +36,7 @@ pub mod cbor;
 pub mod chat;
 pub mod digest;
 pub mod fault;
+pub mod library;
 pub mod manifest;
 pub mod methods;
 pub mod names;
