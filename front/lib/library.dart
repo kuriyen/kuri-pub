@@ -538,6 +538,10 @@ class Library extends ChangeNotifier {
   /// to read the volumes goes up; one to read the position keeps the one
   /// known, or leaves the work at its start.
   Future<Work> open(Work work) async {
+    // This opening's turns are taken before it waits on anything, so that
+    // whatever is done while it waits is newer than its answers.
+    final place = _turn(_placeTurns, work.key);
+    final want = _turn(_wantTurns, work.key);
     // The work as last opened, with its volumes, if it was.
     final had = _known[work.key];
     if (had != null && had.volumes.isNotEmpty) work = had;
@@ -551,7 +555,6 @@ class Library extends ChangeNotifier {
       };
     }
     _known[opened.key] = opened;
-    final place = _turn(_placeTurns, work.key);
     try {
       final known = await progress.positions(opened);
       // A page turned or an opening begun since knows better.
@@ -565,11 +568,10 @@ class Library extends ChangeNotifier {
     } catch (_) {
       // Read from the start, and the place is kept from there.
     }
-    final want = _turn(_wantTurns, opened.key);
     try {
       final wanted = await source.wants(opened);
       // A choice made or an opening begun since knows better.
-      if (want == _wantTurns[opened.key]) {
+      if (want == _wantTurns[work.key]) {
         switch (wanted) {
           case final wanted?:
             _wanted[opened.key] = wanted;
@@ -580,7 +582,7 @@ class Library extends ChangeNotifier {
     } catch (_) {
       // Not known: a work's page offers no choice it cannot show, unless
       // a later opening or choice knows.
-      if (want == _wantTurns[opened.key]) _wanted.remove(opened.key);
+      if (want == _wantTurns[work.key]) _wanted.remove(opened.key);
     }
     notifyListeners();
     return opened;

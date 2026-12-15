@@ -31,11 +31,16 @@ class HeldProgress extends PersonProgress {
 
   String? held;
   Object? fails;
+
+  /// Whether only the first question about `held` waits.
+  bool once = false;
+  bool _waited = false;
   final gate = Completer<void>();
 
   @override
   Future<List<Position>> positions(Work work) async {
-    if (work.key == held) {
+    if (work.key == held && !(once && _waited)) {
+      _waited = true;
       await gate.future;
       if (fails case final fails?) throw fails;
     }
@@ -424,6 +429,43 @@ void main() {
       expect(library.wants(work), isTrue);
     });
   }
+
+  test('a page turned while a work is first opened is not undone by that '
+      'opening', () async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = library.works.first;
+    final held = bridge.holds['volumes'] = Completer<void>();
+    final opening = library.open(work);
+    await pumpEventQueue();
+    await library.remember(work, 1, 5);
+    held.complete();
+    await opening;
+    expect(library.here(work)?.volume, 1);
+    expect(library.here(work)?.page, 5);
+  });
+
+  test('an opening stalled before it asks about the want does not undo what '
+      'a later opening found', () async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge));
+    final library = homeOn(bridge, progress: progress);
+    await library.load();
+    final work = await library.open(library.works.first);
+    progress
+      ..held = work.key
+      ..once = true;
+    final first = library.open(work);
+    await pumpEventQueue();
+    bridge.wanted.add(work.series!);
+    await library.open(work);
+    expect(library.wants(work), isTrue);
+    bridge.fails['wanted'] = fault('storage');
+    progress.gate.complete();
+    await first;
+    expect(library.wants(work), isTrue);
+  });
 
   test('a place answered late by an earlier opening does not undo a page '
       'turned since', () async {
