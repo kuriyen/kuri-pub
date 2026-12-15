@@ -1140,6 +1140,13 @@ async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
         ("200 OK", b"[3]", Code::NotFound),
         ("200 OK", br#"[{ "id": 3 }]"#, Code::NotFound),
         ("200 OK", br#"{ "id": 4, "id": 3 }"#, Code::Storage),
+        ("200 OK", b"{}", Code::NotFound),
+        ("200 OK", br#"{ "id": null }"#, Code::NotFound),
+        (
+            "200 OK",
+            b"<!doctype html><title>Kavita</title>",
+            Code::Storage,
+        ),
     ] {
         s.fake.lock().unwrap().series_3 = Some((status, body.to_vec()));
         let want = s

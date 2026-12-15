@@ -171,19 +171,26 @@ impl Bridge {
             .get_body(s, &format!("Series/{series}"), &[])
             .await
             .map_err(fault)?;
-        // Only an object: not an empty answer, null, or a list, which serde
-        // would read into a struct by position. Read into a struct, an
-        // object naming its id twice is refused rather than read either way.
+        // Only an object naming this series. An empty answer, null, a list
+        // (which serde would read into a struct by position) or an object
+        // with another id or none is not shown; what is not JSON at all is
+        // Kavita failing, as is an object naming its id twice, which a struct
+        // refuses rather than read either way.
         #[derive(Deserialize)]
         struct Shown {
-            id: i64,
+            #[serde(default)]
+            id: Option<i64>,
         }
-        if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        if body.iter().all(u8::is_ascii_whitespace) {
             return Err(fault(kavita::Error::NotFound));
         }
-        let got: Shown =
-            serde_json::from_slice(&body).map_err(|e| storage(format!("a series: {e}")))?;
-        if got.id == series {
+        let what = |e: serde_json::Error| storage(format!("a series: {e}"));
+        let value: serde_json::Value = serde_json::from_slice(&body).map_err(what)?;
+        if !value.is_object() {
+            return Err(fault(kavita::Error::NotFound));
+        }
+        let got: Shown = serde_json::from_slice(&body).map_err(what)?;
+        if got.id == Some(series) {
             Ok(())
         } else {
             Err(fault(kavita::Error::NotFound))
