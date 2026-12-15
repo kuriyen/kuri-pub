@@ -132,22 +132,39 @@ The home's library answers each person with what they may read and where
 they are (docs/library.md). The front reads it through
 `lib/library_client.dart`, and `lib/home_library.dart` puts it on the shelf:
 
-- **A series is a work**, shelved under its library's name: the libraries
-  are the collections. The shelf asks for 50 series at a time, and **More**
-  under the covers asks for the next 50. A search looks through the series
-  read so far.
+- **A series is a work.** The shelf asks for 50 series at a time, and
+  **More** under the covers asks for the next 50.
+- **The shelves are the library's own**, in the column beside the covers,
+  or as chips on a phone: all books; **Want to read**; the collections,
+  each with how many series it holds; and the reading lists. A shelf of
+  series is read a page at a time, as all books are. A reading list shows
+  its chapters in its order, and a tap opens one in the reader, at the page
+  the person is on in it.
+- **Want to read** is also a choice on a work's page: **Want to read**
+  puts it there, **Wanted** takes it off. The list is read whole when the
+  library loads, so each work's page knows its own.
+- **A search** asks the library, once typing has rested, for the series
+  whose names hold the words: every series, not only those read so far.
+  What it finds stands in place of the shelf until the field is empty.
 - **A series' chapters are the reader's volumes**, in reading order, each
   called by its volume's name and its own title. They are asked for when a
   work's page opens, not for the shelf. Past a chapter's end is the next
-  chapter, as past a volume's end is the next volume.
-- **A cover** is a board with the title on it: the contract has no picture
-  of a series yet.
-- **Where the person goes on** is the library's: opening a work asks it for
-  the chapter the person reads next, and their page in it, and **Go on**
-  opens there. Pages are turned as before, and the page they rest on is
-  written back once the turning has stopped for three seconds, at once when
-  the reader moves to another chapter, and on leaving the reader. Progress
-  is the person's, on every device they read on.
+  chapter, as past a volume's end is the next volume. A chapter with no
+  pages is turned past.
+- **A cover** is a board with the title on it, and so is a thumbnail: the
+  contract has no picture of a series yet, and only the reader fetches
+  pages.
+- **Where the person goes on** is the library's: every opening of a work
+  asks it for the chapter the person reads next, and their page in it, and
+  **Go on** opens there. Pages are turned as before, and the page they rest
+  on is written back once the turning has stopped for three seconds, at
+  once when the reader moves to another chapter, and on leaving the reader.
+  Progress is the person's, on every device they read on.
+- **A chapter is read through** once its last page has been on the screen,
+  alone or facing the one before it. The library counts pages read, not
+  the page a reader is on, so the front then writes the chapter's number of
+  pages, and keeps writing it after a turn back. A chapter the library
+  says is read through opens at its first page.
 - **Pages** are fetched as they are shown, and the two after those shown
   are fetched ahead. The last 24 are kept, so a turn back costs nothing.
 - **A chapter that is not images** (EPUB, or a form the front does not
@@ -158,8 +175,9 @@ they are (docs/library.md). The front reads it through
   reach. Where the first listing fails, or the page's pairing does not
   include the library, the shelf shows the sample, under why.
 
-The direction pages turn in is left to right, as the contract does not say
-a series' own; a person turns it round per work as for any other.
+The library keeps the direction pages turn in as a person's preference,
+not a series' own, so pages turn left to right here, and a person turns a
+work round on a device as for any other.
 
 ## What a library server does, and what this keeps
 
