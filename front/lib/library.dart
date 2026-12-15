@@ -219,6 +219,13 @@ abstract class LibrarySource {
   /// The chapters on a reading list, in its order.
   Future<List<ListItem>> listed(LibraryShelf list) async => const [];
 
+  /// The keys of the works the person wants to read; null for a source
+  /// that keeps no such list.
+  Future<Set<String>?> wanted() async => null;
+
+  /// Puts `work` on what the person wants to read, or takes it off.
+  Future<void> want(Work work, bool on) async {}
+
   /// The work a chapter on a reading list is in, its volumes not yet known.
   Work workOf(ListItem item) => throw UnsupportedError('no reading lists');
 
@@ -336,6 +343,22 @@ class Library extends ChangeNotifier {
   /// The chapters on the reading list shown.
   List<ListItem> listed = const [];
 
+  /// The keys of the works the person wants to read, where known.
+  Set<String>? _wanted;
+
+  /// Whether the person wants to read `work`; null where it is not known.
+  bool? wants(Work work) => _wanted?.contains(work.key);
+
+  /// Puts `work` on what the person wants to read, or takes it off. A
+  /// refusal goes up, and nothing changes here.
+  Future<void> want(Work work, bool on) async {
+    await source.want(work, on);
+    final wanted = _wanted ??= {};
+    on ? wanted.add(work.key) : wanted.remove(work.key);
+    notifyListeners();
+    if (shelf?.kind == ShelfKind.wanted) await showShelf(shelf);
+  }
+
   /// Why the shelf shown could not be read, in words.
   String? shelfError;
   int _shelving = 0;
@@ -371,6 +394,11 @@ class Library extends ChangeNotifier {
           shelves = await source.shelves();
         } catch (_) {
           // All the works are still there; only the shelves are missing.
+        }
+        try {
+          _wanted = await source.wanted();
+        } catch (_) {
+          // Not known: a work's page offers no choice it cannot show.
         }
       }
     } catch (e) {

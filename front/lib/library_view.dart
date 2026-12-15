@@ -774,6 +774,17 @@ class _WorkView extends StatelessWidget {
   final Library library;
   final Work work;
 
+  /// Puts the work on what the person wants to read, or takes it off; why
+  /// not, in words, if the library refuses.
+  Future<void> _want(BuildContext context, bool on) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await library.want(work, on);
+    } catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text(libraryTrouble(e))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: library,
@@ -856,6 +867,16 @@ class _WorkView extends StatelessWidget {
                           volume: there.volume,
                           page: there.page,
                         ),
+                      ),
+                    if (library.wants(work) case final wanted?)
+                      OutlinedButton.icon(
+                        icon: Icon(
+                          wanted
+                              ? Icons.bookmark_added
+                              : Icons.bookmark_add_outlined,
+                        ),
+                        label: Text(wanted ? 'Wanted' : 'Want to read'),
+                        onPressed: () => _want(context, !wanted),
                       ),
                   ],
                 ),

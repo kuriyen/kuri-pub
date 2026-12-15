@@ -147,9 +147,7 @@ void main() {
     await tester.tap(row('Want to read'));
     await tester.pumpAndSettle();
     expect(shelved(tester), ['Bone']);
-    expect(argsOf(bridge, 'want_to_read'), [
-      {'page': 1, 'per_page': 2},
-    ]);
+    expect(argsOf(bridge, 'want_to_read').last, {'page': 1, 'per_page': 2});
 
     await tester.tap(row('All books'));
     await tester.pumpAndSettle();
@@ -159,6 +157,55 @@ void main() {
       findsOneWidget,
       reason: 'a work opened keeps its place across shelves',
     );
+  });
+
+  testWidgets('a work\'s page puts it on what the person wants to read, '
+      'and takes it off', (tester) async {
+    final bridge = FakeLibrary(wanted: [11, 20, 10]);
+    await shelf(tester, homeOn(bridge));
+    expect(argsOf(bridge, 'want_to_read'), [
+      {'page': 1, 'per_page': 200},
+      {'page': 2, 'per_page': 200},
+    ], reason: 'every page of it, to know each work\'s');
+
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wanted'));
+    await tester.pumpAndSettle();
+    expect(argsOf(bridge, 'want').last, {'series': 10, 'want': false});
+    expect(find.text('Want to read'), findsOneWidget);
+    await tester.tap(find.text('Want to read'));
+    await tester.pumpAndSettle();
+    expect(argsOf(bridge, 'want').last, {'series': 10, 'want': true});
+    expect(find.text('Wanted'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ListTile, 'Want to read'));
+    await tester.pumpAndSettle();
+    await tester.tap(coverOf('Bone'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wanted'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Codex', 'Akira'], reason: 'the shelf follows');
+  });
+
+  testWidgets('a want the library refuses says why, and changes nothing', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary()..fails['want'] = fault('no_person');
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Want to read'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('This device isn\'t paired for a person yet.'),
+      findsOneWidget,
+    );
+    expect(find.text('Want to read'), findsOneWidget);
   });
 
   testWidgets('a phone has the shelves as chips', (tester) async {
