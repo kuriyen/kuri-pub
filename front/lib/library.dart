@@ -208,7 +208,9 @@ abstract class ProgressStore {
   /// may say nothing of a work whose volumes are not known yet.
   Future<List<Position>> positions(Work work);
 
-  Future<void> save(Work work, Position at);
+  /// Keeps `at` as where this device is in `work`; `through` once the
+  /// last page of its volume has been on the screen.
+  Future<void> save(Work work, Position at, {bool through = false});
 
   /// Writes what [save] was given and is not written yet.
   Future<void> flush() async {}
@@ -229,7 +231,7 @@ class MemoryProgress extends ProgressStore {
   Future<List<Position>> positions(Work work) async => [...?_all[work.key]];
 
   @override
-  Future<void> save(Work work, Position at) async {
+  Future<void> save(Work work, Position at, {bool through = false}) async {
     _all[work.key] = [
       for (final p in _all[work.key] ?? const <Position>[])
         if (p.device != at.device) p,
@@ -453,8 +455,14 @@ class Library extends ChangeNotifier {
     return all;
   }
 
-  /// Records that this device is at `page` of volume `volume` of `work`.
-  Future<void> remember(Work work, int volume, int page) async {
+  /// Records that this device is at `page` of volume `volume` of `work`;
+  /// `through`, that the volume's last page is on the screen.
+  Future<void> remember(
+    Work work,
+    int volume,
+    int page, {
+    bool through = false,
+  }) async {
     final at = Position(
       device: progress.device,
       volume: volume,
@@ -467,7 +475,7 @@ class Library extends ChangeNotifier {
       at,
     ];
     notifyListeners();
-    await progress.save(work, at);
+    await progress.save(work, at, through: through);
   }
 
   /// The direction pages turn in `work` on this device: the work's own

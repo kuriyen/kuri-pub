@@ -52,6 +52,7 @@ Future<Work> read(
   String title, {
   int volume = 0,
   int page = 1,
+  Size size = phone,
 }) async {
   await library.load();
   final work = await library.open(
@@ -60,7 +61,7 @@ Future<Work> read(
   await show(
     tester,
     Reader(library: library, work: work, volume: volume, page: page),
-    size: phone,
+    size: size,
   );
   return work;
 }
@@ -167,7 +168,17 @@ void main() {
 
   testWidgets('where the person is is written once the pages rest, not at '
       'every turn', (tester) async {
-    final bridge = FakeLibrary();
+    final bridge = FakeLibrary(
+      volumes: {
+        10: [
+          {
+            'id': 100,
+            'name': '',
+            'chapters': [chapter(1000, 9)],
+          },
+        ],
+      },
+    );
     await read(tester, homeOn(bridge), 'Akira');
     await key(tester, LogicalKeyboardKey.arrowRight);
     await key(tester, LogicalKeyboardKey.arrowRight);
@@ -189,17 +200,55 @@ void main() {
     await key(tester, LogicalKeyboardKey.pageDown);
     expect(page(1, 1), findsOneWidget);
     expect(argsOf(bridge, 'set_progress'), [
-      {'chapter': 1000, 'page': 2},
-    ]);
+      {'chapter': 1000, 'page': 3},
+    ], reason: 'read through: its 3 pages');
 
     await key(tester, LogicalKeyboardKey.arrowRight);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     expect(argsOf(bridge, 'set_progress'), [
-      {'chapter': 1000, 'page': 2},
+      {'chapter': 1000, 'page': 3},
       {'chapter': 1001, 'page': 1},
     ]);
     expect(bridge.progress[1001], 1);
+  });
+
+  testWidgets('the last page on the screen reads a chapter through, and a '
+      'turn back does not take that back', (tester) async {
+    final bridge = FakeLibrary();
+    await read(tester, homeOn(bridge), 'Akira');
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    await tester.pump(rest);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 3},
+    ]);
+
+    await key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(page(0, 2), findsOneWidget);
+    await tester.pump(rest);
+    expect(bridge.of('set_progress'), hasLength(1));
+    expect(bridge.progress[1000], 3);
+  });
+
+  testWidgets('two facing pages that show the last read the chapter '
+      'through', (tester) async {
+    final bridge = FakeLibrary();
+    await read(tester, homeOn(bridge), 'Akira', page: 2, size: wide);
+    expect(page(0, 3), findsOneWidget, reason: '2 and 3 face each other');
+    await tester.pump(rest);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 3},
+    ]);
+  });
+
+  testWidgets('a chapter the library says is read through opens at its '
+      'start', (tester) async {
+    final bridge = FakeLibrary(progress: {1001: 3});
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go on: 1 · Two, p. 1'), findsOneWidget);
   });
 
   testWidgets('an EPUB chapter says it cannot be read here, and its pages '

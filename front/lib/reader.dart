@@ -103,7 +103,7 @@ class _ReaderState extends State<Reader> {
     // Opening counts as reading; said once the frame that opens it is
     // built, since the work's page listens to the same library.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(library.remember(work, _volume, _page));
+      _remember(_volume, _page);
       _prefetch();
     });
   }
@@ -127,7 +127,7 @@ class _ReaderState extends State<Reader> {
     final page = _views[view].first;
     if (page == _page) return;
     setState(() => _page = page);
-    unawaited(library.remember(work, _volume, page));
+    _remember(_volume, page);
     WidgetsBinding.instance.addPostFrameCallback((_) => _prefetch());
   }
 
@@ -150,8 +150,25 @@ class _ReaderState extends State<Reader> {
       _page = page;
       _chrome = false;
     });
-    unawaited(library.remember(work, volume, page));
+    _remember(volume, page);
     WidgetsBinding.instance.addPostFrameCallback((_) => _prefetch());
+  }
+
+  /// Whether pages are shown two at a time, as the last layout chose.
+  bool _two = false;
+
+  /// Keeps where this device is: at `page` of volume `v`, and whether the
+  /// view that page is in shows the volume's last page.
+  void _remember(int v, int page) {
+    final of = work.volumes[v];
+    final through =
+        of.readable &&
+        viewsOf(
+          of.pages,
+          two: _two,
+          pairFrom: work.pairFrom,
+        ).any((view) => view.contains(page) && view.contains(of.pages));
+    unawaited(library.remember(work, v, page, through: through));
   }
 
   /// Turns `by` views on: past the last one into the next volume, before
@@ -246,6 +263,7 @@ class _ReaderState extends State<Reader> {
                       (box.maxWidth > box.maxHeight &&
                           box.maxWidth >= twoPageWidth));
               final rtl = direction == Direction.rtl;
+              _two = two;
               _layout(
                 volume.readable
                     ? viewsOf(volume.pages, two: two, pairFrom: work.pairFrom)

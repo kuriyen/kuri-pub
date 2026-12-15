@@ -158,20 +158,31 @@ class PersonProgress extends ProgressStore {
       Position(
         device: device,
         volume: volume,
-        page: (at.page + 1).clamp(1, pages < 1 ? 1 : pages),
+        // A chapter read through opens at its start again.
+        page: at.page >= pages ? 1 : at.page + 1,
         at: _now(),
       ),
     ];
   }
 
+  /// The chapters read through since the reader opened them: turning back
+  /// in one does not take that back.
+  final _through = <int>{};
+
   @override
-  Future<void> save(Work work, Position at) async {
+  Future<void> save(Work work, Position at, {bool through = false}) async {
     if (at.volume < 0 || at.volume >= work.volumes.length) return;
     // A chapter not read here is not said to be read.
     final volume = work.volumes[at.volume];
     final chapter = volume.chapter;
     if (chapter == null || !volume.readable) return;
-    final next = Progress(chapter, at.page - 1);
+    // The library counts pages read: a chapter's number of pages is read
+    // through, and only that.
+    if (through) _through.add(chapter);
+    final next = Progress(
+      chapter,
+      _through.contains(chapter) ? volume.pages : at.page - 1,
+    );
     final before = _pending;
     _pending = next;
     _timer?.cancel();
