@@ -2,16 +2,20 @@
 //! loopback that answers the calls the bridge makes, as two users, and
 //! notes every request it gets.
 //!
-//! `ana` may read chapter 7 (a PDF of two pages: one a JPEG, one not) and
-//! chapter 8 (a comic archive); `bo` may read nothing.
+//! `ana` may read series 3: chapter 7 (a PDF of two pages: one a JPEG, one
+//! not), in no volume, and chapter 8 (a comic archive) in volume 1; `bo`
+//! may read nothing.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use kuri_link::{Caller, NodeKey, Origin, Person, Value};
+use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Person, Service, Value};
 use kuri_pub::Code;
-use kuri_pub::library::{ChapterArgs, Format, PageArgs, Progress, SeriesArgs};
+use kuri_pub::library::{
+    self, ChapterArgs, ContinueArgs, Format, PageArgs, Progress, SeriesArgs, SeriesPage,
+    VolumesArgs,
+};
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::Persons;
 use kuri_pub_library::kavita::{ApiKey, Kavita};
@@ -38,6 +42,8 @@ struct Fake {
     pdf: Vec<u8>,
     /// Whether it breaks off a PDF halfway.
     break_pdf: bool,
+    /// Tokens it gave before this many restarts are no longer taken.
+    restarts: u32,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -121,12 +127,15 @@ fn answer(
         Some(BO_KEY) => "bo",
         _ => "-",
     };
-    let user = match auth.map(String::as_str) {
-        Some("Bearer token-ana") => "ana",
-        Some("Bearer token-bo") => "bo",
-        _ => by_key(q.get("apiKey")),
-    };
     let mut fake = fake.lock().unwrap();
+    let restarts = fake.restarts;
+    let token = |who: &str| format!("token-{who}-{restarts}");
+    let user = match auth.map(|a| a.trim_start_matches("Bearer ")) {
+        Some(t) if t == token("ana") => "ana",
+        Some(t) if t == token("bo") => "bo",
+        Some(_) => "-",
+        None => by_key(q.get("apiKey")),
+    };
     fake.seen.push(format!("{user} {method} {path}"));
     let json = |v: serde_json::Value| {
         (
@@ -142,7 +151,7 @@ fn answer(
     match (method, path) {
         ("POST", "/api/Plugin/authenticate") => match by_key(q.get("apiKey")) {
             "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
-            who => json(serde_json::json!({ "token": format!("token-{who}") })),
+            who => json(serde_json::json!({ "token": token(who) })),
         },
         (_, _) if user == "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
         ("GET", "/api/Library/libraries") => {
@@ -168,6 +177,29 @@ fn answer(
         }
         ("GET", "/api/Reader/image") if ana_may && chapter == ARCHIVE_CHAPTER => {
             ("200 OK", "image/gif", GIF.to_vec(), false)
+        }
+        // Kavita's shapes, with the nulls it sends for empty properties.
+        ("GET", "/api/Series/volumes")
+            if user == "ana" && q.get("seriesId").is_some_and(|s| s == "3") =>
+        {
+            json(serde_json::json!([
+                { "id": 9, "name": "100000", "minNumber": 100000.0, "chapters": [
+                    { "id": PDF_CHAPTER, "title": null, "range": "樣書 第一冊",
+                      "number": "-100000", "pages": 2, "files": [{ "format": 4 }] }
+                ]},
+                { "id": 5, "name": "1", "minNumber": 1.0, "chapters": [
+                    { "id": ARCHIVE_CHAPTER, "title": "", "range": "", "number": "1",
+                      "pages": 1, "files": null }
+                ]}
+            ]))
+        }
+        ("GET", "/api/Reader/continue-point")
+            if user == "ana" && q.get("seriesId").is_some_and(|s| s == "3") =>
+        {
+            json(
+                serde_json::json!({ "id": ARCHIVE_CHAPTER, "title": null, "range": null,
+                "number": "1", "pages": 1, "files": [{ "format": 1 }] }),
+            )
         }
         ("GET", "/api/Reader/get-progress") if ana_may => {
             json(serde_json::json!({ "chapterId": chapter, "pageNum": 1 }))
@@ -500,4 +532,118 @@ async fn series_say_their_format_and_whether_more_follow() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].format, Format::Pdf);
     assert!(!page.more);
+}
+
+#[tokio::test]
+async fn volumes_hide_kavitas_placeholder_and_read_its_nulls() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let volumes = s
+        .bridge
+        .volumes(&ana, VolumesArgs { series: 3 })
+        .await
+        .unwrap();
+    let shown: Vec<_> = volumes
+        .iter()
+        .map(|v| {
+            let c = &v.chapters[0];
+            (v.name.as_str(), c.id, c.title.as_str(), c.pages, c.format)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("", PDF_CHAPTER, "樣書 第一冊", 2, Format::Pdf),
+            ("1", ARCHIVE_CHAPTER, "1", 1, Format::Other),
+        ],
+        "no volume name for chapters in none; a title from the range or number"
+    );
+    let next = s
+        .bridge
+        .continue_at(&ana, ContinueArgs { series: 3 })
+        .await
+        .unwrap();
+    assert_eq!(
+        (next.id, next.title.as_str(), next.format),
+        (ARCHIVE_CHAPTER, "1", Format::Images)
+    );
+    let e = s
+        .bridge
+        .volumes(&caller(Some("bo")), VolumesArgs { series: 3 })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+}
+
+#[tokio::test]
+async fn a_token_kavita_no_longer_takes_is_replaced_once() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    s.bridge.libraries(&ana).await.unwrap();
+    s.fake.lock().unwrap().restarts += 1;
+    s.bridge.libraries(&ana).await.unwrap();
+    let asked: Vec<String> = seen(&s.fake);
+    assert_eq!(
+        asked,
+        [
+            "ana POST /api/Plugin/authenticate",
+            "ana GET /api/Library/libraries",
+            "- GET /api/Library/libraries",
+            "ana POST /api/Plugin/authenticate",
+            "ana GET /api/Library/libraries",
+        ]
+    );
+}
+
+/// What the front sees: the app's calls by name, and a page on a stream.
+#[tokio::test]
+async fn the_app_answers_by_name_and_refuses_a_page_before_the_stream() {
+    let s = setup().await;
+    let bridge = Arc::new(s.bridge);
+    let ana = caller(Some("ana"));
+    let found = bridge
+        .clone()
+        .call(ana.clone(), library::SERIES.into(), Value::Null)
+        .await
+        .unwrap();
+    let found: SeriesPage = kuri_link::from_value(found).unwrap();
+    assert_eq!(found.items[0].id, 3, "series with no arguments");
+    let e = bridge
+        .clone()
+        .call(ana.clone(), "shelves".into(), Value::Null)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AppError::NoSuchMethod(_)), "{e}");
+
+    let page = kuri_link::to_value(&PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    })
+    .unwrap();
+    let refused = bridge
+        .clone()
+        .accept_open(caller(Some("bo")), library::PAGE.into(), page.clone())
+        .await;
+    match refused {
+        Err(AppError::Failed(detail)) => assert!(detail.starts_with("not_found"), "{detail}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a stream opened for bo"),
+    }
+    let run = bridge
+        .clone()
+        .accept_open(ana, library::PAGE.into(), page)
+        .await
+        .unwrap();
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let (ours_recv, ours_send) = tokio::io::split(ours);
+    let (mut theirs_recv, theirs_send) = tokio::io::split(theirs);
+    run(Duplex {
+        send: Box::new(ours_send),
+        recv: Box::new(ours_recv),
+    })
+    .await;
+    drop(theirs_send);
+    let mut got = Vec::new();
+    theirs_recv.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, s.jpeg, "the page, then the end of the stream");
 }

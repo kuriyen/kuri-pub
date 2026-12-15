@@ -9,11 +9,14 @@
 //!
 //! A file is written whole under a temporary name and renamed into place,
 //! and never written again, so a reader never sees half of one and a mapped
-//! file does not change under its reader. Removing a file being read is
-//! safe: the reader keeps what it opened. Which was read last survives a
-//! restart as the files' modification times.
+//! file does not change under its reader. The cache hands out files already
+//! open, opened under the same lock as eviction removes them under: a file
+//! removed while it is read stays readable to whoever opened it, and none is
+//! removed between being found and being opened. Which was read last
+//! survives a restart as the files' modification times.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,26 +85,33 @@ impl Cache {
         let cache = Cache {
             dir: dir.to_owned(),
             limit,
-            index: Mutex::new(index),
+            index: Mutex::new(Index::default()),
             parts: AtomicU64::new(0),
         };
-        cache.evict(None);
+        cache.evict(&mut index, None);
+        *cache.index.lock().expect("cache index") = index;
         Ok(cache)
     }
 
-    /// The cached file `name`, marked as just read; `None` if not cached.
-    pub fn get(&self, name: &str) -> Option<PathBuf> {
+    /// The cached file `name`, open and marked as just read; `None` if
+    /// not cached, or if its file cannot be opened (it is then dropped).
+    pub fn get(&self, name: &str) -> Option<File> {
         let mut index = self.index.lock().expect("cache index");
         index.clock += 1;
         let clock = index.clock;
-        let entry = index.entries.get_mut(name)?;
-        entry.read = clock;
-        let path = self.dir.join(name);
-        // Best effort: only the order after a restart depends on it.
-        if let Ok(file) = std::fs::File::options().write(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
+        index.entries.get_mut(name)?.read = clock;
+        match File::open(self.dir.join(name)) {
+            Ok(file) => {
+                // Best effort: only the order after a restart depends on it.
+                let _ = file.set_modified(SystemTime::now());
+                Some(file)
+            }
+            Err(_) => {
+                let gone = index.entries.remove(name).expect("found above");
+                index.total -= gone.size;
+                None
+            }
         }
-        Some(path)
     }
 
     /// A fresh path to write a file at before [`Cache::put`] takes it.
@@ -112,28 +122,27 @@ impl Cache {
 
     /// Takes the file at `part` (from [`Cache::part`]) in as `name`, then
     /// removes the least recently read files until the cache is under its
-    /// limit again, never `name` itself. The path it is now at.
-    pub fn put(&self, name: &str, part: &Path) -> Result<PathBuf, String> {
+    /// limit again, never `name` itself. The file, open.
+    pub fn put(&self, name: &str, part: &Path) -> Result<File, String> {
         let size = std::fs::metadata(part)
             .map_err(|e| format!("{}: {e}", part.display()))?
             .len();
         let path = self.dir.join(name);
+        let mut index = self.index.lock().expect("cache index");
         std::fs::rename(part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-        {
-            let mut index = self.index.lock().expect("cache index");
-            index.clock += 1;
-            let read = index.clock;
-            if let Some(old) = index.entries.insert(name.to_owned(), Entry { size, read }) {
-                index.total -= old.size;
-            }
-            index.total += size;
+        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        index.clock += 1;
+        let read = index.clock;
+        if let Some(old) = index.entries.insert(name.to_owned(), Entry { size, read }) {
+            index.total -= old.size;
         }
-        self.evict(Some(name));
-        Ok(path)
+        index.total += size;
+        self.evict(&mut index, Some(name));
+        Ok(file)
     }
 
     /// Writes `bytes` in as `name`, as [`Cache::put`] does.
-    pub fn put_bytes(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    pub fn put_bytes(&self, name: &str, bytes: &[u8]) -> Result<File, String> {
         let part = self.part();
         std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
         self.put(name, &part).inspect_err(|_| {
@@ -146,8 +155,10 @@ impl Cache {
         self.index.lock().expect("cache index").total
     }
 
-    fn evict(&self, keep: Option<&str>) {
-        let mut index = self.index.lock().expect("cache index");
+    /// Removes the least recently read files, never `keep`, until the
+    /// cache is under its limit. Called with the index locked, so that no
+    /// file is removed between being found and being opened.
+    fn evict(&self, index: &mut Index, keep: Option<&str>) {
         while index.total > self.limit {
             let oldest = index
                 .entries
@@ -182,6 +193,32 @@ mod tests {
         cache.put_bytes("big", &[0; 20]).unwrap();
         assert!(cache.get("big").is_some());
         assert_eq!(cache.total(), 20);
+    }
+
+    #[test]
+    fn a_file_handed_out_stays_readable_when_it_is_evicted() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 4).unwrap();
+        cache.put_bytes("a", b"aaaa").unwrap();
+        let mut held = cache.get("a").unwrap();
+        cache.put_bytes("b", b"bbbb").unwrap();
+        assert!(!dir.path().join("a").exists(), "a is evicted");
+        let mut read = String::new();
+        held.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "aaaa", "but whoever had it still reads it");
+    }
+
+    #[test]
+    fn an_entry_whose_file_is_gone_is_dropped_not_handed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 100).unwrap();
+        cache.put_bytes("a", b"aaaa").unwrap();
+        std::fs::remove_file(dir.path().join("a")).unwrap();
+        assert!(cache.get("a").is_none());
+        assert_eq!(cache.total(), 0);
+        cache.put_bytes("a", b"aa").unwrap();
+        assert!(cache.get("a").is_some(), "and can be cached again");
     }
 
     #[test]

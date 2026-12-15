@@ -117,7 +117,11 @@ impl Kavita {
         }
         // reqwest is built with rustls and no crypto provider; one must be
         // installed before a client is made, though Kavita is plain HTTP.
-        // Installing fails only if one already is, which is as good.
+        // Installing fails only if one already is, which is as good. ring
+        // is already in the tree; rustls 0.23.48 deprecates it for lacking
+        // post-quantum key exchange, which plain HTTP on the home network
+        // does not use.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)

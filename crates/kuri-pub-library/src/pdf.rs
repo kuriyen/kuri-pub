@@ -16,12 +16,11 @@
 //!   linked in, and kuri-pub stays MIT OR Apache-2.0.
 
 use std::fs::File;
-use std::path::Path;
 use std::sync::Arc;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::content::ops::TypedInstruction;
-use hayro::hayro_syntax::object::{Array, Name, Stream};
+use hayro::hayro_syntax::object::{Array, Name, Rect, Stream};
 use hayro::hayro_syntax::page::{Page, Rotation};
 use hayro::hayro_syntax::{Pdf, PdfData};
 use hayro::vello_cpu::color::palette::css::WHITE;
@@ -86,12 +85,11 @@ impl std::error::Error for Error {}
 
 /// The image of page `index` (from 0) of the PDF at `path`; a drawn page is
 /// `width` pixels wide. Slow for a drawn page: call it off the runtime.
-pub fn page_image(path: &Path, index: u32, width: u32) -> Result<Image, Error> {
-    let file = File::open(path).map_err(|e| Error::Unreadable(e.to_string()))?;
+pub fn page_image(file: &File, index: u32, width: u32) -> Result<Image, Error> {
     // SAFETY: the bridge's cache writes a file whole under another name and
     // renames it into place, and never writes it again, so the mapped bytes
     // do not change while they are read.
-    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| Error::Unreadable(e.to_string()))?;
+    let map = unsafe { memmap2::Mmap::map(file) }.map_err(|e| Error::Unreadable(e.to_string()))?;
     page_image_of(PdfData::from(Arc::new(map)), index, width)
 }
 
@@ -109,24 +107,72 @@ pub fn page_image_of(data: PdfData, index: u32, width: u32) -> Result<Image, Err
     draw(page, width).map(Image::Png)
 }
 
-/// The JPEG a page is, if the page is one JPEG and nothing else.
+/// The JPEG a page is, if the page is one JPEG and nothing else, shown
+/// upright and covering exactly what the page shows.
 fn one_jpeg(page: &Page<'_>) -> Option<Vec<u8>> {
     if !matches!(page.rotation(), Rotation::None) {
         return None;
     }
+    let mut ctm = IDENTITY;
+    let mut saved = Vec::new();
     let mut drawn = None;
     let mut ops = page.typed_operations();
     while let Some(op) = ops.next() {
         match op {
-            TypedInstruction::SaveState(_)
-            | TypedInstruction::RestoreState(_)
-            | TypedInstruction::Transform(_) => {}
-            TypedInstruction::XObject(x) if drawn.is_none() => drawn = Some(x.0.clone()),
+            TypedInstruction::SaveState(_) => saved.push(ctm),
+            TypedInstruction::RestoreState(_) => ctm = saved.pop()?,
+            TypedInstruction::Transform(t) => {
+                let m = [t.0, t.1, t.2, t.3, t.4, t.5].map(|n| n.as_f64());
+                ctm = concat(m, ctm);
+            }
+            TypedInstruction::XObject(x) if drawn.is_none() => {
+                if !covers(ctm, page.intersected_crop_box()) {
+                    return None;
+                }
+                drawn = Some(x.0.clone());
+            }
             _ => return None,
         }
     }
     let image = page.resources().get_x_object(&drawn?)?;
     plain_jpeg(&image)
+}
+
+/// A PDF transformation matrix `[a b c d e f]`.
+type Matrix = [f64; 6];
+
+const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `m` applied after `ctm`, as `cm` does: `m × ctm`.
+fn concat(m: Matrix, ctm: Matrix) -> Matrix {
+    let [a, b, c, d, e, f] = m;
+    let [na, nb, nc, nd, ne, nf] = ctm;
+    [
+        a * na + b * nc,
+        a * nb + b * nd,
+        c * na + d * nc,
+        c * nb + d * nd,
+        e * na + f * nc + ne,
+        e * nb + f * nd + nf,
+    ]
+}
+
+/// Whether an image drawn under `ctm` (its unit square mapped by it) is
+/// unsheared and lies on `shown`, left edge on left and bottom on bottom,
+/// to within half a percent: then the image as stored is the page as
+/// shown. A turned or flipped image fails the edges.
+fn covers(ctm: Matrix, shown: Rect) -> bool {
+    let [a, b, c, d, e, f] = ctm;
+    let (w, h) = (shown.x1 - shown.x0, shown.y1 - shown.y0);
+    let near = |x: f64, y: f64, size: f64| (x - y).abs() <= size * 0.005 + 0.01;
+    b == 0.0
+        && c == 0.0
+        && w > 0.0
+        && h > 0.0
+        && near(e, shown.x0, w)
+        && near(e + a, shown.x1, w)
+        && near(f, shown.y0, h)
+        && near(f + d, shown.y1, h)
 }
 
 /// The bytes of an image XObject that is a JPEG a browser shows as the PDF
@@ -264,6 +310,33 @@ mod tests {
             Image::Jpeg(jpeg())
         );
         assert_eq!(
+            image(
+                "q 2 0 0 2 0 0 cm 4 0 0 4 0 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB"
+            ),
+            Image::Jpeg(jpeg()),
+            "placed by two scales that together fill the page"
+        );
+        assert_eq!(
+            image(
+                "q 1 0 0 1 4 4 cm 8 0 0 8 -4 -4 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB"
+            ),
+            Image::Jpeg(jpeg()),
+            "moved, then placed back over the page"
+        );
+        assert_eq!(
+            image(
+                "q 2 0 0 2 0 0 cm Q q 8 0 0 8 0 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB"
+            ),
+            Image::Jpeg(jpeg()),
+            "a scale undone by Q"
+        );
+        assert_eq!(
             image(PLACE, "", "/ColorSpace /DeviceRGB /Filter [/DCTDecode]"),
             Image::Jpeg(jpeg()),
             "a filter array of DCT alone"
@@ -293,6 +366,42 @@ mod tests {
                 "/ColorSpace /DeviceRGB",
             ),
             ("rotated", PLACE, "/Rotate 90", "/ColorSpace /DeviceRGB"),
+            (
+                "turned by cm",
+                "q 0 8 -8 0 8 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "flipped by cm",
+                "q 8 0 0 -8 0 8 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "sheared",
+                "q 8 2 0 8 0 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "half the page",
+                "q 4 0 0 8 0 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "moved off",
+                "q 8 0 0 8 2 0 cm /Im0 Do Q",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "cropped",
+                PLACE,
+                "/CropBox [0 0 4 4]",
+                "/ColorSpace /DeviceRGB",
+            ),
             ("CMYK", PLACE, "", "/ColorSpace /DeviceCMYK"),
             ("masked", PLACE, "", "/ColorSpace /DeviceRGB /SMask 4 0 R"),
             (

@@ -29,7 +29,7 @@ use kuri_pub::library::{
 };
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::cache::Cache;
@@ -278,8 +278,10 @@ impl Bridge {
     /// be allowed the chapter.
     async fn pdf_page(&self, s: &Session, args: PageArgs) -> Result<Image, Fault> {
         let name = format!("page-{}-{}-{}", args.chapter, args.page, self.width);
-        if let Some(path) = self.cache.get(&name) {
-            let bytes = tokio::fs::read(&path)
+        if let Some(file) = self.cache.get(&name) {
+            let mut bytes = Vec::new();
+            tokio::fs::File::from_std(file)
+                .read_to_end(&mut bytes)
                 .await
                 .map_err(|e| storage(format!("the cache: {e}")))?;
             if let Some(image) = Image::sniff(bytes) {
@@ -301,12 +303,12 @@ impl Bridge {
         Ok(image)
     }
 
-    /// The path of a chapter's PDF in the cache, fetched as `s` if it is not
+    /// A chapter's PDF from the cache, open; fetched as `s` if it is not
     /// there.
-    async fn pdf(&self, s: &Session, chapter: i64) -> Result<std::path::PathBuf, Fault> {
+    async fn pdf(&self, s: &Session, chapter: i64) -> Result<std::fs::File, Fault> {
         let name = format!("pdf-{chapter}");
-        if let Some(path) = self.cache.get(&name) {
-            return Ok(path);
+        if let Some(file) = self.cache.get(&name) {
+            return Ok(file);
         }
         let lock = self
             .fetching
@@ -316,8 +318,8 @@ impl Bridge {
             .or_default()
             .clone();
         let _fetching = lock.lock().await;
-        if let Some(path) = self.cache.get(&name) {
-            return Ok(path);
+        if let Some(file) = self.cache.get(&name) {
+            return Ok(file);
         }
         let part = self.cache.part();
         let fetched = self
@@ -490,6 +492,15 @@ impl Service for Bridge {
 // What the bridge reads from Kavita and sends it; the rest of each reply is
 // left unread.
 
+/// A field Kavita may leave out or send as `null`, either read as empty.
+fn or_empty<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct KLibrary {
     id: i64,
@@ -512,11 +523,11 @@ struct KSeries {
 #[serde(rename_all = "camelCase")]
 struct KVolume {
     id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     name: String,
     #[serde(default)]
     min_number: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     chapters: Vec<KChapter>,
 }
 
@@ -524,15 +535,15 @@ struct KVolume {
 #[serde(rename_all = "camelCase")]
 struct KChapter {
     id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     range: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     number: String,
     #[serde(default)]
     pages: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_empty")]
     files: Vec<KFile>,
 }
 
