@@ -162,13 +162,28 @@ impl Bridge {
     }
 
     /// Whether Kavita shows the session's user a series: not_found if not.
+    /// Kavita 0.9.1.4 answers 404 for a series its user may not see, but no
+    /// version promises that, so only an answer that is this very series
+    /// counts as shown: an empty body, `null`, or another series is not.
     async fn shown(&self, s: &Session, series: i64) -> Result<(), Fault> {
-        let _: serde_json::Value = self
+        #[derive(Deserialize)]
+        struct Shown {
+            id: i64,
+        }
+        let body = self
             .kavita
-            .get(s, &format!("Series/{series}"), &[])
+            .get_body(s, &format!("Series/{series}"), &[])
             .await
             .map_err(fault)?;
-        Ok(())
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Err(fault(kavita::Error::NotFound));
+        }
+        let got: Option<Shown> =
+            serde_json::from_slice(&body).map_err(|e| storage(format!("a series: {e}")))?;
+        match got {
+            Some(got) if got.id == series => Ok(()),
+            _ => Err(fault(kavita::Error::NotFound)),
+        }
     }
 
     /// The series whose names hold a text, as the caller may read them.

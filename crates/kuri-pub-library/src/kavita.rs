@@ -204,6 +204,26 @@ impl Kavita {
         reply.json().await.map_err(|e| Error::Unexpected(clean(e)))
     }
 
+    /// `GET path?query` as `session`; the body as it came, which may be empty.
+    pub async fn get_body(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Vec<u8>, Error> {
+        let url = self.url(path);
+        let reply = self
+            .send(session, |token| {
+                self.http.get(&url).query(query).bearer_auth(token)
+            })
+            .await?;
+        let body = reply
+            .bytes()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        Ok(body.to_vec())
+    }
+
     /// `POST path?query` with a JSON body as `session`; the reply and its
     /// headers.
     pub async fn post<B: Serialize>(

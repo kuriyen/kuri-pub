@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 
 const ANA_KEY: &str = "ANA-SECRET-KEY-1234";
 const BO_KEY: &str = "BO-SECRET-KEY-5678";
+const DI_KEY: &str = "DI-SECRET-KEY-9012";
 const PDF_CHAPTER: i64 = 7;
 const ARCHIVE_CHAPTER: i64 = 8;
 const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
@@ -52,8 +53,11 @@ struct Fake {
     redirect: bool,
     /// Whether it sends half a PDF, then takes its time over the rest.
     slow: bool,
-    /// The series on ana's want-to-read list.
-    wanted: std::collections::BTreeSet<i64>,
+    /// The series on each user's want-to-read list.
+    wanted: std::collections::BTreeSet<(&'static str, i64)>,
+    /// What it answers for series 3 in place of the series, as some other
+    /// version of Kavita might to a user who may not see it.
+    series_3: Option<(&'static str, Vec<u8>)>,
     /// The filter of each list of series asked for.
     filters: Vec<serde_json::Value>,
 }
@@ -152,6 +156,7 @@ fn answer(
     let by_key = |k: Option<&String>| match k.map(String::as_str) {
         Some(ANA_KEY) => "ana",
         Some(BO_KEY) => "bo",
+        Some(DI_KEY) => "di",
         _ => "-",
     };
     let mut fake = fake.lock().unwrap();
@@ -160,6 +165,7 @@ fn answer(
     let user = match auth.map(|a| a.trim_start_matches("Bearer ")) {
         Some(t) if t == token("ana") => "ana",
         Some(t) if t == token("bo") => "bo",
+        Some(t) if t == token("di") => "di",
         Some(_) => "-",
         None => by_key(q.get("apiKey")),
     };
@@ -195,7 +201,13 @@ fn answer(
                 "folderPath": "/media/scans/樣書"
             }]))
         }
-        ("GET", "/api/Series/3") if user == "ana" => json(serde_json::json!({ "id": 3 })),
+        ("GET", "/api/Series/3") if fake.series_3.is_some() => {
+            let (status, body) = fake.series_3.clone().unwrap();
+            (status, "application/json", body, false)
+        }
+        ("GET", "/api/Series/3") if user == "ana" || user == "di" => {
+            json(serde_json::json!({ "id": 3 }))
+        }
         ("GET", "/api/Search/search") => {
             let series = if user == "ana" {
                 serde_json::json!([{ "seriesId": 3, "name": "樣書", "libraryId": 1,
@@ -212,27 +224,26 @@ fn answer(
             let ids: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             for id in ids["seriesIds"].as_array().into_iter().flatten() {
                 let id = id.as_i64().unwrap_or(0);
-                if user != "ana" {
+                if user == "bo" {
                     // Kavita takes it without a word, as the real one does.
                 } else if path.ends_with("add-series") {
-                    fake.wanted.insert(id);
+                    fake.wanted.insert((user, id));
                 } else {
-                    fake.wanted.remove(&id);
+                    fake.wanted.remove(&(user, id));
                 }
             }
             ("200 OK", "application/json", Vec::new(), false)
         }
         ("GET", "/api/want-to-read") => {
             let id: i64 = q.get("seriesId").and_then(|v| v.parse().ok()).unwrap_or(0);
-            json(serde_json::json!(
-                user == "ana" && fake.wanted.contains(&id)
-            ))
+            json(serde_json::json!(fake.wanted.contains(&(user, id))))
         }
         ("POST", "/api/want-to-read/v2") => {
             let wanted: Vec<_> = if user == "ana" {
                 fake.wanted
                     .iter()
-                    .map(|id| {
+                    .filter(|(who, _)| *who == user)
+                    .map(|(_, id)| {
                         serde_json::json!({ "id": id, "name": "樣書", "libraryId": 1,
                         "pages": 2, "format": 4 })
                     })
@@ -415,6 +426,7 @@ fn persons() -> Persons {
     [
         (Person::new("ana").unwrap(), ApiKey::new(ANA_KEY)),
         (Person::new("bo").unwrap(), ApiKey::new(BO_KEY)),
+        (Person::new("di").unwrap(), ApiKey::new(DI_KEY)),
     ]
     .into()
 }
@@ -941,6 +953,13 @@ async fn want_to_read_takes_only_what_kavita_shows_the_person() {
     assert!(!wanted("ana").await.unwrap());
     want("ana", true).await.unwrap();
     assert!(wanted("ana").await.unwrap());
+    assert!(
+        !wanted("di").await.unwrap(),
+        "di sees the series too, but ana's wanting it is not di's"
+    );
+    want("di", true).await.unwrap();
+    want("di", false).await.unwrap();
+    assert!(wanted("ana").await.unwrap(), "di's change is not ana's");
     let e = wanted("bo").await.unwrap_err();
     assert_eq!(e.code, Code::NotFound, "a series bo may not see: {e}");
     let listed = s
@@ -1095,4 +1114,40 @@ async fn the_lists_answer_by_name_with_or_without_arguments() {
         .await
         .unwrap();
     assert!(!kuri_link::from_value::<bool>(wanted).unwrap());
+}
+
+#[tokio::test]
+async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    for (status, body) in [
+        ("200 OK", &b"null"[..]),
+        ("200 OK", b""),
+        ("204 No Content", b""),
+        ("200 OK", br#"{ "id": 4 }"#),
+    ] {
+        s.fake.lock().unwrap().series_3 = Some((status, body.to_vec()));
+        let want = s
+            .bridge
+            .want(
+                &ana,
+                WantArgs {
+                    series: 3,
+                    want: true,
+                },
+            )
+            .await;
+        let wanted = s.bridge.wanted(&ana, WantedArgs { series: 3 }).await;
+        for got in [want.map(|_| false), wanted] {
+            let e = got.unwrap_err();
+            let shown = String::from_utf8_lossy(body);
+            assert_eq!(e.code, Code::NotFound, "{status} {shown:?}: {e}");
+        }
+    }
+    assert!(
+        !seen(&s.fake)
+            .iter()
+            .any(|r| r.starts_with("ana POST /api/want-to-read")),
+        "nothing is written for a series not shown"
+    );
 }
