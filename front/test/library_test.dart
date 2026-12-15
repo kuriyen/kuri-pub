@@ -201,6 +201,18 @@ void main() {
       expect(library.here(work)?.volume, 3);
     });
 
+    testWidgets('a work\'s page says which way its pages turn on this '
+        'device', (tester) async {
+      final library = await openPage(tester, const Size(1400, 1000));
+      final work = library.works.firstWhere((w) => w.key == '三國志');
+      await tester.tap(find.widgetWithText(BookCover, '三國志'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('right to left'), findsOneWidget);
+      library.turnDirection(work);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('left to right'), findsOneWidget);
+    });
+
     testWidgets('another device\'s place is offered, and this one\'s is '
         'kept apart', (tester) async {
       final library = await openPage(tester, const Size(1400, 1000));

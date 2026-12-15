@@ -632,7 +632,9 @@ class _WorkView extends StatelessWidget {
         if (work.langs.isNotEmpty) ('Languages', work.langs.join(', ')),
         (
           'Pages turn',
-          work.direction == Direction.rtl ? 'right to left' : 'left to right',
+          library.directionOf(work) == Direction.rtl
+              ? 'right to left'
+              : 'left to right',
         ),
       ];
       return Scaffold(
