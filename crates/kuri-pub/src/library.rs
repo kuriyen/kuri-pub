@@ -55,7 +55,7 @@ pub const WANT_TO_READ: &str = "want_to_read";
 /// [`WantArgs`] → ().
 pub const WANT: &str = "want";
 /// Whether a series is on what the person wants to read: [`WantedArgs`] →
-/// `bool`.
+/// `bool`. A series the person may not read is not found, list or not.
 pub const WANTED: &str = "wanted";
 /// The collections the person may see: () → `Vec<Collection>`. A
 /// collection's series are [`SERIES`] with [`SeriesArgs::collection`].

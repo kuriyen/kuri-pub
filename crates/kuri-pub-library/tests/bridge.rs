@@ -941,7 +941,8 @@ async fn want_to_read_takes_only_what_kavita_shows_the_person() {
     assert!(!wanted("ana").await.unwrap());
     want("ana", true).await.unwrap();
     assert!(wanted("ana").await.unwrap());
-    assert!(!wanted("bo").await.unwrap(), "ana's list is not bo's");
+    let e = wanted("bo").await.unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "a series bo may not see: {e}");
     let listed = s
         .bridge
         .want_to_read(&ana, Paging::default())

@@ -136,11 +136,7 @@ impl Bridge {
     /// the bridge asks for the series as the caller first.
     pub async fn want(&self, caller: &Caller, args: WantArgs) -> Result<(), Fault> {
         let s = self.session(caller)?;
-        let _: serde_json::Value = self
-            .kavita
-            .get(s, &format!("Series/{}", args.series), &[])
-            .await
-            .map_err(fault)?;
+        self.shown(s, args.series).await?;
         let path = if args.want {
             "want-to-read/add-series"
         } else {
@@ -153,14 +149,26 @@ impl Bridge {
         Ok(())
     }
 
-    /// Whether a series is on what the caller wants to read. A series Kavita
-    /// does not show the caller is on no list of theirs.
+    /// Whether a series is on what the caller wants to read. Kavita keeps a
+    /// series on the list after its user loses sight of it, so the bridge
+    /// asks for the series as the caller first, as [`Self::want`] does.
     pub async fn wanted(&self, caller: &Caller, args: WantedArgs) -> Result<bool, Fault> {
         let s = self.session(caller)?;
+        self.shown(s, args.series).await?;
         self.kavita
             .get(s, "want-to-read", &[("seriesId", args.series.to_string())])
             .await
             .map_err(fault)
+    }
+
+    /// Whether Kavita shows the session's user a series: not_found if not.
+    async fn shown(&self, s: &Session, series: i64) -> Result<(), Fault> {
+        let _: serde_json::Value = self
+            .kavita
+            .get(s, &format!("Series/{series}"), &[])
+            .await
+            .map_err(fault)?;
+        Ok(())
     }
 
     /// The series whose names hold a text, as the caller may read them.
