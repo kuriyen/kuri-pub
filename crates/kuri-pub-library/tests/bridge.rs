@@ -49,6 +49,8 @@ struct Fake {
     rebuilt: Option<Vec<u8>>,
     /// Whether it sends a request for a PDF elsewhere.
     redirect: bool,
+    /// Whether it takes its time before answering for a PDF.
+    slow: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -88,6 +90,10 @@ async fn kavita(fake: Shared) -> String {
                 let _ = read.read_exact(&mut body).await;
                 let mut words = line.split_whitespace();
                 let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                let slow = target.starts_with("/api/Reader/pdf") && fake.lock().unwrap().slow;
+                if slow {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
                 let (status, kind, bytes, cut) =
                     answer(&fake, method, target, headers.get("authorization"), &body);
                 let location = if status.starts_with("302") {
@@ -724,7 +730,7 @@ async fn a_chapter_asked_for_twice_at_once_is_fetched_once_and_leaves_no_lock() 
         .filter(|r| r.ends_with("/api/Reader/pdf"))
         .count();
     assert_eq!(pdfs, 1);
-    assert_eq!(s.bridge.fetch_locks().await, 0, "no lock left behind");
+    assert_eq!(s.bridge.fetch_locks(), 0, "no lock left behind");
 }
 
 /// A request for a file carries a person's key: Kavita, or anything in
@@ -750,4 +756,24 @@ async fn a_redirect_from_kavita_is_not_followed() {
         "{:?}",
         seen(&s.fake)
     );
+}
+
+/// A request given up while its book is fetched, as when a device goes
+/// away, leaves no lock behind either.
+#[tokio::test]
+async fn a_request_given_up_mid_fetch_leaves_no_lock() {
+    let s = setup().await;
+    s.fake.lock().unwrap().slow = true;
+    let ana = caller(Some("ana"));
+    let page = PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    };
+    let given_up = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        s.bridge.page(&ana, page),
+    )
+    .await;
+    assert!(given_up.is_err(), "still fetching when given up");
+    assert_eq!(s.bridge.fetch_locks(), 0);
 }

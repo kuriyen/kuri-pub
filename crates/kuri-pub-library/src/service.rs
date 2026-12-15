@@ -49,7 +49,7 @@ pub struct Bridge {
     cache: Cache,
     width: u32,
     /// One fetch of a chapter's PDF at a time.
-    fetching: Mutex<BTreeMap<i64, Arc<Mutex<()>>>>,
+    fetching: FetchLocks,
 }
 
 impl Bridge {
@@ -65,7 +65,7 @@ impl Bridge {
             sessions,
             cache,
             width,
-            fetching: Mutex::new(BTreeMap::new()),
+            fetching: FetchLocks::default(),
         }
     }
 
@@ -310,34 +310,15 @@ impl Bridge {
         if let Some(file) = self.cache.get(&name) {
             return Ok(file);
         }
-        let lock = self
-            .fetching
-            .lock()
-            .await
-            .entry(chapter)
-            .or_default()
-            .clone();
-        let fetching = lock.lock().await;
-        let fetched = self.fetch(s, chapter, &name).await;
-        drop(fetching);
-        // The chapter's lock goes once no one else holds it: the map and
-        // this request are its only holders, and the map still has this one.
-        // Clones are made under the map's lock, so the count cannot rise
-        // while it is read here.
-        let mut map = self.fetching.lock().await;
-        if map
-            .get(&chapter)
-            .is_some_and(|held| Arc::ptr_eq(held, &lock) && Arc::strong_count(&lock) == 2)
-        {
-            map.remove(&chapter);
-        }
-        fetched
+        let held = self.fetching.hold(chapter);
+        let _fetching = held.lock().lock().await;
+        self.fetch(s, chapter, &name).await
     }
 
     /// How many chapters have a fetch lock now.
     #[doc(hidden)]
-    pub async fn fetch_locks(&self) -> usize {
-        self.fetching.lock().await.len()
+    pub fn fetch_locks(&self) -> usize {
+        self.fetching.map.lock().expect("fetch locks").len()
     }
 
     /// Fetches a chapter's PDF into the cache as `name`, unless it is there
@@ -394,6 +375,56 @@ impl Bridge {
             )
             .await
             .map_err(fault)
+    }
+}
+
+/// One lock per chapter whose PDF is being fetched, so that it is fetched
+/// once however many ask at once.
+#[derive(Default)]
+struct FetchLocks {
+    map: std::sync::Mutex<BTreeMap<i64, Arc<Mutex<()>>>>,
+}
+
+impl FetchLocks {
+    /// A hold on `chapter`'s lock, made if no one holds one.
+    fn hold(&self, chapter: i64) -> Held<'_> {
+        let mut map = self.map.lock().expect("fetch locks");
+        let lock = map.entry(chapter).or_default().clone();
+        Held {
+            locks: self,
+            chapter,
+            lock: Some(lock),
+        }
+    }
+}
+
+/// A request's hold on a chapter's lock. Let go however the request ends,
+/// finished or cancelled; the last to let go removes the lock.
+struct Held<'a> {
+    locks: &'a FetchLocks,
+    chapter: i64,
+    lock: Option<Arc<Mutex<()>>>,
+}
+
+impl Held<'_> {
+    /// The chapter's lock.
+    fn lock(&self) -> &Mutex<()> {
+        self.lock.as_ref().expect("held until dropped")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // Holds are taken and let go only under the map's lock, so when
+        // this one goes and only the map's is left, no one else holds it.
+        let mut map = self.locks.map.lock().expect("fetch locks");
+        drop(self.lock.take());
+        if map
+            .get(&self.chapter)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            map.remove(&self.chapter);
+        }
     }
 }
 
