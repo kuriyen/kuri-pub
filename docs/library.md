@@ -1,0 +1,108 @@
+# pub's library
+
+pub's library is a home's books, comics and scans, read from pub's front
+anywhere a paired device reaches. Its core is [Kavita](https://www.kavitareader.com),
+unmodified: Kavita scans the library's folders, groups files into series and
+volumes, and keeps each reader's progress. A bridge, the crate
+`kuri-pub-library`, puts it behind the home's Kuri Link gateway as the app
+`pub-library`, and answers each person as their own Kavita user.
+
+The bridge and Kavita are two programs that talk over HTTP. Nothing of Kavita
+(GPL-3.0) is linked into, copied into or forked into kuri-pub, which stays
+MIT OR Apache-2.0. Kavita's features are the library's ceiling: the front
+reads what Kavita serves and keeps what Kavita keeps, and nothing Kavita does
+not.
+
+## The contract
+
+`pub-library`'s methods and types are in the crate `kuri-pub`, module
+`library`. Every request is answered as the caller's person:
+
+| Method | Kind | Answers |
+|---|---|---|
+| `libraries` | call | the libraries the person may read |
+| `series` | call | one page of the series in a library, or in all, with whether more follow |
+| `volumes` | call | a series' volumes and their chapters, in reading order |
+| `page` | stream | one page's image |
+| `progress` | call | the page the person is on in a chapter |
+| `set_progress` | call | records that page |
+| `continue` | call | the chapter of a series the person reads next |
+
+Faults are kuri-pub's (`code: detail`), and two are the library's own:
+
+- `no_person`: the calling device is paired for no one, or for someone the
+  bridge has no Kavita key for.
+- `not_found`: no such book, or not the person's to read. The two are not told
+  apart, as Kavita does not tell them apart.
+
+## Who reads
+
+A person is a name the home's gateway pairs devices for (`kuri-link-gateway
+pair phone --person NAME`, Kuri Link 0.6.0 or later). The gateway tells the
+bridge whose device is calling, in each request's claims, and the bridge
+believes nothing else: never a name in a request's arguments.
+
+Each person is also a Kavita user, made in Kavita's admin, with the libraries
+they may read and the role `Login`. The bridge calls Kavita with that user's
+API key (in Kavita: the user's settings, "API Key"), so what a person may read
+is what Kavita lets their user read, and their progress, collections and lists
+are their user's.
+
+The keys are in `persons` in the bridge's state, one person a line:
+
+```text
+# name   Kavita API key
+ana      0123abcd-…
+bo       4567ef01-…
+```
+
+It is the most valuable secret the bridge keeps. The bridge starts only if
+the file is its own user's and no one else may open it (`chmod 600`). It
+never writes a key to a log, an error or a reply, and no device ever holds a
+Kavita key, token or password.
+
+## Pages
+
+Kavita gives a PDF only whole, and a home's scans run to hundreds of MB, so
+the bridge answers a page of a PDF itself, from the file it fetched once:
+
+- **A page that is one JPEG** (what scans mostly are) is that JPEG as the PDF
+  stores it: no decoding, no loss, a few milliseconds.
+- **Any other page is drawn** to a PNG at `page_width` pixels: a scan coded
+  as JBIG2 or JPEG 2000, a JPEG in CMYK, a page with text. The renderer is
+  [hayro](https://github.com/LaurenzV/hayro), pure Rust under MIT or
+  Apache-2.0.
+
+A page of a comic archive is Kavita's own image, passed on as the archive
+holds it.
+
+The PDFs and the drawn pages are kept in one cache under `cache_mib`; the
+least recently read go first. **The cache is shared and never decides who may
+read**: for every page, cached or not, the bridge first asks Kavita for the
+chapter as the person, and refuses a person Kavita does not show it to.
+
+## Running it
+
+```text
+kuri-pub-library CONFIG
+```
+
+CONFIG is TOML and names no secret:
+
+```toml
+kavita = "http://192.0.2.1:5000"   # Kavita, on the home network
+state = "/var/lib/kuri-pub-library"
+cache_mib = 4096                   # optional, default 4096
+page_width = 1600                  # optional, default 1600
+```
+
+The bridge keeps its key, the gateway's address, `persons` and the cache in
+`state`. The first time, leave a back-end ticket from the gateway there as
+`gateway.ticket` (`kuri-link-gateway pair back-end`): it pairs once, is
+replaced by the gateway's address, and is removed.
+
+Run Kavita on the home network only: bind its port to an address the router
+does not forward. Reading from away goes through pub: pairing, the relay and
+the bridge. The bridge is tested against Kavita 0.9.1.4; Kavita's API is not
+promised stable between its releases, so pin Kavita's image and move it with
+the bridge.

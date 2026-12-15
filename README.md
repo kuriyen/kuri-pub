@@ -117,6 +117,20 @@ agent cannot write a refreshed token back. A login whose token expires
 must be kept fresh from outside the builder; a key that does not expire,
 with a spending limit of its own, avoids that.
 
+## Running the library (proposed)
+
+```text
+kuri-pub-library CONFIG
+```
+
+pub's library is the home's books and scans, read from the front anywhere a
+paired device reaches ([docs/library.md](docs/library.md)). Its core is an
+unmodified [Kavita](https://www.kavitareader.com) on the home network; the
+crate `kuri-pub-library` serves it behind the gateway as `pub-library`,
+answering each person, as the gateway pairs devices for them, as their own
+Kavita user. It answers a page of a PDF itself, from the file it fetched
+once, so a reader away from home waits for one page and not for the book.
+
 ## Running a follower (proposed)
 
 ```text

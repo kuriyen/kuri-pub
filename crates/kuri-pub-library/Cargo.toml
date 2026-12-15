@@ -1,0 +1,31 @@
+[package]
+name = "kuri-pub-library"
+version = "0.0.0"
+description = "pub's library: serves the Kuri Link app `pub-library` in front of a Kavita server, each person as their own Kavita user."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-pub-client = { path = "../kuri-pub-client" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.6.0" }
+ciborium = "0.2.2"
+hayro = "0.10"
+memmap2 = "0.9"
+# reqwest comes with rustls but no crypto provider (the features iroh asks
+# for); the bridge installs ring, which the tree already has.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "fs", "signal", "net"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+flate2 = "1"
+jpeg-encoder = "0.6"

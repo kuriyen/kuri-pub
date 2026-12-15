@@ -1,0 +1,8 @@
+//! pub's library: a Kuri Link back end in front of an unmodified Kavita
+//! server, answering each person as their own Kavita user (docs/library.md).
+
+pub mod cache;
+pub mod config;
+pub mod kavita;
+pub mod pdf;
+pub mod service;

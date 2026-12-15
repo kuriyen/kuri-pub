@@ -1,0 +1,301 @@
+//! Kavita's REST API, called as one person.
+//!
+//! Each person is a Kavita user, and the bridge calls Kavita with that
+//! user's API key: through a token from `Plugin/authenticate` for most
+//! calls, and in the query for the two that take only the key
+//! (`Reader/pdf`, `Reader/image`). A URL may therefore carry a key, so no
+//! error from here ever holds a URL, a key or a token: [`Error`] keeps
+//! only what is safe to log and to tell the caller.
+//!
+//! Kavita answers 404 for a chapter the person may not read as it does for
+//! one that does not exist; so does every caller of this module.
+
+use std::fmt;
+use std::path::Path;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
+
+/// The Kavita version the bridge is tested with. Kavita's API is not
+/// promised stable between its releases.
+pub const TESTED_VERSION: &str = "0.9.1.4";
+
+/// How the bridge names itself to `Plugin/authenticate`.
+const PLUGIN: &str = "pub-library";
+
+/// The longest a call to Kavita may take, a whole file included.
+const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A person's Kavita API key. It is never shown: not by `Debug`, and it has
+/// no `Display`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// A key as Kavita gave it.
+    pub fn new(key: impl Into<String>) -> ApiKey {
+        ApiKey(key.into())
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApiKey(…)")
+    }
+}
+
+/// What went wrong with a call to Kavita. Nothing here holds a URL, a key
+/// or a token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// No such thing, or not the person's to read.
+    NotFound,
+    /// Kavita does not take the person's key.
+    Refused,
+    /// Kavita could not be reached, or broke off.
+    Unreachable(String),
+    /// Kavita answered something the bridge does not understand.
+    Unexpected(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NotFound => f.write_str("not found"),
+            Error::Refused => f.write_str("the library's server does not take this person's key"),
+            Error::Unreachable(e) => write!(f, "the library's server cannot be reached: {e}"),
+            Error::Unexpected(e) => write!(f, "the library's server answered unexpectedly: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A reqwest error as text, without the URL it was for.
+fn clean(e: reqwest::Error) -> String {
+    e.without_url().to_string()
+}
+
+fn unreachable(e: reqwest::Error) -> Error {
+    Error::Unreachable(clean(e))
+}
+
+/// One person, as Kavita knows them: their key, and the token it gave.
+#[derive(Debug)]
+pub struct Session {
+    key: ApiKey,
+    token: Mutex<Option<String>>,
+}
+
+impl Session {
+    /// A session for the user whose key this is.
+    pub fn new(key: ApiKey) -> Session {
+        Session {
+            key,
+            token: Mutex::new(None),
+        }
+    }
+}
+
+/// A Kavita server.
+#[derive(Debug, Clone)]
+pub struct Kavita {
+    base: String,
+    http: reqwest::Client,
+}
+
+impl Kavita {
+    /// The Kavita at `base`, e.g. `http://192.0.2.1:5000`.
+    pub fn new(base: &str) -> Result<Kavita, String> {
+        let base = base.trim_end_matches('/').to_owned();
+        if !(base.starts_with("http://") || base.starts_with("https://")) {
+            return Err(format!("{base:?} is not an http or https address"));
+        }
+        // reqwest is built with rustls and no crypto provider; one must be
+        // installed before a client is made, though Kavita is plain HTTP.
+        // Installing fails only if one already is, which is as good.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .build()
+            .map_err(clean)?;
+        Ok(Kavita { base, http })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/api/{path}", self.base)
+    }
+
+    /// A token for `session`, from its cache or from Kavita.
+    async fn token(&self, session: &Session) -> Result<String, Error> {
+        let mut token = session.token.lock().await;
+        if let Some(token) = token.as_ref() {
+            return Ok(token.clone());
+        }
+        let reply = self
+            .http
+            .post(self.url("Plugin/authenticate"))
+            .query(&[("apiKey", session.key.0.as_str()), ("pluginName", PLUGIN)])
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let status = reply.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Error::Refused);
+        }
+        if !status.is_success() {
+            return Err(Error::Unexpected(format!("{status} to authenticating")));
+        }
+        #[derive(Deserialize)]
+        struct Authenticated {
+            token: String,
+        }
+        let got: Authenticated = reply
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        *token = Some(got.token.clone());
+        Ok(got.token)
+    }
+
+    /// Sends what `build` makes with `session`'s token, once more with a new
+    /// token if Kavita no longer takes the old one.
+    async fn send(
+        &self,
+        session: &Session,
+        build: impl Fn(&str) -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, Error> {
+        for attempt in 0..2 {
+            let token = self.token(session).await?;
+            let reply = build(&token).send().await.map_err(unreachable)?;
+            if reply.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
+                *session.token.lock().await = None;
+                continue;
+            }
+            return checked(reply);
+        }
+        Err(Error::Refused)
+    }
+
+    /// `GET path?query` as `session`, read as JSON.
+    pub async fn get<T: DeserializeOwned>(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, Error> {
+        let url = self.url(path);
+        let reply = self
+            .send(session, |token| {
+                self.http.get(&url).query(query).bearer_auth(token)
+            })
+            .await?;
+        reply.json().await.map_err(|e| Error::Unexpected(clean(e)))
+    }
+
+    /// `POST path?query` with a JSON body as `session`; the reply and its
+    /// headers.
+    pub async fn post<B: Serialize>(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+        body: &B,
+    ) -> Result<reqwest::Response, Error> {
+        let url = self.url(path);
+        self.send(session, |token| {
+            self.http
+                .post(&url)
+                .query(query)
+                .json(body)
+                .bearer_auth(token)
+        })
+        .await
+    }
+
+    /// `GET path?query&apiKey=…`, for the calls that take only the key,
+    /// streamed into `to`. At most `limit` bytes; the size written.
+    pub async fn download(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+        to: &Path,
+        limit: u64,
+    ) -> Result<u64, Error> {
+        let reply = self.keyed(session, path, query).await?;
+        let mut file = tokio::fs::File::create(to)
+            .await
+            .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+        let mut written = 0u64;
+        let mut body = reply.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(unreachable)?;
+            written += chunk.len() as u64;
+            if written > limit {
+                return Err(Error::Unexpected(format!("a file over {limit} bytes")));
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+        }
+        file.flush()
+            .await
+            .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+        Ok(written)
+    }
+
+    /// `GET path?query&apiKey=…`, for the calls that take only the key, read
+    /// whole: at most `limit` bytes.
+    pub async fn bytes(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+        limit: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let reply = self.keyed(session, path, query).await?;
+        let mut out = Vec::new();
+        let mut body = reply.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(unreachable)?;
+            if (out.len() + chunk.len()) as u64 > limit {
+                return Err(Error::Unexpected(format!("an image over {limit} bytes")));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
+    async fn keyed(
+        &self,
+        session: &Session,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<reqwest::Response, Error> {
+        let reply = self
+            .http
+            .get(self.url(path))
+            .query(query)
+            .query(&[("apiKey", session.key.0.as_str())])
+            .send()
+            .await
+            .map_err(unreachable)?;
+        checked(reply)
+    }
+}
+
+/// A reply whose status says it succeeded; the others as [`Error`]s.
+fn checked(reply: reqwest::Response) -> Result<reqwest::Response, Error> {
+    let status = reply.status();
+    match status {
+        s if s.is_success() => Ok(reply),
+        reqwest::StatusCode::NOT_FOUND => Err(Error::NotFound),
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => Err(Error::Refused),
+        s => Err(Error::Unexpected(s.to_string())),
+    }
+}

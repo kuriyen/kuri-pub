@@ -1,0 +1,503 @@
+//! The bridge against a Kavita of the test's own: an HTTP server on
+//! loopback that answers the calls the bridge makes, as two users, and
+//! notes every request it gets.
+//!
+//! `ana` may read chapter 7 (a PDF of two pages: one a JPEG, one not) and
+//! chapter 8 (a comic archive); `bo` may read nothing.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use kuri_link::{Caller, NodeKey, Origin, Person, Value};
+use kuri_pub::Code;
+use kuri_pub::library::{ChapterArgs, Format, PageArgs, Progress, SeriesArgs};
+use kuri_pub_library::cache::Cache;
+use kuri_pub_library::config::Persons;
+use kuri_pub_library::kavita::{ApiKey, Kavita};
+use kuri_pub_library::pdf::Image;
+use kuri_pub_library::service::Bridge;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+const ANA_KEY: &str = "ANA-SECRET-KEY-1234";
+const BO_KEY: &str = "BO-SECRET-KEY-5678";
+const PDF_CHAPTER: i64 = 7;
+const ARCHIVE_CHAPTER: i64 = 8;
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
+
+/// What the test's Kavita does.
+#[derive(Default)]
+struct Fake {
+    /// Every request: `user method path`, the user being who its key or
+    /// token is, or `-`.
+    seen: Vec<String>,
+    /// The body of each progress written.
+    progress: Vec<serde_json::Value>,
+    /// The PDF it serves for chapter 7.
+    pdf: Vec<u8>,
+    /// Whether it breaks off a PDF halfway.
+    break_pdf: bool,
+}
+
+type Shared = Arc<Mutex<Fake>>;
+
+/// A Kavita on loopback; its address.
+async fn kavita(fake: Shared) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let fake = fake.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut read = BufReader::new(read);
+                let mut line = String::new();
+                if read.read_line(&mut line).await.is_err() {
+                    return;
+                }
+                let mut headers = BTreeMap::new();
+                loop {
+                    let mut h = String::new();
+                    if read.read_line(&mut h).await.unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = h.trim_end().split_once(": ") {
+                        headers.insert(k.to_ascii_lowercase(), v.to_owned());
+                    }
+                }
+                let length: usize = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                let _ = read.read_exact(&mut body).await;
+                let mut words = line.split_whitespace();
+                let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                let (status, kind, bytes, cut) =
+                    answer(&fake, method, target, headers.get("authorization"), &body);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+                     Pagination: {{\"currentPage\":1,\"itemsPerPage\":50,\"totalItems\":1,\"totalPages\":1}}\r\n\
+                     Connection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = write.write_all(head.as_bytes()).await;
+                let end = if cut { bytes.len() / 2 } else { bytes.len() };
+                let _ = write.write_all(&bytes[..end]).await;
+                let _ = write.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn query(target: &str) -> BTreeMap<String, String> {
+    target
+        .split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// Kavita's answer: status, content type, body, and whether to cut it off.
+fn answer(
+    fake: &Shared,
+    method: &str,
+    target: &str,
+    auth: Option<&String>,
+    body: &[u8],
+) -> (&'static str, &'static str, Vec<u8>, bool) {
+    let path = target.split('?').next().unwrap_or("");
+    let q = query(target);
+    let by_key = |k: Option<&String>| match k.map(String::as_str) {
+        Some(ANA_KEY) => "ana",
+        Some(BO_KEY) => "bo",
+        _ => "-",
+    };
+    let user = match auth.map(String::as_str) {
+        Some("Bearer token-ana") => "ana",
+        Some("Bearer token-bo") => "bo",
+        _ => by_key(q.get("apiKey")),
+    };
+    let mut fake = fake.lock().unwrap();
+    fake.seen.push(format!("{user} {method} {path}"));
+    let json = |v: serde_json::Value| {
+        (
+            "200 OK",
+            "application/json",
+            v.to_string().into_bytes(),
+            false,
+        )
+    };
+    let missing = ("404 Not Found", "application/json", b"{}".to_vec(), false);
+    let chapter: i64 = q.get("chapterId").and_then(|c| c.parse().ok()).unwrap_or(0);
+    let ana_may = user == "ana" && (chapter == PDF_CHAPTER || chapter == ARCHIVE_CHAPTER);
+    match (method, path) {
+        ("POST", "/api/Plugin/authenticate") => match by_key(q.get("apiKey")) {
+            "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
+            who => json(serde_json::json!({ "token": format!("token-{who}") })),
+        },
+        (_, _) if user == "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
+        ("GET", "/api/Library/libraries") => {
+            json(serde_json::json!([{ "id": 1, "name": "Scans", "type": 2 }]))
+        }
+        ("POST", "/api/Series/all-v2") => json(serde_json::json!([{
+            "id": 3, "name": "樣書", "libraryId": 1, "pages": 2, "format": 4
+        }])),
+        ("GET", "/api/Reader/chapter-info") if ana_may => {
+            let (pages, format) = if chapter == PDF_CHAPTER {
+                (2, 4)
+            } else {
+                (1, 1)
+            };
+            json(serde_json::json!({
+                "volumeId": 5, "seriesId": 3, "libraryId": 1,
+                "pages": pages, "seriesFormat": format
+            }))
+        }
+        ("GET", "/api/Reader/pdf") if ana_may && chapter == PDF_CHAPTER => {
+            let cut = fake.break_pdf;
+            ("200 OK", "application/pdf", fake.pdf.clone(), cut)
+        }
+        ("GET", "/api/Reader/image") if ana_may && chapter == ARCHIVE_CHAPTER => {
+            ("200 OK", "image/gif", GIF.to_vec(), false)
+        }
+        ("GET", "/api/Reader/get-progress") if ana_may => {
+            json(serde_json::json!({ "chapterId": chapter, "pageNum": 1 }))
+        }
+        ("POST", "/api/Reader/progress") if user == "ana" => {
+            fake.progress
+                .push(serde_json::from_slice(body).unwrap_or_default());
+            ("200 OK", "application/json", Vec::new(), false)
+        }
+        _ => missing,
+    }
+}
+
+/// A small JPEG, as a scan's page would hold one.
+fn jpeg() -> Vec<u8> {
+    let mut out = Vec::new();
+    let pixels: Vec<u8> = (0..16 * 16 * 3).map(|i| (i % 251) as u8).collect();
+    jpeg_encoder::Encoder::new(&mut out, 80)
+        .encode(&pixels, 16, 16, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    out
+}
+
+/// A PDF of two pages: the first is `jpeg` and nothing else, the second an
+/// uncompressed image plus a line, which must be drawn.
+fn pdf(jpeg: &[u8]) -> Vec<u8> {
+    let mut flat = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    flat.write_all(&[200u8; 8 * 8 * 3]).unwrap();
+    let flat = flat.finish().unwrap();
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    let stream = |dict: String, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    objects.push(b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>".to_vec());
+    objects.push(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] \
+          /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+            .to_vec(),
+    );
+    objects.push(stream(
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB \
+         /BitsPerComponent 8 /Filter /DCTDecode"
+            .into(),
+        jpeg,
+    ));
+    objects.push(stream(String::new(), b"q 16 0 0 16 0 0 cm /Im0 Do Q"));
+    objects.push(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] \
+          /Resources << /XObject << /Im1 7 0 R >> >> /Contents 8 0 R >>"
+            .to_vec(),
+    );
+    objects.push(stream(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB \
+         /BitsPerComponent 8 /Filter /FlateDecode"
+            .into(),
+        &flat,
+    ));
+    objects.push(stream(
+        String::new(),
+        b"q 16 0 0 16 0 0 cm /Im1 Do Q 0 0 m 16 16 l S",
+    ));
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", n + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn persons() -> Persons {
+    [
+        (Person::new("ana").unwrap(), ApiKey::new(ANA_KEY)),
+        (Person::new("bo").unwrap(), ApiKey::new(BO_KEY)),
+    ]
+    .into()
+}
+
+/// A caller the gateway says is `person`'s, or no one's.
+fn caller(person: Option<&str>) -> Caller {
+    Caller {
+        origin: Origin::Peer(NodeKey::generate().public()),
+        claims: match person {
+            Some(name) => Value::Map(vec![(
+                Value::Text("person".into()),
+                Value::Text(name.into()),
+            )]),
+            None => Value::Null,
+        },
+    }
+}
+
+struct Setup {
+    bridge: Bridge,
+    fake: Shared,
+    jpeg: Vec<u8>,
+    _dir: tempfile::TempDir,
+}
+
+async fn setup() -> Setup {
+    let jpeg = jpeg();
+    let fake = Arc::new(Mutex::new(Fake {
+        pdf: pdf(&jpeg),
+        ..Fake::default()
+    }));
+    let at = kavita(fake.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(&dir.path().join("cache"), 1 << 30).unwrap();
+    let bridge = Bridge::new(Kavita::new(&at).unwrap(), persons(), cache, 64);
+    Setup {
+        bridge,
+        fake,
+        jpeg,
+        _dir: dir,
+    }
+}
+
+fn seen(fake: &Shared) -> Vec<String> {
+    fake.lock().unwrap().seen.clone()
+}
+
+#[tokio::test]
+async fn a_device_that_is_no_ones_or_whose_person_is_unknown_is_refused() {
+    let s = setup().await;
+    for who in [None, Some("cy")] {
+        let e = s.bridge.libraries(&caller(who)).await.unwrap_err();
+        assert_eq!(e.code, Code::NoPerson, "{who:?}: {e}");
+    }
+    assert!(seen(&s.fake).is_empty(), "Kavita is not asked for no one");
+    let found = s.bridge.libraries(&caller(Some("ana"))).await.unwrap();
+    assert_eq!(found[0].name, "Scans");
+}
+
+#[tokio::test]
+async fn a_jpeg_page_is_the_stored_jpeg_and_another_is_drawn() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let page = |page| PageArgs {
+        chapter: PDF_CHAPTER,
+        page,
+    };
+    let first = s.bridge.page(&ana, page(0)).await.unwrap();
+    assert_eq!(
+        first,
+        Image::Jpeg(s.jpeg.clone()),
+        "as stored, byte for byte"
+    );
+    let second = s.bridge.page(&ana, page(1)).await.unwrap();
+    assert!(matches!(second, Image::Png(_)), "drawn");
+    let e = s.bridge.page(&ana, page(2)).await.unwrap_err();
+    assert_eq!(e.code, Code::BadRange, "{e}");
+    let pdfs = seen(&s.fake)
+        .iter()
+        .filter(|r| r.ends_with("/api/Reader/pdf"))
+        .count();
+    assert_eq!(pdfs, 1, "the PDF is fetched once");
+    let archived = s
+        .bridge
+        .page(
+            &ana,
+            PageArgs {
+                chapter: ARCHIVE_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(archived, Image::Archived(GIF.to_vec()), "Kavita's, as is");
+}
+
+/// The cache is shared, so it never decides who may read: Kavita is asked
+/// as the person first, every time.
+#[tokio::test]
+async fn a_page_in_the_cache_is_refused_to_whom_kavita_does_not_show_it() {
+    let s = setup().await;
+    let page = PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    };
+    s.bridge
+        .page(&caller(Some("ana")), page.clone())
+        .await
+        .unwrap();
+    s.bridge
+        .page(&caller(Some("ana")), page.clone())
+        .await
+        .unwrap();
+    let e = s
+        .bridge
+        .page(&caller(Some("bo")), page.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    let asked: Vec<String> = seen(&s.fake)
+        .into_iter()
+        .filter(|r| r.ends_with("/api/Reader/chapter-info"))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "ana GET /api/Reader/chapter-info",
+            "ana GET /api/Reader/chapter-info",
+            "bo GET /api/Reader/chapter-info"
+        ],
+        "asked each time, as each person, the cached page included"
+    );
+}
+
+#[tokio::test]
+async fn no_error_shows_a_key_whatever_breaks() {
+    // Kavita hangs up at once: the first call already carries a key in its
+    // address.
+    let hangs_up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", hangs_up.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = hangs_up.accept().await {
+            drop(stream);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::open(dir.path(), 1 << 20).unwrap();
+    let gone = Bridge::new(Kavita::new(&at).unwrap(), persons(), cache, 64);
+    let page = PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    };
+    let e = gone
+        .page(&caller(Some("ana")), page.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::Storage, "{e}");
+    assert!(!e.to_string().contains(ANA_KEY), "{e}");
+
+    // A PDF broken off halfway, fetched with the key in its address.
+    let s = setup().await;
+    s.fake.lock().unwrap().break_pdf = true;
+    let e = s.bridge.page(&caller(Some("ana")), page).await.unwrap_err();
+    assert_eq!(e.code, Code::Storage, "{e}");
+    assert!(!e.to_string().contains(ANA_KEY), "{e}");
+    assert!(!e.to_string().contains("token-ana"), "{e}");
+}
+
+#[tokio::test]
+async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let here = s
+        .bridge
+        .progress(
+            &ana,
+            ChapterArgs {
+                chapter: PDF_CHAPTER,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(here.page, 1);
+    s.bridge
+        .set_progress(
+            &ana,
+            Progress {
+                chapter: PDF_CHAPTER,
+                page: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let written = s.fake.lock().unwrap().progress.clone();
+    assert_eq!(
+        written,
+        [serde_json::json!({
+            "volumeId": 5, "chapterId": PDF_CHAPTER, "pageNum": 1,
+            "seriesId": 3, "libraryId": 1
+        })]
+    );
+    let e = s
+        .bridge
+        .set_progress(
+            &caller(Some("bo")),
+            Progress {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    let e = s
+        .bridge
+        .set_progress(
+            &ana,
+            Progress {
+                chapter: PDF_CHAPTER,
+                page: 2,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::BadRange, "{e}");
+}
+
+#[tokio::test]
+async fn series_say_their_format_and_whether_more_follow() {
+    let s = setup().await;
+    let page = s
+        .bridge
+        .series(&caller(Some("ana")), SeriesArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].format, Format::Pdf);
+    assert!(!page.more);
+}
