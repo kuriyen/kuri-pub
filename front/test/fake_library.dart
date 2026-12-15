@@ -166,6 +166,10 @@ class FakeLibrary implements LinkClient {
   /// Method → what its answer waits for.
   final Map<String, Completer<void>> holds = {};
 
+  /// Methods whose answer is made as they are asked, before any hold: so
+  /// an answer held is the one true when it was asked.
+  final Set<String> answerEarly = {};
+
   List<Asked> of(String method) => [
     for (final a in asked)
       if (a.method == method) a,
@@ -274,10 +278,12 @@ class FakeLibrary implements LinkClient {
   }) async {
     final args = cbor.decode(argsCbor).toObject() as Map;
     asked.add(Asked(method, args));
+    final early = answerEarly.contains(method) ? _answer(method, args) : null;
     await holds[method]?.future;
     final fails = this.fails[method];
     if (fails != null) throw fails;
-    return Uint8List.fromList(cbor.encode(CborValue(_answer(method, args))));
+    final answer = early ?? _answer(method, args);
+    return Uint8List.fromList(cbor.encode(CborValue(answer)));
   }
 
   @override

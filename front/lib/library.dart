@@ -354,10 +354,21 @@ class Library extends ChangeNotifier {
   /// Whether the person wants to read `work`; null where it is not known.
   bool? wants(Work work) => _wanted[work.key];
 
+  /// Per work, how many times what is known of its want, and of its place,
+  /// has been asked for or set: an answer to an earlier turn that comes
+  /// after a later one began is dropped, so it never undoes what is newer.
+  final Map<String, int> _wantTurns = {};
+  final Map<String, int> _placeTurns = {};
+
+  static int _turn(Map<String, int> turns, String key) =>
+      turns[key] = (turns[key] ?? 0) + 1;
+
   /// Puts `work` on what the person wants to read, or takes it off. A
   /// refusal goes up, and nothing changes here.
   Future<void> want(Work work, bool on) async {
+    _turn(_wantTurns, work.key);
     await source.want(work, on);
+    _turn(_wantTurns, work.key);
     _wanted[work.key] = on;
     notifyListeners();
     if (shelf?.kind == ShelfKind.wanted) await showShelf(shelf);
@@ -406,6 +417,8 @@ class Library extends ChangeNotifier {
         }
       }
     } catch (e) {
+      // A shelf chosen meanwhile says itself how it went.
+      if (mine != _shelving) return;
       final fallback = _fallback;
       if (fallback != null) {
         _fallback = null;
@@ -416,7 +429,9 @@ class Library extends ChangeNotifier {
       }
       error = libraryTrouble(e);
     }
-    loading = false;
+    // The shelves are known either way; whether it is loading, only the
+    // last shelf chosen says.
+    if (mine == _shelving) loading = false;
     notifyListeners();
   }
 
@@ -456,7 +471,9 @@ class Library extends ChangeNotifier {
         continue;
       }
       _known[w.key] = w;
-      _positions[w.key] = await progress.positions(w);
+      final turn = _turn(_placeTurns, w.key);
+      final places = await progress.positions(w);
+      if (turn == _placeTurns[w.key]) _positions[w.key] = places;
       all.add(w);
     }
     return all;
@@ -534,26 +551,36 @@ class Library extends ChangeNotifier {
       };
     }
     _known[opened.key] = opened;
+    final place = _turn(_placeTurns, work.key);
     try {
       final known = await progress.positions(opened);
-      _positions[work.key] = [
-        for (final p in _positions[work.key] ?? const <Position>[])
-          if (!known.any((k) => k.device == p.device)) p,
-        ...known,
-      ];
+      // A page turned or an opening begun since knows better.
+      if (place == _placeTurns[work.key]) {
+        _positions[work.key] = [
+          for (final p in _positions[work.key] ?? const <Position>[])
+            if (!known.any((k) => k.device == p.device)) p,
+          ...known,
+        ];
+      }
     } catch (_) {
       // Read from the start, and the place is kept from there.
     }
+    final want = _turn(_wantTurns, opened.key);
     try {
-      switch (await source.wants(opened)) {
-        case final wanted?:
-          _wanted[opened.key] = wanted;
-        case null:
-          _wanted.remove(opened.key);
+      final wanted = await source.wants(opened);
+      // A choice made or an opening begun since knows better.
+      if (want == _wantTurns[opened.key]) {
+        switch (wanted) {
+          case final wanted?:
+            _wanted[opened.key] = wanted;
+          case null:
+            _wanted.remove(opened.key);
+        }
       }
     } catch (_) {
-      // Not known: a work's page offers no choice it cannot show.
-      _wanted.remove(opened.key);
+      // Not known: a work's page offers no choice it cannot show, unless
+      // a later opening or choice knows.
+      if (want == _wantTurns[opened.key]) _wanted.remove(opened.key);
     }
     notifyListeners();
     return opened;
@@ -714,6 +741,7 @@ class Library extends ChangeNotifier {
     int page, {
     bool through = false,
   }) async {
+    _turn(_placeTurns, work.key);
     final at = Position(
       device: progress.device,
       volume: volume,

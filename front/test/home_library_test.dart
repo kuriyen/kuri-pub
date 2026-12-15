@@ -25,16 +25,20 @@ const phone = Size(400, 800);
 const rest = Duration(seconds: 3);
 
 /// Where the person is, as the library keeps it; asked about work `held`,
-/// it answers only once [gate] completes.
+/// it answers only once [gate] completes, and then with [fails] if set.
 class HeldProgress extends PersonProgress {
   HeldProgress(super.client, {super.every, super.now});
 
   String? held;
+  Object? fails;
   final gate = Completer<void>();
 
   @override
   Future<List<Position>> positions(Work work) async {
-    if (work.key == held) await gate.future;
+    if (work.key == held) {
+      await gate.future;
+      if (fails case final fails?) throw fails;
+    }
     return super.positions(work);
   }
 }
@@ -401,6 +405,43 @@ void main() {
     expect(shelved(tester), ['Bone']);
   });
 
+  for (final failing in [false, true]) {
+    test('a want ${failing ? 'failing' : 'answered'} late by an earlier '
+        'opening does not undo a want made since', () async {
+      final bridge = FakeLibrary()..answerEarly.add('wanted');
+      final library = homeOn(bridge);
+      await library.load();
+      final work = library.works.first;
+      final held = bridge.holds['wanted'] = Completer<void>();
+      final opening = library.open(work);
+      await pumpEventQueue();
+      expect(bridge.of('wanted'), hasLength(1));
+      await library.want(work, true);
+      expect(library.wants(work), isTrue);
+      if (failing) bridge.fails['wanted'] = fault('storage');
+      held.complete();
+      await opening;
+      expect(library.wants(work), isTrue);
+    });
+  }
+
+  test('a place answered late by an earlier opening does not undo a page '
+      'turned since', () async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge));
+    final library = homeOn(bridge, progress: progress);
+    await library.load();
+    final work = await library.open(library.works.first);
+    progress.held = work.key;
+    final opening = library.open(work);
+    await pumpEventQueue();
+    await library.remember(work, 1, 5);
+    progress.gate.complete();
+    await opening;
+    expect(library.here(work)?.volume, 1);
+    expect(library.here(work)?.page, 5);
+  });
+
   test('a work opened twice has its volumes asked for once', () async {
     final bridge = FakeLibrary();
     final library = homeOn(bridge);
@@ -424,6 +465,48 @@ void main() {
     );
     progress.gate.complete();
     await loading;
+    expect([for (final w in library.works) w.title], ['Akira', 'Codex']);
+  });
+
+  test('a library that fails to load once a shelf is chosen leaves the '
+      'shelf to say how it went', () async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge))..held = 'series 11';
+    final library = homeOn(bridge, progress: progress);
+    final source = library.source;
+    final loading = library.load();
+    await pumpEventQueue();
+    await library.showShelf(
+      const LibraryShelf(ShelfKind.collection, 'Classics', id: 7),
+    );
+    progress
+      ..fails = fault('storage')
+      ..gate.complete();
+    await loading;
+    expect(library.source, same(source), reason: 'no fallback to the sample');
+    expect(library.error, isNull);
+    expect(library.notice, isNull);
+    expect([for (final w in library.works) w.title], ['Akira', 'Codex']);
+  });
+
+  test('a library loaded while a shelf chosen is still coming keeps saying '
+      'it is loading', () async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge))..held = 'series 11';
+    final library = homeOn(bridge, progress: progress);
+    final loading = library.load();
+    await pumpEventQueue();
+    final held = bridge.holds['series'] = Completer<void>();
+    final showing = library.showShelf(
+      const LibraryShelf(ShelfKind.collection, 'Classics', id: 7),
+    );
+    await pumpEventQueue();
+    progress.gate.complete();
+    await loading;
+    expect(library.loading, isTrue);
+    held.complete();
+    await showing;
+    expect(library.loading, isFalse);
     expect([for (final w in library.works) w.title], ['Akira', 'Codex']);
   });
 
