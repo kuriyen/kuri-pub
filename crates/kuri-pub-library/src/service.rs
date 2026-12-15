@@ -334,18 +334,15 @@ impl Bridge {
                 s,
                 "Reader/pdf",
                 &[("chapterId", chapter.to_string())],
-                &part,
+                part.path(),
                 MAX_PDF,
             )
             .await;
-        if let Err(e) = fetched {
-            let _ = std::fs::remove_file(&part);
-            return Err(fault(e));
-        }
-        self.cache.put(name, &part).map_err(|e| {
+        // A failed or abandoned fetch drops `part`, and its file with it.
+        fetched.map_err(fault)?;
+        self.cache.put(name, part).map_err(|e| {
             // The path stays here; the caller hears only what failed.
             eprintln!("kuri-pub-library: keeping a PDF: {e}");
-            let _ = std::fs::remove_file(&part);
             storage("the bridge could not keep the book's file")
         })
     }

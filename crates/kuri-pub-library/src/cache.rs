@@ -114,16 +114,19 @@ impl Cache {
         }
     }
 
-    /// A fresh path to write a file at before [`Cache::put`] takes it.
-    pub fn part(&self) -> PathBuf {
+    /// A file to write before [`Cache::put`] takes it in.
+    pub fn part(&self) -> Part {
         let n = self.parts.fetch_add(1, Ordering::Relaxed);
-        self.dir.join(format!("{}-{n}{PART}", std::process::id()))
+        Part {
+            path: self.dir.join(format!("{}-{n}{PART}", std::process::id())),
+        }
     }
 
     /// Takes the file at `part` (from [`Cache::part`]) in as `name`, then
     /// removes the least recently read files until the cache is under its
     /// limit again, never `name` itself. The file, open.
-    pub fn put(&self, name: &str, part: &Path) -> Result<File, String> {
+    pub fn put(&self, name: &str, part: Part) -> Result<File, String> {
+        let part = part.path();
         let size = std::fs::metadata(part)
             .map_err(|e| format!("{}: {e}", part.display()))?
             .len();
@@ -144,10 +147,9 @@ impl Cache {
     /// Writes `bytes` in as `name`, as [`Cache::put`] does.
     pub fn put_bytes(&self, name: &str, bytes: &[u8]) -> Result<File, String> {
         let part = self.part();
-        std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-        self.put(name, &part).inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })
+        std::fs::write(part.path(), bytes)
+            .map_err(|e| format!("{}: {e}", part.path().display()))?;
+        self.put(name, part)
     }
 
     /// The bytes the cache holds now.
@@ -171,6 +173,28 @@ impl Cache {
             index.total -= entry.size;
             let _ = std::fs::remove_file(self.dir.join(&name));
         }
+    }
+}
+
+/// A file being written for the cache, at a name no other has. Removed
+/// when dropped, however its writer ends: finished, failed or given up
+/// mid-write. Once [`Cache::put`] has renamed it in, there is nothing left
+/// at its name to remove.
+#[derive(Debug)]
+pub struct Part {
+    path: PathBuf,
+}
+
+impl Part {
+    /// Where to write it.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -227,7 +251,10 @@ mod tests {
         {
             let cache = Cache::open(dir.path(), 100).unwrap();
             cache.put_bytes("a", b"aaaa").unwrap();
-            std::fs::write(cache.part(), b"half").unwrap();
+            // As a crash leaves it: written, never taken in nor dropped.
+            let part = cache.part();
+            std::fs::write(part.path(), b"half").unwrap();
+            std::mem::forget(part);
         }
         let cache = Cache::open(dir.path(), 100).unwrap();
         assert!(cache.get("a").is_some());

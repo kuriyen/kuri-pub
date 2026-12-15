@@ -498,6 +498,10 @@ async fn no_error_shows_a_key_whatever_breaks() {
     assert_eq!(e.code, Code::Storage, "{e}");
     assert!(!e.to_string().contains(ANA_KEY), "{e}");
     assert!(!e.to_string().contains("token-ana"), "{e}");
+    let left = std::fs::read_dir(s._dir.path().join("cache"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0, "the broken file is not kept");
 }
 
 #[tokio::test]
@@ -776,4 +780,9 @@ async fn a_request_given_up_mid_fetch_leaves_no_lock() {
     .await;
     assert!(given_up.is_err(), "still fetching when given up");
     assert_eq!(s.bridge.fetch_locks(), 0);
+    let left: Vec<_> = std::fs::read_dir(s._dir.path().join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "nothing half-fetched is left: {left:?}");
 }
