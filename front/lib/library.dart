@@ -561,7 +561,15 @@ class Library extends ChangeNotifier {
 
   /// Narrows the works to `words`: here, for the sample; by the source,
   /// once typing rests, for one that searches itself.
+  ///
+  /// The field calls this at every change of its value, the cursor's and
+  /// the selection's included: words that say what was said before change
+  /// nothing, and ask nothing again.
   void search(String words) {
+    if (words.trim() == query.trim()) {
+      query = words;
+      return;
+    }
     query = words;
     if (!source.keepsShelves) {
       notifyListeners();

@@ -255,6 +255,26 @@ void main() {
       expect(shelved(tester), ['Akira', 'Bone'], reason: 'the shelf again');
     });
 
+    testWidgets('is not asked again when only the cursor moves', (
+      tester,
+    ) async {
+      final bridge = FakeLibrary();
+      await shelf(tester, homeOn(bridge));
+      await type(tester, 'bo');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      tester.widget<TextField>(find.byType(TextField)).controller!.selection =
+          const TextSelection(baseOffset: 0, extentOffset: 2);
+      await tester.pump();
+      await type(tester, 'bo ');
+      expect(shelved(tester), ['Bone'], reason: 'still shown, not asked');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(bridge.of('search'), hasLength(1));
+    });
+
     testWidgets('asks with no more than the library takes', (tester) async {
       final bridge = FakeLibrary();
       await shelf(tester, homeOn(bridge));
