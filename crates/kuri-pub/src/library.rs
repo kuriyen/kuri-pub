@@ -54,6 +54,9 @@ pub const WANT_TO_READ: &str = "want_to_read";
 /// Puts a series on what the person wants to read, or takes it off:
 /// [`WantArgs`] → ().
 pub const WANT: &str = "want";
+/// Whether a series is on what the person wants to read: [`WantedArgs`] →
+/// `bool`.
+pub const WANTED: &str = "wanted";
 /// The collections the person may see: () → `Vec<Collection>`. A
 /// collection's series are [`SERIES`] with [`SeriesArgs::collection`].
 pub const COLLECTIONS: &str = "collections";
@@ -65,7 +68,7 @@ pub const READING_LISTS: &str = "reading_lists";
 pub const READING_LIST: &str = "reading_list";
 
 /// Every call (one request, one reply).
-pub const CALLS: [&str; 12] = [
+pub const CALLS: [&str; 13] = [
     LIBRARIES,
     SERIES,
     VOLUMES,
@@ -75,6 +78,7 @@ pub const CALLS: [&str; 12] = [
     SEARCH,
     WANT_TO_READ,
     WANT,
+    WANTED,
     COLLECTIONS,
     READING_LISTS,
     READING_LIST,
@@ -263,6 +267,13 @@ pub struct WantArgs {
     pub series: i64,
     /// On the list if true, off it if false.
     pub want: bool,
+}
+
+/// Which series [`WANTED`] asks about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WantedArgs {
+    /// The series.
+    pub series: i64,
 }
 
 /// A collection of series.

@@ -26,7 +26,7 @@ use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Servic
 use kuri_pub::library::{
     self, Chapter, ChapterArgs, Collection, ContinueArgs, Format, Found, Library, ListItem,
     PageArgs, Paging, Progress, ReadingList, ReadingListArgs, ReadingListPage, SearchArgs, Series,
-    SeriesArgs, SeriesPage, Volume, VolumesArgs, WantArgs,
+    SeriesArgs, SeriesPage, Volume, VolumesArgs, WantArgs, WantedArgs,
 };
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
@@ -151,6 +151,16 @@ impl Bridge {
         };
         self.kavita.post(s, path, &[], &body).await.map_err(fault)?;
         Ok(())
+    }
+
+    /// Whether a series is on what the caller wants to read. A series Kavita
+    /// does not show the caller is on no list of theirs.
+    pub async fn wanted(&self, caller: &Caller, args: WantedArgs) -> Result<bool, Fault> {
+        let s = self.session(caller)?;
+        self.kavita
+            .get(s, "want-to-read", &[("seriesId", args.series.to_string())])
+            .await
+            .map_err(fault)
     }
 
     /// The series whose names hold a text, as the caller may read them.
@@ -709,6 +719,7 @@ impl Service for Bridge {
                     reply(self.want_to_read(&caller, args_or_default(value)?).await)
                 }
                 library::WANT => reply(self.want(&caller, args(value)?).await),
+                library::WANTED => reply(self.wanted(&caller, args(value)?).await),
                 library::COLLECTIONS => reply(self.collections(&caller).await),
                 library::READING_LISTS => {
                     reply(self.reading_lists(&caller, args_or_default(value)?).await)

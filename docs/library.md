@@ -30,6 +30,7 @@ not.
 | `search` | call | the series whose names hold a text |
 | `want_to_read` | call | one page of the series the person wants to read |
 | `want` | call | puts a series on that list, or takes it off |
+| `wanted` | call | whether a series is on that list |
 | `collections` | call | the collections the person may see |
 | `reading_lists` | call | one page of the person's reading lists |
 | `reading_list` | call | a reading list's chapters, in its order |

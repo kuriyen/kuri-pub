@@ -15,7 +15,7 @@ use kuri_pub::Code;
 use kuri_pub::library::{
     self, ChapterArgs, Collection, ContinueArgs, Format, Found, ListItem, PageArgs, Paging,
     Progress, ReadingList, ReadingListArgs, SearchArgs, SeriesArgs, SeriesPage, VolumesArgs,
-    WantArgs,
+    WantArgs, WantedArgs,
 };
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::Persons;
@@ -221,6 +221,12 @@ fn answer(
                 }
             }
             ("200 OK", "application/json", Vec::new(), false)
+        }
+        ("GET", "/api/want-to-read") => {
+            let id: i64 = q.get("seriesId").and_then(|v| v.parse().ok()).unwrap_or(0);
+            json(serde_json::json!(
+                user == "ana" && fake.wanted.contains(&id)
+            ))
         }
         ("POST", "/api/want-to-read/v2") => {
             let wanted: Vec<_> = if user == "ana" {
@@ -928,7 +934,14 @@ async fn want_to_read_takes_only_what_kavita_shows_the_person() {
         let (who, bridge) = (caller(Some(who)), &s.bridge);
         async move { bridge.want(&who, WantArgs { series: 3, want }).await }
     };
+    let wanted = |who: &str| {
+        let (who, bridge) = (caller(Some(who)), &s.bridge);
+        async move { bridge.wanted(&who, WantedArgs { series: 3 }).await }
+    };
+    assert!(!wanted("ana").await.unwrap());
     want("ana", true).await.unwrap();
+    assert!(wanted("ana").await.unwrap());
+    assert!(!wanted("bo").await.unwrap(), "ana's list is not bo's");
     let listed = s
         .bridge
         .want_to_read(&ana, Paging::default())
@@ -944,6 +957,7 @@ async fn want_to_read_takes_only_what_kavita_shows_the_person() {
         "Kavita is not asked to list what bo may not see"
     );
     want("ana", false).await.unwrap();
+    assert!(!wanted("ana").await.unwrap());
     let listed = s
         .bridge
         .want_to_read(&ana, Paging::default())
@@ -1070,4 +1084,14 @@ async fn the_lists_answer_by_name_with_or_without_arguments() {
         .unwrap();
     let found: Vec<Found> = kuri_link::from_value(found).unwrap();
     assert_eq!(found.len(), 1);
+    let wanted = bridge
+        .clone()
+        .call(
+            caller(Some("ana")),
+            library::WANTED.into(),
+            kuri_link::to_value(&WantedArgs { series: 3 }).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!kuri_link::from_value::<bool>(wanted).unwrap());
 }
