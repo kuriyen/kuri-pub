@@ -45,6 +45,63 @@ void main() {
     expect(bridge.asked.last.args, {'library': 2});
   });
 
+  test('a collection\'s series, a page at a time', () async {
+    final all = await library.collections();
+    expect(
+      [for (final c in all) '${c.id}:${c.title}:${c.count}'],
+      ['7:Classics:2'],
+    );
+    final page = await library.series(collection: 7, page: 1);
+    expect([for (final s in page.items) s.name], ['Akira', 'Codex']);
+    expect(bridge.asked.last.args, {'collection': 7, 'page': 1});
+  });
+
+  test('a search finds series by their names, and says nothing of their '
+      'pages', () async {
+    final found = await library.search('o');
+    expect([for (final s in found) s.name], ['Bone', 'Codex']);
+    expect(found.last.library, 2);
+    expect(found.last.format, Format.pdf);
+    expect(found.last.pages, 0);
+    expect(bridge.asked.last.args, {'query': 'o'});
+  });
+
+  test('what the person wants to read: a page of it, and putting a series '
+      'on it and off', () async {
+    expect([for (final s in (await library.wantToRead()).items) s.id], [11]);
+    expect(bridge.asked.last.args, <Object?, Object?>{});
+    await library.want(10, true);
+    expect(bridge.asked.last.args, {'series': 10, 'want': true});
+    final page = await library.wantToRead(page: 1, perPage: 2);
+    expect([for (final s in page.items) s.id], [11, 10]);
+    expect(bridge.asked.last.args, {'page': 1, 'per_page': 2});
+    await library.want(11, false);
+    expect([for (final s in (await library.wantToRead()).items) s.id], [10]);
+  });
+
+  test('reading lists, a page at a time, and a list\'s chapters in its '
+      'order', () async {
+    final first = await library.readingLists();
+    expect([for (final l in first.items) l.title], ['Start here', 'Later']);
+    expect(first.items.first.count, 2);
+    expect(first.more, isTrue);
+    final next = await library.readingLists(page: 2);
+    expect([for (final l in next.items) l.id], [32]);
+    expect(next.more, isFalse);
+    expect(bridge.asked.last.args, {'page': 2});
+
+    final items = await library.readingList(30);
+    expect(bridge.asked.last.args, {'list': 30});
+    expect(
+      [for (final i in items) '${i.seriesName}/${i.chapter}'],
+      ['Akira/1001', 'Bone/1101'],
+    );
+    expect(items.first.series, 10);
+    expect(items.first.title, 'Two');
+    expect(items.first.pages, 3);
+    expect(items.last.format, Format.epub);
+  });
+
   test('a series\' volumes, their chapters in order', () async {
     final vs = await library.volumes(10);
     expect(vs.single.name, '1');

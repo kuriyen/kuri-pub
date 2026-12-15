@@ -12,6 +12,9 @@ import 'depot.dart' show DepotFault, cborInt;
 /// Kuri Link's name for the library's application (`kuri_pub::library::APP`).
 const libraryApp = 'pub-library';
 
+/// The longest text `search` takes, in characters.
+const maxQuery = 200;
+
 /// How a chapter's files are read. A format this front does not know reads
 /// as [other].
 enum Format {
@@ -103,7 +106,52 @@ class SeriesVolume {
   final List<Chapter> chapters;
 }
 
-/// Where the person is in a chapter: the page, from 0.
+/// A collection of series, with how many it holds.
+class SeriesCollection {
+  const SeriesCollection(this.id, this.title, this.count);
+  final int id;
+  final String title;
+  final int count;
+}
+
+/// A reading list: chapters of any series, in an order of its own.
+class ReadingList {
+  const ReadingList(this.id, this.title, this.count);
+  final int id;
+  final String title;
+
+  /// How many chapters it holds.
+  final int count;
+}
+
+/// One page of reading lists, and whether a next page has more.
+class ReadingListPage {
+  const ReadingListPage(this.items, this.more);
+  final List<ReadingList> items;
+  final bool more;
+}
+
+/// A chapter on a reading list, with what opening it needs.
+class ListItem {
+  const ListItem({
+    required this.chapter,
+    required this.series,
+    required this.seriesName,
+    required this.title,
+    required this.pages,
+    required this.format,
+  });
+
+  final int chapter;
+  final int series;
+  final String seriesName;
+  final String title;
+  final int pages;
+  final Format format;
+}
+
+/// Where the person is in a chapter: the page, from 0; the chapter's number
+/// of pages once they have read it through.
 class Progress {
   const Progress(this.chapter, this.page);
   final int chapter;
@@ -164,26 +212,96 @@ class LibraryClient {
     ];
   }
 
-  /// Page `page` (from 1) of the series in `library`, or in every library
-  /// the person may read; `perPage` of them, or the bridge's default.
-  Future<SeriesPage> series({int? library, int? page, int? perPage}) async {
-    final r =
-        await _call('series', {
-              'library': library,
-              'page': page,
-              'per_page': perPage,
-            })
-            as Map;
+  /// Page `page` (from 1) of the series in `library`, or in `collection`,
+  /// or in every library the person may read; `perPage` of them, or the
+  /// bridge's default.
+  Future<SeriesPage> series({
+    int? library,
+    int? collection,
+    int? page,
+    int? perPage,
+  }) async => _seriesPage(
+    await _call('series', {
+      'library': library,
+      'collection': collection,
+      'page': page,
+      'per_page': perPage,
+    }),
+  );
+
+  static SeriesPage _seriesPage(Object? reply) {
+    final r = reply as Map;
     return SeriesPage([
       for (final s in (r['items'] as List).cast<Map>())
         Series(
           id: cborInt(s['id']),
           name: s['name'] as String,
           library: cborInt(s['library']),
-          pages: cborInt(s['pages']),
+          // A series found by a search says nothing of its pages.
+          pages: s['pages'] == null ? 0 : cborInt(s['pages']),
           format: Format.parse(s['format']),
         ),
     ], r['more'] as bool);
+  }
+
+  /// The series whose names hold `query`: at most [maxQuery] characters,
+  /// and not only spaces.
+  Future<List<Series>> search(String query) async {
+    final r = await _call('search', {'query': query}) as List;
+    return _seriesPage({'items': r, 'more': false}).items;
+  }
+
+  /// Page `page` (from 1) of the series the person wants to read.
+  Future<SeriesPage> wantToRead({int? page, int? perPage}) async => _seriesPage(
+    await _call('want_to_read', {'page': page, 'per_page': perPage}),
+  );
+
+  /// Puts `series` on what the person wants to read, or takes it off.
+  Future<void> want(int series, bool want) =>
+      _call('want', {'series': series, 'want': want});
+
+  /// The collections the person may see.
+  Future<List<SeriesCollection>> collections() async {
+    final r = await _call('collections', {}) as List;
+    return [
+      for (final c in r.cast<Map>())
+        SeriesCollection(
+          cborInt(c['id']),
+          c['title'] as String,
+          cborInt(c['count']),
+        ),
+    ];
+  }
+
+  /// Page `page` (from 1) of the person's reading lists.
+  Future<ReadingListPage> readingLists({int? page, int? perPage}) async {
+    final r =
+        await _call('reading_lists', {'page': page, 'per_page': perPage})
+            as Map;
+    return ReadingListPage([
+      for (final l in (r['items'] as List).cast<Map>())
+        ReadingList(
+          cborInt(l['id']),
+          l['title'] as String,
+          cborInt(l['count']),
+        ),
+    ], r['more'] as bool);
+  }
+
+  /// A reading list's chapters, in its order.
+  Future<List<ListItem>> readingList(int list) async {
+    final r = await _call('reading_list', {'list': list}) as List;
+    return [
+      for (final i in r.cast<Map>())
+        ListItem(
+          chapter: cborInt(i['chapter']),
+          series: cborInt(i['series']),
+          seriesName: i['series_name'] as String,
+          title: i['title'] as String,
+          pages: cborInt(i['pages']),
+          format: Format.parse(i['format']),
+        ),
+    ];
   }
 
   Future<List<SeriesVolume>> volumes(int series) async {

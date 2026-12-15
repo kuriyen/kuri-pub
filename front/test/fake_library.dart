@@ -41,7 +41,40 @@ class FakeLibrary implements LinkClient {
     Map<int, List<Map<String, Object>>>? volumes,
     Map<int, int>? continueAt,
     Map<int, int>? progress,
-  }) : series =
+    List<int>? wanted,
+    this.collections = const [
+      {'id': 7, 'title': 'Classics', 'count': 2},
+    ],
+    this.inCollection = const {
+      7: [10, 20],
+    },
+    this.readingLists = const [
+      {'id': 30, 'title': 'Start here', 'count': 2},
+      {'id': 31, 'title': 'Later', 'count': 0},
+      {'id': 32, 'title': 'Much later', 'count': 0},
+    ],
+    this.listItems = const {
+      30: [
+        {
+          'chapter': 1001,
+          'series': 10,
+          'series_name': 'Akira',
+          'title': 'Two',
+          'pages': 3,
+          'format': 'images',
+        },
+        {
+          'chapter': 1101,
+          'series': 11,
+          'series_name': 'Bone',
+          'title': '',
+          'pages': 9,
+          'format': 'epub',
+        },
+      ],
+    },
+  }) : wanted = wanted ?? [11],
+       series =
            series ??
            [
              {
@@ -101,6 +134,17 @@ class FakeLibrary implements LinkClient {
        progress = progress ?? {1001: 1};
 
   final List<Map<String, Object>> libraries;
+
+  /// The series the person wants to read, in the order put there.
+  final List<int> wanted;
+  final List<Map<String, Object>> collections;
+
+  /// Collection → its series.
+  final Map<int, List<int>> inCollection;
+  final List<Map<String, Object>> readingLists;
+
+  /// Reading list → its chapters.
+  final Map<int, List<Map<String, Object>>> listItems;
   final List<Map<String, Object>> series;
   final int perPage;
   final Map<int, List<Map<String, Object>>> volumes;
@@ -135,23 +179,61 @@ class FakeLibrary implements LinkClient {
     throw fault('not_found', 'no chapter $id');
   }
 
+  /// Page `args['page']` of `all`, [perPage] to a page.
+  Map<String, Object> _paged(List<Object> all, Map args) {
+    final page = (args['page'] as int?) ?? 1;
+    final from = (page - 1) * perPage;
+    final to = from + perPage < all.length ? from + perPage : all.length;
+    return {
+      'items': from < all.length ? all.sublist(from, to) : const [],
+      'more': to < all.length,
+    };
+  }
+
   Object? _answer(String method, Map args) {
     switch (method) {
       case 'libraries':
         return libraries;
       case 'series':
         final library = args['library'] as int?;
-        final page = (args['page'] as int?) ?? 1;
-        final all = [
+        final collection = args['collection'] as int?;
+        return _paged([
           for (final s in series)
-            if (library == null || s['library'] == library) s,
+            if ((library == null || s['library'] == library) &&
+                (collection == null ||
+                    (inCollection[collection] ?? const []).contains(s['id'])))
+              s,
+        ], args);
+      case 'search':
+        final query = (args['query'] as String).trim().toLowerCase();
+        if (query.isEmpty || query.length > 200) throw fault('bad_range');
+        return [
+          for (final s in series)
+            if ((s['name'] as String).toLowerCase().contains(query))
+              {
+                'id': s['id']!,
+                'name': s['name']!,
+                'library': s['library']!,
+                'format': s['format']!,
+              },
         ];
-        final from = (page - 1) * perPage;
-        final to = from + perPage < all.length ? from + perPage : all.length;
-        return {
-          'items': from < all.length ? all.sublist(from, to) : const [],
-          'more': to < all.length,
-        };
+      case 'want_to_read':
+        return _paged([
+          for (final id in wanted) series.firstWhere((s) => s['id'] == id),
+        ], args);
+      case 'want':
+        final id = args['series'] as int;
+        wanted.remove(id);
+        if (args['want'] as bool) wanted.add(id);
+        return null;
+      case 'collections':
+        return collections;
+      case 'reading_lists':
+        return _paged(readingLists, args);
+      case 'reading_list':
+        final items = listItems[args['list']];
+        if (items == null) throw fault('not_found');
+        return items;
       case 'volumes':
         final vs = volumes[args['series']];
         if (vs == null) throw fault('not_found');
@@ -161,7 +243,11 @@ class FakeLibrary implements LinkClient {
         _chapter(c);
         return {'chapter': c, 'page': progress[c] ?? 0};
       case 'set_progress':
-        progress[args['chapter'] as int] = args['page'] as int;
+        final c = args['chapter'] as int;
+        if ((args['page'] as int) > (_chapter(c)['pages'] as int)) {
+          throw fault('bad_range');
+        }
+        progress[c] = args['page'] as int;
         return null;
       case 'continue':
         final s = args['series'] as int;
