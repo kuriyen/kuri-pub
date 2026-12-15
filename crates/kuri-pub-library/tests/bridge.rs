@@ -1132,13 +1132,14 @@ async fn the_lists_answer_by_name_with_or_without_arguments() {
 async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
     let s = setup().await;
     let ana = caller(Some("ana"));
-    for (status, body) in [
-        ("200 OK", &b"null"[..]),
-        ("200 OK", b""),
-        ("204 No Content", b""),
-        ("200 OK", br#"{ "id": 4 }"#),
-        ("200 OK", b"[3]"),
-        ("200 OK", br#"[{ "id": 3 }]"#),
+    for (status, body, code) in [
+        ("200 OK", &b"null"[..], Code::NotFound),
+        ("200 OK", b"", Code::NotFound),
+        ("204 No Content", b"", Code::NotFound),
+        ("200 OK", br#"{ "id": 4 }"#, Code::NotFound),
+        ("200 OK", b"[3]", Code::NotFound),
+        ("200 OK", br#"[{ "id": 3 }]"#, Code::NotFound),
+        ("200 OK", br#"{ "id": 4, "id": 3 }"#, Code::Storage),
     ] {
         s.fake.lock().unwrap().series_3 = Some((status, body.to_vec()));
         let want = s
@@ -1155,7 +1156,7 @@ async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
         for got in [want.map(|_| false), wanted] {
             let e = got.unwrap_err();
             let shown = String::from_utf8_lossy(body);
-            assert_eq!(e.code, Code::NotFound, "{status} {shown:?}: {e}");
+            assert_eq!(e.code, code, "{status} {shown:?}: {e}");
         }
     }
     assert!(

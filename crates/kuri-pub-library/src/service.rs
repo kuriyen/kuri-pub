@@ -171,16 +171,22 @@ impl Bridge {
             .get_body(s, &format!("Series/{series}"), &[])
             .await
             .map_err(fault)?;
-        if body.iter().all(u8::is_ascii_whitespace) {
+        // Only an object: not an empty answer, null, or a list, which serde
+        // would read into a struct by position. Read into a struct, an
+        // object naming its id twice is refused rather than read either way.
+        #[derive(Deserialize)]
+        struct Shown {
+            id: i64,
+        }
+        if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
             return Err(fault(kavita::Error::NotFound));
         }
-        let got: serde_json::Value =
+        let got: Shown =
             serde_json::from_slice(&body).map_err(|e| storage(format!("a series: {e}")))?;
-        // An object whose own id is the series. Read into a struct, serde
-        // would take a list such as `[3]` for one, so the field is looked up.
-        match got.get("id").and_then(serde_json::Value::as_i64) {
-            Some(id) if id == series => Ok(()),
-            _ => Err(fault(kavita::Error::NotFound)),
+        if got.id == series {
+            Ok(())
+        } else {
+            Err(fault(kavita::Error::NotFound))
         }
     }
 
