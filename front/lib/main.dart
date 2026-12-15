@@ -10,9 +10,12 @@ import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 
 import 'depot.dart';
 import 'front.dart';
+import 'library.dart';
+import 'library_view.dart';
 import 'nexus.dart';
 import 'patch.dart';
 import 'platform/export.dart';
+import 'sample_library.dart';
 import 'shelf.dart';
 import 'wabisabi/theme/typography.dart';
 import 'wabisabi/theme/wab_theme.dart';
@@ -24,7 +27,14 @@ Future<void> main() async {
     ..serving = readServing
     ..markReopen = markReopen
     ..takeReopen = takeReopen;
-  runApp(KuriPub(front: front));
+  runApp(
+    KuriPub(
+      front: front,
+      // The prototype's library, until the depot keeps books
+      // (docs/media-front.md).
+      libraryFor: (_) => Library(SampleLibrary(), sampleProgress()),
+    ),
+  );
   unawaited(loadFullKai());
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());
@@ -56,6 +66,7 @@ class KuriPub extends StatefulWidget {
     required this.front,
     this.shelfFor = _shelfFor,
     this.hooks = const PatchHooks(openLink: openLink, pickArchive: pickArchive),
+    this.libraryFor,
   });
 
   final Front front;
@@ -64,6 +75,10 @@ class KuriPub extends StatefulWidget {
   /// own.
   final Shelf Function(Depot depot) shelfFor;
   final PatchHooks hooks;
+
+  /// The library tab's model, on the depot once it is open; with none, the
+  /// page has no library tab.
+  final Library Function(Depot depot)? libraryFor;
 
   static Shelf _shelfFor(Depot depot) =>
       Shelf(depot, fetch: fetchText, openKeys: NexusKey.open);
@@ -106,6 +121,117 @@ class _KuriPubState extends State<KuriPub> {
   Front get front => widget.front;
 
   Shelf? _shelf;
+  Library? _library;
+
+  /// The place shown, by its label; null until one is chosen here.
+  String? _place = readPlace();
+
+  /// The places visited, which are kept as they were left; the others are
+  /// not built until they are visited.
+  final _visited = <String>{};
+
+  /// The places' own: so that a place keeps its state when the shell
+  /// changes shape around it, from a rail beside it to a bar under it.
+  final _body = GlobalKey();
+
+  List<_Place> get _places => [
+    if (widget.libraryFor != null)
+      _Place(
+        'Library',
+        Icons.auto_stories_outlined,
+        Icons.auto_stories,
+        () => LibraryTab(library: _library ??= widget.libraryFor!(front.depot)),
+      ),
+    _Place(
+      'Patch',
+      Icons.extension_outlined,
+      Icons.extension,
+      () => PatchTab(
+        shelf: _shelf ??= widget.shelfFor(front.depot),
+        hooks: widget.hooks,
+      ),
+    ),
+    _Place(
+      'Depot',
+      Icons.inventory_2_outlined,
+      Icons.inventory_2,
+      () => Browse(front: front),
+    ),
+  ];
+
+  void _go(String place) {
+    setState(() => _place = place);
+    writePlace(place);
+  }
+
+  /// The places, one shown: a rail beside them on a wide screen, a bar
+  /// under them on a phone. A page opens where this browser last was, or
+  /// at the library, or at the depot where there is no library.
+  Widget _shell() => LayoutBuilder(
+    builder: (context, box) {
+      final places = _places;
+      final labels = [for (final p in places) p.label];
+      final shown = labels.contains(_place)
+          ? _place!
+          : (widget.libraryFor != null ? 'Library' : 'Depot');
+      final at = labels.indexOf(shown);
+      _visited.add(shown);
+      final body = Stack(
+        key: _body,
+        children: [
+          for (final p in places)
+            Offstage(
+              key: ValueKey(p.label),
+              offstage: p.label != shown,
+              child: TickerMode(
+                enabled: p.label == shown,
+                child: _visited.contains(p.label)
+                    ? p.build()
+                    : const SizedBox.shrink(),
+              ),
+            ),
+        ],
+      );
+      if (box.maxWidth < narrowWidth) {
+        return Column(
+          children: [
+            Expanded(child: body),
+            NavigationBar(
+              selectedIndex: at,
+              onDestinationSelected: (i) => _go(labels[i]),
+              destinations: [
+                for (final p in places)
+                  NavigationDestination(
+                    icon: Icon(p.icon),
+                    selectedIcon: Icon(p.selectedIcon),
+                    label: p.label,
+                  ),
+              ],
+            ),
+          ],
+        );
+      }
+      return Row(
+        children: [
+          NavigationRail(
+            selectedIndex: at,
+            labelType: NavigationRailLabelType.all,
+            onDestinationSelected: (i) => _go(labels[i]),
+            destinations: [
+              for (final p in places)
+                NavigationRailDestination(
+                  icon: Icon(p.icon),
+                  selectedIcon: Icon(p.selectedIcon),
+                  label: Text(p.label),
+                ),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: body),
+        ],
+      );
+    },
+  );
 
   void _toggleDark(bool darkNow) {
     setState(() => _dark = !darkNow);
@@ -174,32 +300,7 @@ class _KuriPubState extends State<KuriPub> {
             ],
           ),
           body: switch (front.phase) {
-            Phase.ready => DefaultTabController(
-              length: 2,
-              child: Column(
-                children: [
-                  const TabBar(
-                    tabs: [
-                      Tab(text: 'Depot'),
-                      Tab(text: 'Patch'),
-                    ],
-                  ),
-                  Expanded(
-                    child: TabBarView(
-                      // Swiping would fight the shelves' own scrolling.
-                      physics: const NeverScrollableScrollPhysics(),
-                      children: [
-                        Browse(front: front),
-                        PatchTab(
-                          shelf: _shelf ??= widget.shelfFor(front.depot),
-                          hooks: widget.hooks,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            Phase.ready => _shell(),
             Phase.unpaired ||
             Phase.damagedTicket ||
             Phase.staleTicket => Unpaired(notice: front.notice),
@@ -210,6 +311,15 @@ class _KuriPubState extends State<KuriPub> {
       },
     ),
   );
+}
+
+/// A place of the page: the library, the patch tab, the depot.
+class _Place {
+  const _Place(this.label, this.icon, this.selectedIcon, this.build);
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final Widget Function() build;
 }
 
 /// While a link pairs: after a while without an answer, what that may

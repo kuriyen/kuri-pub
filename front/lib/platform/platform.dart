@@ -40,6 +40,12 @@ bool? readDarkMode() => null;
 /// Remembers this browser's choice of theme.
 void writeDarkMode(bool dark) {}
 
+/// The place of the page this browser was in last; null where none.
+String? readPlace() => null;
+
+/// Remembers the place of the page this browser is in.
+void writePlace(String place) {}
+
 /// Fetches `url` by GET with `headers`, sending no cookie and no referrer.
 Future<Fetched> fetchText(Uri url, Map<String, String> headers) =>
     throw UnsupportedError('fetching is for the web build, so far');

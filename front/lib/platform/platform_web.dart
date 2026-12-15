@@ -242,6 +242,24 @@ void writeDarkMode(bool dark) {
   } catch (_) {}
 }
 
+const _placeKey = 'kuri-pub.place';
+
+/// The place of the page this browser was in last; null where none.
+String? readPlace() {
+  try {
+    return web.window.localStorage.getItem(_placeKey);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Remembers the place of the page this browser is in.
+void writePlace(String place) {
+  try {
+    web.window.localStorage.setItem(_placeKey, place);
+  } catch (_) {}
+}
+
 /// A GET with no cookie and no referrer: the API key, when there is one,
 /// goes in `headers` and only to the host `url` names.
 Future<Fetched> fetchText(Uri url, Map<String, String> headers) async {
