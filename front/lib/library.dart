@@ -224,9 +224,9 @@ abstract class LibrarySource {
   /// shelves and so searches itself.
   Future<List<Work>> search(String words) async => const [];
 
-  /// The keys of the works the person wants to read; null for a source
-  /// that keeps no such list.
-  Future<Set<String>?> wanted() async => null;
+  /// Whether the person wants to read `work`; null for a source that
+  /// keeps no such list.
+  Future<bool?> wants(Work work) async => null;
 
   /// Puts `work` on what the person wants to read, or takes it off.
   Future<void> want(Work work, bool on) async {}
@@ -348,18 +348,17 @@ class Library extends ChangeNotifier {
   /// The chapters on the reading list shown.
   List<ListItem> listed = const [];
 
-  /// The keys of the works the person wants to read, where known.
-  Set<String>? _wanted;
+  /// Whether the person wants to read each work opened, where known.
+  final Map<String, bool> _wanted = {};
 
   /// Whether the person wants to read `work`; null where it is not known.
-  bool? wants(Work work) => _wanted?.contains(work.key);
+  bool? wants(Work work) => _wanted[work.key];
 
   /// Puts `work` on what the person wants to read, or takes it off. A
   /// refusal goes up, and nothing changes here.
   Future<void> want(Work work, bool on) async {
     await source.want(work, on);
-    final wanted = _wanted ??= {};
-    on ? wanted.add(work.key) : wanted.remove(work.key);
+    _wanted[work.key] = on;
     notifyListeners();
     if (shelf?.kind == ShelfKind.wanted) await showShelf(shelf);
   }
@@ -399,11 +398,6 @@ class Library extends ChangeNotifier {
           shelves = await source.shelves();
         } catch (_) {
           // All the works are still there; only the shelves are missing.
-        }
-        try {
-          _wanted = await source.wanted();
-        } catch (_) {
-          // Not known: a work's page offers no choice it cannot show.
         }
       }
     } catch (e) {
@@ -527,6 +521,17 @@ class Library extends ChangeNotifier {
       ];
     } catch (_) {
       // Read from the start, and the place is kept from there.
+    }
+    try {
+      switch (await source.wants(opened)) {
+        case final wanted?:
+          _wanted[opened.key] = wanted;
+        case null:
+          _wanted.remove(opened.key);
+      }
+    } catch (_) {
+      // Not known: a work's page offers no choice it cannot show.
+      _wanted.remove(opened.key);
     }
     notifyListeners();
     return opened;

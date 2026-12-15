@@ -163,13 +163,13 @@ void main() {
       'and takes it off', (tester) async {
     final bridge = FakeLibrary(wanted: [11, 20, 10]);
     await shelf(tester, homeOn(bridge));
-    expect(argsOf(bridge, 'want_to_read'), [
-      {'page': 1, 'per_page': 200},
-      {'page': 2, 'per_page': 200},
-    ], reason: 'every page of it, to know each work\'s');
+    expect(bridge.of('want_to_read'), isEmpty, reason: 'not the whole list');
 
     await tester.tap(coverOf('Akira'));
     await tester.pumpAndSettle();
+    expect(argsOf(bridge, 'wanted'), [
+      {'series': 10},
+    ], reason: 'each work\'s own, as it opens');
     await tester.tap(find.text('Wanted'));
     await tester.pumpAndSettle();
     expect(argsOf(bridge, 'want').last, {'series': 10, 'want': false});
@@ -190,6 +190,18 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(shelved(tester), ['Codex', 'Akira'], reason: 'the shelf follows');
+  });
+
+  testWidgets('a work whose want is not known offers no choice', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary()..fails['wanted'] = fault('storage');
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go on: 1 · Two, p. 2'), findsOneWidget);
+    expect(find.text('Want to read'), findsNothing);
+    expect(find.text('Wanted'), findsNothing);
   });
 
   testWidgets('a want the library refuses says why, and changes nothing', (

@@ -90,18 +90,10 @@ class HomeLibrary extends LibrarySource {
   @override
   Work workOf(ListItem item) => _work(item.series, item.seriesName);
 
-  /// The most series a page of the list holds, as the library allows.
-  static const _mostPerPage = 200;
-
   @override
-  Future<Set<String>?> wanted() async {
-    final keys = <String>{};
-    for (var page = 1; page <= listPages; page++) {
-      final some = await client.wantToRead(page: page, perPage: _mostPerPage);
-      keys.addAll([for (final s in some.items) _work(s.id, s.name).key]);
-      if (!some.more) break;
-    }
-    return keys;
+  Future<bool?> wants(Work work) async {
+    final series = work.series;
+    return series == null ? null : client.wanted(series);
   }
 
   @override
