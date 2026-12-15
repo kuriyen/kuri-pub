@@ -1,9 +1,10 @@
 # The media front: a library beside the patch tab
 
-**Status:** proposed. The front end in `front/` has a prototype of everything
-below on sample data (`lib/library.dart`, `lib/library_view.dart`,
-`lib/reader.dart`, `lib/sample_library.dart`). The last section says what it
-needs from the depot; none of that exists yet.
+**Status:** the library tab and the reader read the home's library, app
+`pub-library` (docs/library.md), where the page's pairing includes it; how
+is in "Reading the home's library" below. Elsewhere they show a sample
+(`lib/sample_library.dart`), and say why. The depot's kinds for books, in
+the section after, are a proposal still; none of that exists yet.
 
 The page so far keeps a home's game mods: the patch tab, and the depot's
 own view. This adds a library of books, so that the same page replaces a
@@ -124,6 +125,41 @@ depot, and keeps it with its key.
 Written as it reads, locally at once and to the depot at most every ten
 seconds and on leaving the reader. In the prototype positions live in memory,
 with one from a phone made up.
+
+## Reading the home's library
+
+The home's library answers each person with what they may read and where
+they are (docs/library.md). The front reads it through
+`lib/library_client.dart`, and `lib/home_library.dart` puts it on the shelf:
+
+- **A series is a work**, shelved under its library's name: the libraries
+  are the collections. The shelf asks for 50 series at a time, and **More**
+  under the covers asks for the next 50. A search looks through the series
+  read so far.
+- **A series' chapters are the reader's volumes**, in reading order, each
+  called by its volume's name and its own title. They are asked for when a
+  work's page opens, not for the shelf. Past a chapter's end is the next
+  chapter, as past a volume's end is the next volume.
+- **A cover** is a board with the title on it: the contract has no picture
+  of a series yet.
+- **Where the person goes on** is the library's: opening a work asks it for
+  the chapter the person reads next, and their page in it, and **Go on**
+  opens there. Pages are turned as before, and the page they rest on is
+  written back once the turning has stopped for three seconds, at once when
+  the reader moves to another chapter, and on leaving the reader. Progress
+  is the person's, on every device they read on.
+- **Pages** are fetched as they are shown, and the two after those shown
+  are fetched ahead. The last 24 are kept, so a turn back costs nothing.
+- **A chapter that is not images** (EPUB, or a form the front does not
+  know) is said to be one: it cannot be read here yet, and no progress is
+  written for it.
+- **Refusals** are said in words: a device paired for no one; a book not
+  found, or not the person's; and anything else as the library out of
+  reach. Where the first listing fails, or the page's pairing does not
+  include the library, the shelf shows the sample, under why.
+
+The direction pages turn in is left to right, as the contract does not say
+a series' own; a person turns it round per work as for any other.
 
 ## What a library server does, and what this keeps
 
