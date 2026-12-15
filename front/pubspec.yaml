@@ -17,7 +17,7 @@ dependencies:
   kuri_link:
     git:
       url: https://github.com/kuriyen/kuri-link
-      ref: v0.4.0
+      ref: v0.6.0
       path: dart
   shared_preferences: ^2.5.0
   web: ^1.1.0

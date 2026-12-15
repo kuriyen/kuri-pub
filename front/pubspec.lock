@@ -204,11 +204,11 @@ packages:
     dependency: "direct main"
     description:
       path: dart
-      ref: "v0.4.0"
-      resolved-ref: "1d551cd771d8eb2b8386db54653b7ace96be2969"
+      ref: "v0.6.0"
+      resolved-ref: bd564171ac5d15f9a662a01d6e8f2f2d53df0bcf
       url: "https://github.com/kuriyen/kuri-link"
     source: git
-    version: "0.4.0"
+    version: "0.6.0"
   leak_tracker:
     dependency: transitive
     description:
