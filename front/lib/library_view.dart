@@ -225,7 +225,12 @@ class _LibraryTabState extends State<LibraryTab> {
           else if (shown.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: library.query.isEmpty
+              // Empty for want of works, or for want of works the words
+              // narrow to: with the home's library, only what it found is.
+              child:
+                  (library.source.keepsShelves
+                      ? !finding
+                      : library.query.trim().isEmpty)
                   ? const Empty(
                       icon: Icons.auto_stories_outlined,
                       title: 'Nothing on this shelf yet',

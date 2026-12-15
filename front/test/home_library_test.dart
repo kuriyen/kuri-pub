@@ -427,6 +427,23 @@ void main() {
     expect([for (final w in library.works) w.title], ['Akira', 'Codex']);
   });
 
+  testWidgets('an empty shelf says so, whatever spaces are in the search', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary(
+      collections: const [
+        {'id': 8, 'title': 'Empty', 'count': 0},
+      ],
+      inCollection: const {8: []},
+    );
+    await shelf(tester, homeOn(bridge));
+    await tester.enterText(find.byType(TextField), '  ');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Empty'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nothing on this shelf yet'), findsOneWidget);
+  });
+
   testWidgets('a phone has the shelves as chips', (tester) async {
     final bridge = FakeLibrary();
     await show(
