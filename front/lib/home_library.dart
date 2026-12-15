@@ -185,7 +185,9 @@ class PersonProgress extends ProgressStore {
     if (through) _through.add(chapter);
     final next = Progress(
       chapter,
-      _through.contains(chapter) ? volume.pages : at.page - 1,
+      _through.contains(chapter)
+          ? volume.pages
+          : (at.page - 1).clamp(0, volume.pages),
     );
     final before = _pending;
     _pending = next;

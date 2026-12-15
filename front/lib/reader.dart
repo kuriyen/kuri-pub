@@ -4,6 +4,7 @@
 // kept as it reads.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -144,6 +145,8 @@ class _ReaderState extends State<Reader> {
   }
 
   void _goto(int volume, int page) {
+    // A volume with no pages is at its page 1, which says so.
+    page = page.clamp(1, math.max(1, work.volumes[volume].pages));
     _zoom.value = Matrix4.identity();
     setState(() {
       _volume = volume;
@@ -354,7 +357,9 @@ class _ReaderState extends State<Reader> {
     child: Padding(
       padding: const EdgeInsets.all(32),
       child: Text(
-        volume.format == Format.epub
+        volume.pages < 1
+            ? 'This has no pages to show.'
+            : volume.format == Format.epub
             ? 'This is an EPUB, which cannot be read here yet.'
             : 'This is in a form that cannot be read here yet.',
         key: ValueKey('unreadable $_volume'),

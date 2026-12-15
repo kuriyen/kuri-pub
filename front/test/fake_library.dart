@@ -244,7 +244,8 @@ class FakeLibrary implements LinkClient {
         return {'chapter': c, 'page': progress[c] ?? 0};
       case 'set_progress':
         final c = args['chapter'] as int;
-        if ((args['page'] as int) > (_chapter(c)['pages'] as int)) {
+        final at = args['page'] as int;
+        if (at < 0 || at > (_chapter(c)['pages'] as int)) {
           throw fault('bad_range');
         }
         progress[c] = args['page'] as int;

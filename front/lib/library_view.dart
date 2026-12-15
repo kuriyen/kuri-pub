@@ -724,6 +724,8 @@ class _WorkView extends StatelessWidget {
                       subtitle: Text(
                         v.readable
                             ? '${v.pages} pages'
+                            : v.pages < 1
+                            ? 'No pages'
                             : v.format == Format.epub
                             ? 'EPUB: not read here yet'
                             : 'Not read here yet',

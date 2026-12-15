@@ -53,7 +53,8 @@ class Volume {
   /// How its pages are read. The reader shows only images and PDFs.
   final Format format;
 
-  bool get readable => format.readable;
+  /// Whether the reader shows it: pages, as images.
+  bool get readable => format.readable && pages > 0;
 
   /// What a person calls it within its work: 第一冊, 卷一至卷三.
   final String label;

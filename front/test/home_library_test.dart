@@ -263,6 +263,35 @@ void main() {
     expect(find.text('Go on: 1 · Two, p. 1'), findsOneWidget);
   });
 
+  testWidgets('a chapter with no pages is turned past, and no place is '
+      'written in it', (tester) async {
+    final bridge = FakeLibrary(
+      volumes: {
+        10: [
+          {
+            'id': 100,
+            'name': '',
+            'chapters': [chapter(1000, 3), chapter(1001, 0), chapter(1002, 2)],
+          },
+        ],
+      },
+      continueAt: {},
+    );
+    final library = homeOn(bridge);
+    final work = await read(tester, library, 'Akira', volume: 2);
+    await key(tester, LogicalKeyboardKey.pageUp);
+    expect(find.text('This has no pages to show.'), findsOneWidget);
+    expect(library.here(work)?.page, 1);
+    await key(tester, LogicalKeyboardKey.end);
+    await key(tester, LogicalKeyboardKey.pageUp);
+    expect(page(0, 3), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect([
+      for (final a in argsOf(bridge, 'set_progress')) (a as Map)['chapter'],
+    ], isNot(contains(1001)));
+  });
+
   testWidgets('an EPUB chapter says it cannot be read here, and its pages '
       'are not asked for', (tester) async {
     final bridge = FakeLibrary();
