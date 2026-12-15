@@ -129,12 +129,16 @@ fn one_jpeg(page: &Page<'_>) -> Option<Vec<u8>> {
                 if !covers(ctm, page.intersected_crop_box()) {
                     return None;
                 }
-                drawn = Some(x.0.clone());
+                drawn = Some((x.0.clone(), ctm));
             }
             _ => return None,
         }
     }
-    let image = page.resources().get_x_object(&drawn?)?;
+    let (name, ctm) = drawn?;
+    let image = page.resources().get_x_object(&name)?;
+    if !square_pixels(&image, ctm) {
+        return None;
+    }
     plain_jpeg(&image)
 }
 
@@ -173,6 +177,19 @@ fn covers(ctm: Matrix, shown: Rect) -> bool {
         && near(e + a, shown.x1, w)
         && near(f, shown.y0, h)
         && near(f + d, shown.y1, h)
+}
+
+/// Whether the image's pixels are shown square, as a browser shows a JPEG:
+/// its width over height matches the width over height it is drawn at, to
+/// within one percent. A scan with unequal resolutions across and down is
+/// drawn instead.
+fn square_pixels(image: &Stream<'_>, ctm: Matrix) -> bool {
+    let dict = image.dict();
+    let (Some(w), Some(h)) = (dict.get::<f64>(b"Width"), dict.get::<f64>(b"Height")) else {
+        return false;
+    };
+    let (shown_w, shown_h) = (ctm[0], ctm[3]);
+    w > 0.0 && h > 0.0 && shown_h > 0.0 && ((w / h) / (shown_w / shown_h) - 1.0).abs() <= 0.01
 }
 
 /// The bytes of an image XObject that is a JPEG a browser shows as the PDF
@@ -250,6 +267,11 @@ mod tests {
     /// `/Im0`.
     fn one_page(content: &str, page: &str, image: &str) -> Vec<u8> {
         let jpeg = jpeg();
+        let media = if page.contains("/MediaBox") {
+            ""
+        } else {
+            "/MediaBox [0 0 8 8]"
+        };
         let filter = if image.contains("/Filter") {
             ""
         } else {
@@ -267,7 +289,7 @@ mod tests {
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] {page} \
+                "<< /Type /Page /Parent 2 0 R {media} {page} \
                  /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
             )
             .into_bytes(),
@@ -376,6 +398,12 @@ mod tests {
                 "flipped by cm",
                 "q 8 0 0 -8 0 8 cm /Im0 Do Q",
                 "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "pixels not square",
+                "q 16 0 0 8 0 0 cm /Im0 Do Q",
+                "/MediaBox [0 0 16 8]",
                 "/ColorSpace /DeviceRGB",
             ),
             (
