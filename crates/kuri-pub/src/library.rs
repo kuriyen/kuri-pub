@@ -64,7 +64,7 @@ pub const COLLECTIONS: &str = "collections";
 /// [`ReadingListPage`].
 pub const READING_LISTS: &str = "reading_lists";
 /// A reading list's chapters, in its order: [`ReadingListArgs`] →
-/// `Vec<ListItem>`.
+/// `Vec<ListItem>`, all in one reply, as the reading server gives them.
 pub const READING_LIST: &str = "reading_list";
 
 /// Every call (one request, one reply).
