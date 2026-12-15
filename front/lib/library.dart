@@ -387,12 +387,17 @@ class Library extends ChangeNotifier {
   Future<void> load() async {
     loading = true;
     error = null;
+    final mine = _shelving;
     notifyListeners();
     try {
       final first = await source.catalogue();
-      works = await _learn(first.works);
-      more = first.more;
-      _page = 1;
+      final learned = await _learn(first.works);
+      // A shelf chosen meanwhile shows its own works.
+      if (mine == _shelving) {
+        works = learned;
+        more = first.more;
+        _page = 1;
+      }
       if (source.keepsShelves) {
         try {
           shelves = await source.shelves();
@@ -478,7 +483,9 @@ class Library extends ChangeNotifier {
       } else {
         final first = await source.catalogue(on: on);
         if (mine != _shelving) return;
-        works = await _learn(first.works);
+        final learned = await _learn(first.works);
+        if (mine != _shelving) return;
+        works = learned;
         more = first.more;
         _page = 1;
       }
@@ -596,7 +603,9 @@ class Library extends ChangeNotifier {
       try {
         final works = await source.search(asked);
         if (mine != _searches) return;
-        found = await _learn(works);
+        final learned = await _learn(works);
+        if (mine != _searches) return;
+        found = learned;
       } catch (e) {
         if (mine != _searches) return;
         searchError = libraryTrouble(e);

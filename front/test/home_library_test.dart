@@ -24,11 +24,31 @@ const wide = Size(1400, 1000);
 const phone = Size(400, 800);
 const rest = Duration(seconds: 3);
 
-Library homeOn(FakeLibrary bridge) {
+/// Where the person is, as the library keeps it; asked about work `held`,
+/// it answers only once [gate] completes.
+class HeldProgress extends PersonProgress {
+  HeldProgress(super.client, {super.every, super.now});
+
+  String? held;
+  final gate = Completer<void>();
+
+  @override
+  Future<List<Position>> positions(Work work) async {
+    if (work.key == held) await gate.future;
+    return super.positions(work);
+  }
+}
+
+Library homeOn(FakeLibrary bridge, {HeldProgress? progress}) {
   final client = LibraryClient(bridge);
   return Library(
     HomeLibrary(client, perPage: 2),
-    PersonProgress(client, every: rest, now: () => DateTime.utc(2026, 12, 14)),
+    progress ??
+        PersonProgress(
+          client,
+          every: rest,
+          now: () => DateTime.utc(2026, 12, 14),
+        ),
     now: () => DateTime.utc(2026, 12, 14),
     fallback: (SampleLibrary(), MemoryProgress()),
   );
@@ -277,6 +297,27 @@ void main() {
       expect(bridge.of('search'), hasLength(1));
     });
 
+    testWidgets('an older search answered late does not take the place of '
+        'a newer', (tester) async {
+      final bridge = FakeLibrary();
+      final progress = HeldProgress(LibraryClient(bridge));
+      await shelf(tester, homeOn(bridge, progress: progress));
+      progress.held = 'series 20';
+      await type(tester, 'o');
+      await tester.pump(Library.searchAfter);
+      await tester.pump();
+      expect(argsOf(bridge, 'search'), [
+        {'query': 'o'},
+      ]);
+      await type(tester, 'bon');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(shelved(tester), ['Bone']);
+      progress.gate.complete();
+      await tester.pumpAndSettle();
+      expect(shelved(tester), ['Bone']);
+    });
+
     testWidgets('asks with no more than the library takes', (tester) async {
       final bridge = FakeLibrary();
       await shelf(tester, homeOn(bridge));
@@ -323,6 +364,38 @@ void main() {
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     expect(shelved(tester), ['Akira', 'Bone'], reason: 'More works again');
+  });
+
+  testWidgets('a shelf left while its works were still coming does not '
+      'take the place of the one chosen after', (tester) async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge));
+    await shelf(tester, homeOn(bridge, progress: progress));
+    progress.held = 'series 20';
+    await tester.tap(find.widgetWithText(ListTile, 'Classics'));
+    await tester.pump();
+    expect(bridge.of('series').last.args, containsPair('collection', 7));
+    await tester.tap(find.widgetWithText(ListTile, 'Want to read'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Bone']);
+    progress.gate.complete();
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Bone']);
+  });
+
+  test('a shelf chosen while the library is still loading keeps its own '
+      'works', () async {
+    final bridge = FakeLibrary();
+    final progress = HeldProgress(LibraryClient(bridge))..held = 'series 11';
+    final library = homeOn(bridge, progress: progress);
+    final loading = library.load();
+    await pumpEventQueue();
+    await library.showShelf(
+      const LibraryShelf(ShelfKind.collection, 'Classics', id: 7),
+    );
+    progress.gate.complete();
+    await loading;
+    expect([for (final w in library.works) w.title], ['Akira', 'Codex']);
   });
 
   testWidgets('a phone has the shelves as chips', (tester) async {
