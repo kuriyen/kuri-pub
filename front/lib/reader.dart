@@ -266,6 +266,13 @@ class _ReaderState extends State<Reader> {
                       (box.maxWidth > box.maxHeight &&
                           box.maxWidth >= twoPageWidth));
               final rtl = direction == Direction.rtl;
+              if (two != _two && _views.isNotEmpty) {
+                // One page or two is what is on the screen: a last page
+                // brought there so is read as much as one turned to.
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => _remember(_volume, _page),
+                );
+              }
               _two = two;
               _layout(
                 volume.readable

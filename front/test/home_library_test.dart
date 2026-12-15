@@ -605,6 +605,20 @@ void main() {
     expect(bridge.of('volumes'), hasLength(1), reason: 'kept');
   });
 
+  testWidgets('a last page brought on the screen by showing two pages '
+      'reads the chapter through', (tester) async {
+    final bridge = FakeLibrary();
+    await read(tester, homeOn(bridge), 'Akira', page: 2);
+    expect(page(0, 3), findsNothing);
+    await tester.tap(find.byTooltip('One page'));
+    await tester.pumpAndSettle();
+    expect(page(0, 3), findsOneWidget);
+    await tester.pump(rest);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 3},
+    ]);
+  });
+
   testWidgets('a chapter the library says is read through opens at its '
       'start', (tester) async {
     final bridge = FakeLibrary(progress: {1001: 3});
