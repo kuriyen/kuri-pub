@@ -1,0 +1,295 @@
+// The home's library on the library tab and in the reader, against a bridge
+// of app `pub-library` made up in the test: the shelf a page at a time, a
+// series opened where the person goes on, pages fetched and fetched ahead,
+// where the person is written once the pages rest, chapters that are not
+// images, and every refusal told in words.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kuri_link/kuri_link.dart';
+import 'package:kuri_pub_front/home_library.dart';
+import 'package:kuri_pub_front/library.dart';
+import 'package:kuri_pub_front/library_client.dart';
+import 'package:kuri_pub_front/library_view.dart';
+import 'package:kuri_pub_front/reader.dart';
+import 'package:kuri_pub_front/sample_library.dart';
+import 'package:kuri_pub_front/wabisabi/theme/wab_theme.dart';
+
+import 'fake_library.dart';
+
+const wide = Size(1400, 1000);
+const phone = Size(400, 800);
+const rest = Duration(seconds: 3);
+
+Library homeOn(FakeLibrary bridge) {
+  final client = LibraryClient(bridge);
+  return Library(
+    HomeLibrary(client, perPage: 2),
+    PersonProgress(client, every: rest, now: () => DateTime.utc(2026, 12, 14)),
+    now: () => DateTime.utc(2026, 12, 14),
+    fallback: (SampleLibrary(), MemoryProgress()),
+  );
+}
+
+Future<void> show(WidgetTester tester, Widget home, {Size size = wide}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(theme: WabTheme.materialTheme(lightTheme: true), home: home),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> shelf(WidgetTester tester, Library library) =>
+    show(tester, Scaffold(body: LibraryTab(library: library)));
+
+/// The reader on `title`'s chapter `volume`, at `page`, on a phone.
+Future<Work> read(
+  WidgetTester tester,
+  Library library,
+  String title, {
+  int volume = 0,
+  int page = 1,
+}) async {
+  await library.load();
+  final work = await library.open(
+    library.works.firstWhere((w) => w.title == title),
+  );
+  await show(
+    tester,
+    Reader(library: library, work: work, volume: volume, page: page),
+    size: phone,
+  );
+  return work;
+}
+
+List<String> shelved(WidgetTester tester) => [
+  for (final c in tester.widgetList<BookCover>(find.byType(BookCover)))
+    c.work.title,
+];
+
+Finder coverOf(String title) =>
+    find.byWidgetPredicate((w) => w is BookCover && w.work.title == title);
+
+List<Object?> argsOf(FakeLibrary bridge, String method) => [
+  for (final a in bridge.of(method)) a.args,
+];
+
+Finder page(int volume, int page) => find.byKey(ValueKey('page $volume:$page'));
+
+Future<void> key(WidgetTester tester, LogicalKeyboardKey k) async {
+  await tester.sendKeyEvent(k);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+}
+
+void main() {
+  testWidgets('the shelf reads the library a page at a time, each series '
+      'under its library', (tester) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    expect(shelved(tester), ['Akira', 'Bone']);
+    expect(find.widgetWithText(ListTile, 'Comics'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Scans'), findsNothing);
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Akira', 'Bone', 'Codex']);
+    expect(find.text('More'), findsNothing, reason: 'no more follow');
+    expect(find.widgetWithText(ListTile, 'Scans'), findsOneWidget);
+    expect(argsOf(bridge, 'series'), [
+      {'page': 1, 'per_page': 2},
+      {'page': 2, 'per_page': 2},
+    ]);
+    expect(bridge.of('libraries'), hasLength(1), reason: 'asked once');
+    expect(bridge.of('volumes'), isEmpty, reason: 'not before one is opened');
+  });
+
+  testWidgets('a series opens where the library says the person goes on', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    expect(argsOf(bridge, 'volumes'), [
+      {'series': 10},
+    ]);
+    expect(argsOf(bridge, 'continue'), [
+      {'series': 10},
+    ]);
+    expect(argsOf(bridge, 'progress'), [
+      {'chapter': 1001},
+    ]);
+    expect(find.text('1 · One'), findsOneWidget);
+    final goOn = find.text('Go on: 1 · Two, p. 2');
+    expect(goOn, findsOneWidget, reason: 'page 1 from 0 is p. 2');
+
+    await tester.tap(goOn);
+    await tester.pumpAndSettle();
+    expect(page(1, 2), findsOneWidget);
+  });
+
+  testWidgets('the reader fetches the page shown, and the next ones ahead', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary(
+      volumes: {
+        10: [
+          {
+            'id': 100,
+            'name': '',
+            'chapters': [chapter(1000, 9)],
+          },
+        ],
+      },
+      continueAt: {},
+    );
+    await read(tester, homeOn(bridge), 'Akira', page: 4);
+    expect(argsOf(bridge, 'page'), [
+      {'chapter': 1000, 'page': 3},
+      {'chapter': 1000, 'page': 4},
+      {'chapter': 1000, 'page': 5},
+    ]);
+    final shown = tester.widget<Image>(
+      find.descendant(of: page(0, 4), matching: find.byType(Image)),
+    );
+    expect((shown.image as MemoryImage).bytes, onePixel);
+
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    expect(page(0, 5), findsOneWidget);
+    expect(argsOf(bridge, 'page').skip(3), [
+      {'chapter': 1000, 'page': 6},
+    ], reason: 'page 5 was fetched already, and 6 is asked ahead');
+  });
+
+  testWidgets('where the person is is written once the pages rest, not at '
+      'every turn', (tester) async {
+    final bridge = FakeLibrary();
+    await read(tester, homeOn(bridge), 'Akira');
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    expect(page(0, 3), findsOneWidget);
+    expect(bridge.of('set_progress'), isEmpty);
+
+    await tester.pump(rest);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 2},
+    ]);
+    await tester.pump(rest * 2);
+    expect(bridge.of('set_progress'), hasLength(1), reason: 'once');
+  });
+
+  testWidgets('a chapter left behind is written at once, and the reader '
+      'left writes where it rests', (tester) async {
+    final bridge = FakeLibrary();
+    await read(tester, homeOn(bridge), 'Akira', page: 3);
+    await key(tester, LogicalKeyboardKey.pageDown);
+    expect(page(1, 1), findsOneWidget);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 2},
+    ]);
+
+    await key(tester, LogicalKeyboardKey.arrowRight);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 2},
+      {'chapter': 1001, 'page': 1},
+    ]);
+    expect(bridge.progress[1001], 1);
+  });
+
+  testWidgets('an EPUB chapter says it cannot be read here, and its pages '
+      'are not asked for', (tester) async {
+    final bridge = FakeLibrary();
+    final work = await read(tester, homeOn(bridge), 'Bone', volume: 1);
+    expect(work.volumes[1].format, Format.epub);
+    expect(
+      find.text('This is an EPUB, which cannot be read here yet.'),
+      findsOneWidget,
+    );
+    expect([
+      for (final a in argsOf(bridge, 'page'))
+        if ((a as Map)['chapter'] == 1101) a,
+    ], isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(
+      bridge.of('set_progress'),
+      isEmpty,
+      reason: 'a chapter not read here is not said to be read',
+    );
+  });
+
+  group('a refusal is told in words', () {
+    testWidgets('a device paired for no one sees the sample, and why', (
+      tester,
+    ) async {
+      final bridge = FakeLibrary()..fails['series'] = fault('no_person');
+      await shelf(tester, homeOn(bridge));
+      expect(
+        find.textContaining('This device isn\'t paired for a person yet.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('a sample'), findsOneWidget);
+      expect(shelved(tester), contains('三國志'));
+    });
+
+    testWidgets('a page whose pairing lacks the library sees the sample', (
+      tester,
+    ) async {
+      final bridge = FakeLibrary()
+        ..fails['libraries'] = const LinkError(
+          fault: FaultCode.denied,
+          message: 'not paired for pub-library',
+        );
+      await shelf(tester, homeOn(bridge));
+      expect(
+        find.text('This page\'s pairing does not include the library.'),
+        findsOneWidget,
+      );
+      expect(shelved(tester), contains('三國志'));
+    });
+
+    testWidgets('a series not the person\'s is not found', (tester) async {
+      final bridge = FakeLibrary()..fails['volumes'] = fault('not_found');
+      await shelf(tester, homeOn(bridge));
+      await tester.tap(coverOf('Bone'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not found, or not yours to read.'), findsOneWidget);
+    });
+
+    testWidgets('a page the library fails is out of reach', (tester) async {
+      final bridge = FakeLibrary();
+      final library = homeOn(bridge);
+      bridge.fails['page'] = fault('storage', 'kavita said 500');
+      await read(tester, library, 'Akira');
+      expect(
+        find.descendant(
+          of: page(0, 1),
+          matching: find.text('The library can\'t be reached right now.'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('more works that fail to come say so, and may be asked '
+        'again', (tester) async {
+      final bridge = FakeLibrary();
+      final library = homeOn(bridge);
+      await shelf(tester, library);
+      bridge.fails['series'] = fault('storage');
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('The library can\'t be reached right now.'),
+        findsOneWidget,
+      );
+      expect(find.text('More'), findsOneWidget);
+      expect(library.notice, isNull, reason: 'the shelf stays the home\'s');
+    });
+  });
+}

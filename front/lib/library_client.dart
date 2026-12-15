@@ -126,12 +126,23 @@ class Progress {
 /// paired for no one, `not_found` for a book that is not there or not the
 /// person's, `bad_range` for a page past a chapter's end.
 class LibraryClient {
-  LibraryClient(this.client);
+  LibraryClient(LinkClient client) : _reach = (() async => client);
 
-  final LinkClient client;
+  /// A client that reaches the library at its first request, and again at
+  /// the next if reaching it failed.
+  LibraryClient.reaching(Future<LinkClient> Function() reach) : _reach = reach;
+
+  final Future<LinkClient> Function() _reach;
+  Future<LinkClient>? _client;
+
+  Future<LinkClient> get _link => _client ??= _reach().catchError((Object e) {
+    _client = null;
+    throw e;
+  });
 
   Future<Object?> _call(String method, Map<String, Object?> args) async {
     args.removeWhere((_, v) => v == null);
+    final client = await _link;
     final Uint8List reply;
     try {
       reply = await client.call(
@@ -200,6 +211,7 @@ class LibraryClient {
   /// Page `page` (from 0) of `chapter`: the image's bytes, a JPEG, PNG,
   /// WebP or GIF as its first bytes say.
   Future<Uint8List> page(int chapter, int page) async {
+    final client = await _link;
     final LinkStream s;
     try {
       s = await client.open(

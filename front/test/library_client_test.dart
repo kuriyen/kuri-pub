@@ -105,6 +105,18 @@ void main() {
     await expectLater(LibraryClient(empty).page(1, 0), throwsStateError);
   });
 
+  test('a library not reached is reached again at the next request', () async {
+    var tries = 0;
+    final late = LibraryClient.reaching(() async {
+      if (++tries == 1) throw const LinkError(message: 'no way through');
+      return bridge;
+    });
+    await expectLater(late.libraries(), throwsA(isA<LinkError>()));
+    expect(await late.libraries(), hasLength(2));
+    await late.volumes(10);
+    expect(tries, 2, reason: 'reached once it was');
+  });
+
   test('each refusal is told in words', () {
     expect(
       libraryTrouble(DepotFault.parse('no_person: device abc')),

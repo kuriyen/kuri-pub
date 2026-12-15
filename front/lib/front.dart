@@ -108,6 +108,10 @@ class Front extends ChangeNotifier {
   LinkClient? _builder;
   Future<LinkClient> Function(String kind, String name)? _reachBuilder;
 
+  /// How to reach the home's library, once the page is connected; none
+  /// where the page has no connection of its own, as in a test.
+  Future<LinkClient> Function()? reachLibrary;
+
   /// This app, when its server says what it is; asking for a change is
   /// offered only then.
   ThisApp? app;
@@ -258,6 +262,7 @@ class Front extends ChangeNotifier {
       _connection = await connectWith(key, home);
       _depot = _connection!.depot;
       _reachBuilder = _connection!.builder;
+      reachLibrary = _connection!.library;
       phase = Phase.ready;
       _say('Connected');
       await showKinds();

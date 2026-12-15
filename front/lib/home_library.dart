@@ -1,0 +1,290 @@
+// The home's library as the library tab reads it: its series as works, a
+// series' chapters as the reader's volumes, pages fetched as they are
+// needed and a little ahead, and where the person is kept by the library
+// itself (docs/library.md).
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
+import 'library.dart';
+import 'library_client.dart';
+import 'wabisabi/theme/wab_colors.dart';
+
+/// The works of the home's library: a series is a work, shelved under its
+/// library's name, and each of its chapters is a volume of the reader.
+class HomeLibrary extends LibrarySource {
+  HomeLibrary(this.client, {this.perPage = 50, this.kept = 24});
+
+  final LibraryClient client;
+
+  /// How many series one page of the catalogue holds.
+  final int perPage;
+
+  /// How many pages are kept fetched: those shown, those ahead, and a few
+  /// read just before.
+  final int kept;
+
+  Map<int, String>? _libraries;
+
+  /// Pages fetched or being fetched, the latest asked for last.
+  final _pages = <(int, int), Future<Uint8List>>{};
+
+  @override
+  Future<({List<Work> works, bool more})> catalogue({int page = 1}) async {
+    final names = _libraries ??= {
+      for (final l in await client.libraries()) l.id: l.name,
+    };
+    final series = await client.series(page: page, perPage: perPage);
+    return (
+      works: [
+        for (final s in series.items)
+          Work(
+            key: 'series ${s.id}',
+            series: s.id,
+            title: s.name,
+            volumes: const [],
+            collection: [?names[s.library]],
+          ),
+      ],
+      more: series.more,
+    );
+  }
+
+  @override
+  Future<Work> open(Work work) async {
+    final series = work.series;
+    if (series == null || work.volumes.isNotEmpty) return work;
+    final volumes = await client.volumes(series);
+    var n = 0;
+    return work.withVolumes([
+      for (final v in volumes)
+        for (final c in v.chapters)
+          Volume(
+            name: '',
+            version: '',
+            label: chapterLabel(v.name, c.title, n++),
+            pages: c.pages,
+            chapter: c.id,
+            format: c.format,
+          ),
+    ]);
+  }
+
+  /// What a chapter is called: its volume's name and its own title, as
+  /// far as it has them; its place in the series if it has neither.
+  static String chapterLabel(String volume, String title, int n) {
+    final said = [if (volume.isNotEmpty) volume, if (title.isNotEmpty) title];
+    return said.isEmpty ? '${n + 1}' : said.join(' · ');
+  }
+
+  /// The image of page `page` (from 0) of `chapter`: fetched once, and kept
+  /// among the last [kept] asked for. One that failed is asked again next
+  /// time.
+  Future<Uint8List> fetch(int chapter, int page) {
+    final key = (chapter, page);
+    final had = _pages.remove(key);
+    if (had != null) return _pages[key] = had;
+    final image = client.page(chapter, page);
+    _pages[key] = image;
+    image.catchError((Object _) {
+      if (identical(_pages[key], image)) _pages.remove(key);
+      return Uint8List(0);
+    });
+    while (_pages.length > kept) {
+      _pages.remove(_pages.keys.first);
+    }
+    return image;
+  }
+
+  @override
+  Widget page(Work work, Volume volume, int page, {bool thumb = false}) {
+    final chapter = volume.chapter;
+    if (chapter == null || !volume.readable) return TitleCover(work: work);
+    return FetchedPage(image: fetch(chapter, page - 1));
+  }
+
+  /// No picture of a series comes from the library yet: its title stands
+  /// for it.
+  @override
+  Widget cover(Work work) => TitleCover(work: work);
+
+  @override
+  void prefetch(Work work, Volume volume, int page) {
+    final chapter = volume.chapter;
+    if (chapter == null || !volume.readable) return;
+    if (page < 1 || page > volume.pages) return;
+    fetch(chapter, page - 1).ignore();
+  }
+}
+
+/// Where the person is, as the library keeps it: asked for when a work is
+/// opened, at the chapter the library says they read next; and written
+/// back once the turning stops, not at every page.
+class PersonProgress extends ProgressStore {
+  PersonProgress(
+    this.client, {
+    this.every = const Duration(seconds: 3),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
+
+  final LibraryClient client;
+
+  /// How long the pages must rest before where they rest is written.
+  final Duration every;
+  final DateTime Function() _now;
+
+  @override
+  String get device => 'You';
+
+  Progress? _pending;
+  Progress? _written;
+  Timer? _timer;
+
+  /// Why the last write failed, if it did.
+  Object? failed;
+
+  @override
+  Future<List<Position>> positions(Work work) async {
+    final series = work.series;
+    if (series == null || work.volumes.isEmpty) return const [];
+    final next = await client.continueAt(series);
+    final volume = work.volumes.indexWhere((v) => v.chapter == next.id);
+    if (volume < 0) return const [];
+    final at = await client.progress(next.id);
+    final pages = work.volumes[volume].pages;
+    return [
+      Position(
+        device: device,
+        volume: volume,
+        page: (at.page + 1).clamp(1, pages < 1 ? 1 : pages),
+        at: _now(),
+      ),
+    ];
+  }
+
+  @override
+  Future<void> save(Work work, Position at) async {
+    if (at.volume < 0 || at.volume >= work.volumes.length) return;
+    // A chapter not read here is not said to be read.
+    final volume = work.volumes[at.volume];
+    final chapter = volume.chapter;
+    if (chapter == null || !volume.readable) return;
+    final next = Progress(chapter, at.page - 1);
+    final before = _pending;
+    _pending = next;
+    _timer?.cancel();
+    _timer = Timer(every, () => unawaited(flush()));
+    // A chapter left behind is written at once, where it was left: the
+    // next one's place would take its turn.
+    if (before != null && before.chapter != chapter) await _write(before);
+  }
+
+  @override
+  Future<void> flush() async {
+    _timer?.cancel();
+    _timer = null;
+    final at = _pending;
+    _pending = null;
+    if (at != null) await _write(at);
+  }
+
+  Future<void> _write(Progress at) async {
+    if (at == _written) return;
+    try {
+      await client.setProgress(at);
+      _written = at;
+      failed = null;
+    } catch (e) {
+      failed = e;
+    }
+  }
+}
+
+/// A page being fetched, then shown: a wheel while it comes, the reason in
+/// words if it does not.
+class FetchedPage extends StatelessWidget {
+  const FetchedPage({super.key, required this.image});
+
+  final Future<Uint8List> image;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    future: image,
+    builder: (context, got) {
+      if (got.hasData) {
+        return Image.memory(
+          got.data!,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          errorBuilder: (context, _, _) =>
+              const _PageNote('This page\'s image cannot be shown here.'),
+        );
+      }
+      if (got.hasError) return _PageNote(libraryTrouble(got.error!));
+      return const AspectRatio(
+        aspectRatio: 0.68,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    },
+  );
+}
+
+class _PageNote extends StatelessWidget {
+  const _PageNote(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => AspectRatio(
+    aspectRatio: 0.68,
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: WabColors.of(context).hintColor),
+        ),
+      ),
+    ),
+  );
+}
+
+/// A board in a colour of the title's own, with the title on it.
+class TitleCover extends StatelessWidget {
+  const TitleCover({super.key, required this.work});
+
+  final Work work;
+
+  @override
+  Widget build(BuildContext context) {
+    final wab = WabColors.of(context);
+    final boards = [
+      wab.accentColor,
+      wab.woodyColor,
+      wab.progressColor,
+      wab.sealColor,
+    ];
+    return AspectRatio(
+      aspectRatio: 0.68,
+      child: ColoredBox(
+        color: boards[work.title.hashCode.abs() % boards.length],
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Center(
+            child: Text(
+              work.title,
+              textAlign: TextAlign.center,
+              maxLines: 6,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(color: wab.paperWhite),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

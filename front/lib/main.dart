@@ -10,7 +10,9 @@ import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 
 import 'depot.dart';
 import 'front.dart';
+import 'home_library.dart';
 import 'library.dart';
+import 'library_client.dart';
 import 'library_view.dart';
 import 'nexus.dart';
 import 'patch.dart';
@@ -27,14 +29,7 @@ Future<void> main() async {
     ..serving = readServing
     ..markReopen = markReopen
     ..takeReopen = takeReopen;
-  runApp(
-    KuriPub(
-      front: front,
-      // The prototype's library, until the depot keeps books
-      // (docs/media-front.md).
-      libraryFor: (_) => Library(SampleLibrary(), sampleProgress()),
-    ),
-  );
+  runApp(KuriPub(front: front, libraryFor: (_) => homeLibrary(front)));
   unawaited(loadFullKai());
   final ready = () async {
     await KuriLinkLib.init(externalLibrary: await loadLibrary());
@@ -42,6 +37,16 @@ Future<void> main() async {
   }();
   exposeHooks(front, ready, ticket);
   await ready.catchError((_) {}); // shown on the screen by `front`
+}
+
+/// The home's library, as the person this page is paired for reads it; the
+/// sample where it cannot be reached, with why.
+Library homeLibrary(Front front) {
+  final sample = (SampleLibrary(), sampleProgress());
+  final reach = front.reachLibrary;
+  if (reach == null) return Library(sample.$1, sample.$2);
+  final client = LibraryClient.reaching(reach);
+  return Library(HomeLibrary(client), PersonProgress(client), fallback: sample);
 }
 
 /// WenKai whole: 15 MB, so it is fetched only once the first frame is

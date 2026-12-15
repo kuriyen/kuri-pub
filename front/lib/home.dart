@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'builder.dart';
 import 'depot.dart';
+import 'library_client.dart' show libraryApp;
 
 /// What the front end keeps between visits: its key and the home's address.
 /// In a web page that is the origin's local storage, which only this origin
@@ -216,6 +217,11 @@ class Connection {
   /// for another app, is refused at its first request.
   Future<LinkClient> builder(String kind, String name) =>
       node.connect(peer: home, app: builderFor(kind, name));
+
+  /// A client of the home's library, app `pub-library`, behind the same
+  /// gateway. A page whose pairing does not include it is refused at its
+  /// first request.
+  Future<LinkClient> library() => node.connect(peer: home, app: libraryApp);
 
   /// Binds this device's node to the relays of `home`, an address [pair]
   /// returned, and opens the depot on it.
