@@ -5,7 +5,7 @@
 import 'package:flutter/material.dart';
 
 import 'library.dart';
-import 'library_client.dart' show Format, libraryTrouble;
+import 'library_client.dart' show Format, ListItem, libraryTrouble;
 import 'patch.dart' show Empty, SectionHeader, narrowWidth;
 import 'reader.dart';
 import 'wabisabi/theme/wab_colors.dart';
@@ -66,7 +66,12 @@ class _LibraryTabState extends State<LibraryTab> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: 240, child: CollectionList(library: library)),
+            SizedBox(
+              width: 240,
+              child: library.source.keepsShelves
+                  ? ShelfList(library: library)
+                  : CollectionList(library: library),
+            ),
             VerticalDivider(width: 1, color: WabColors.of(context).lineColor),
             Expanded(child: main),
           ],
@@ -77,9 +82,13 @@ class _LibraryTabState extends State<LibraryTab> {
 
   Widget _shelf(BuildContext context, double width, double pad, bool wide) {
     final shown = library.shown;
-    final reading = library.query.isEmpty && library.collection.isEmpty
+    final reading =
+        library.query.isEmpty &&
+            library.collection.isEmpty &&
+            library.shelf == null
         ? library.reading
         : const <(Work, Position)>[];
+    final onList = library.shelf?.kind == ShelfKind.readingList;
     final inner = width - 2 * pad;
     // Three across even on a phone: a cover is there to be told from the
     // next, and a column of two leaves a screen showing four books.
@@ -103,10 +112,12 @@ class _LibraryTabState extends State<LibraryTab> {
           SliverPadding(
             padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
             sliver: SliverToBoxAdapter(
-              child: CollectionChips(library: library),
+              child: library.source.keepsShelves
+                  ? ShelfChips(library: library)
+                  : CollectionChips(library: library),
             ),
           ),
-        if (library.loading && library.works.isEmpty)
+        if (library.loading && library.works.isEmpty && library.listed.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
@@ -120,7 +131,16 @@ class _LibraryTabState extends State<LibraryTab> {
               body: library.error!,
             ),
           )
-        else if (library.works.isEmpty)
+        else if (library.shelfError case final why?)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Empty(
+              icon: Icons.error_outline,
+              title: why,
+              body: 'Another shelf, or this one again in a while.',
+            ),
+          )
+        else if (library.shelf == null && library.works.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Empty(
@@ -158,21 +178,48 @@ class _LibraryTabState extends State<LibraryTab> {
             padding: EdgeInsets.fromLTRB(pad, 28, pad, 12),
             sliver: SliverToBoxAdapter(
               child: SectionHeader(
-                title: library.collection.isEmpty
-                    ? 'All books'
-                    : library.collection.join(' › '),
-                count: shown.length,
+                title:
+                    library.shelf?.title ??
+                    (library.collection.isEmpty
+                        ? 'All books'
+                        : library.collection.join(' › ')),
+                count: onList ? library.listed.length : shown.length,
               ),
             ),
           ),
-          if (shown.isEmpty)
+          if (onList)
+            library.listed.isEmpty
+                ? const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Empty(
+                      icon: Icons.playlist_remove,
+                      title: 'Nothing on this list yet',
+                      body: 'Chapters put on it show up here, in its order.',
+                    ),
+                  )
+                : SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: pad),
+                    sliver: SliverList.list(
+                      children: [
+                        for (final item in library.listed)
+                          ListedChapter(library: library, item: item),
+                      ],
+                    ),
+                  )
+          else if (shown.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: Empty(
-                icon: Icons.search_off,
-                title: 'Nothing here holds "${library.query}"',
-                body: 'Other words, or another collection.',
-              ),
+              child: library.query.isEmpty
+                  ? const Empty(
+                      icon: Icons.auto_stories_outlined,
+                      title: 'Nothing on this shelf yet',
+                      body: 'Books put on it show up here.',
+                    )
+                  : Empty(
+                      icon: Icons.search_off,
+                      title: 'Nothing here holds "${library.query}"',
+                      body: 'Other words, or another collection.',
+                    ),
             )
           else
             SliverPadding(
@@ -284,6 +331,120 @@ class _Notice extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The shelves a source keeps, for a wide screen: all its works, what the
+/// person wants to read, the collections, and the reading lists.
+class ShelfList extends StatelessWidget {
+  const ShelfList({super.key, required this.library});
+
+  final Library library;
+
+  @override
+  Widget build(BuildContext context) {
+    final wab = WabColors.of(context);
+    final text = Theme.of(context).textTheme;
+    Widget row(String title, LibraryShelf? shelf) => ListTile(
+      dense: true,
+      selected: library.shelf == shelf,
+      title: Text(title),
+      trailing: shelf?.count == null
+          ? null
+          : Text('${shelf!.count}', style: TextStyle(color: wab.hintColor)),
+      onTap: () => library.showShelf(shelf),
+    );
+    Widget heading(String title) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Text(
+        title,
+        style: text.labelMedium?.copyWith(color: wab.hintColor),
+      ),
+    );
+    List<Widget> group(ShelfKind kind, String? title) {
+      final some = [
+        for (final s in library.shelves)
+          if (s.kind == kind) s,
+      ];
+      return [
+        if (some.isNotEmpty && title != null) heading(title),
+        for (final s in some) row(s.title, s),
+      ];
+    }
+
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      children: [
+        row('All books', null),
+        ...group(ShelfKind.wanted, null),
+        ...group(ShelfKind.collection, 'Collections'),
+        ...group(ShelfKind.readingList, 'Reading lists'),
+      ],
+    );
+  }
+}
+
+/// The shelves a source keeps as a row of chips, for a phone.
+class ShelfChips extends StatelessWidget {
+  const ShelfChips({super.key, required this.library});
+
+  final Library library;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(
+      children: [
+        _Chip(
+          label: 'All books',
+          on: library.shelf == null,
+          onTap: () => library.showShelf(null),
+        ),
+        for (final s in library.shelves)
+          _Chip(
+            label: s.title,
+            on: library.shelf == s,
+            onTap: () => library.showShelf(s),
+          ),
+      ],
+    ),
+  );
+}
+
+/// A chapter on a reading list: its series and title, and a tap opens it
+/// in the reader.
+class ListedChapter extends StatelessWidget {
+  const ListedChapter({super.key, required this.library, required this.item});
+
+  final Library library;
+  final ListItem item;
+
+  Future<void> _open(BuildContext context) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final (work, volume, page) = await library.openListed(item);
+      if (!context.mounted) return;
+      await openReader(context, library, work, volume: volume, page: page);
+    } catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text(libraryTrouble(e))));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    title: Text(
+      item.title.isEmpty
+          ? item.seriesName
+          : '${item.seriesName} · ${item.title}',
+    ),
+    subtitle: Text(
+      !item.format.readable
+          ? item.format == Format.epub
+                ? 'EPUB: not read here yet'
+                : 'Not read here yet'
+          : '${item.pages} pages',
+    ),
+    onTap: () => _open(context),
+  );
 }
 
 /// The collections as a tree, for a wide screen.

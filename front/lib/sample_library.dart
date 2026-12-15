@@ -116,7 +116,10 @@ final _works = [
 /// [SamplePage].
 class SampleLibrary extends LibrarySource {
   @override
-  Future<({List<Work> works, bool more})> catalogue({int page = 1}) async => (
+  Future<({List<Work> works, bool more})> catalogue({
+    int page = 1,
+    LibraryShelf? on,
+  }) async => (
     works: [
       if (page == 1)
         for (final (list, volumes) in _works) Work.fromManifests(list, volumes),

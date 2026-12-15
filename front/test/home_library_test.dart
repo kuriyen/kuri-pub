@@ -87,25 +87,121 @@ Future<void> key(WidgetTester tester, LogicalKeyboardKey k) async {
 }
 
 void main() {
-  testWidgets('the shelf reads the library a page at a time, each series '
-      'under its library', (tester) async {
+  testWidgets('the shelf reads the library a page at a time', (tester) async {
     final bridge = FakeLibrary();
     await shelf(tester, homeOn(bridge));
     expect(shelved(tester), ['Akira', 'Bone']);
-    expect(find.widgetWithText(ListTile, 'Comics'), findsOneWidget);
-    expect(find.widgetWithText(ListTile, 'Scans'), findsNothing);
 
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     expect(shelved(tester), ['Akira', 'Bone', 'Codex']);
     expect(find.text('More'), findsNothing, reason: 'no more follow');
-    expect(find.widgetWithText(ListTile, 'Scans'), findsOneWidget);
     expect(argsOf(bridge, 'series'), [
       {'page': 1, 'per_page': 2},
       {'page': 2, 'per_page': 2},
     ]);
-    expect(bridge.of('libraries'), hasLength(1), reason: 'asked once');
     expect(bridge.of('volumes'), isEmpty, reason: 'not before one is opened');
+  });
+
+  testWidgets('the shelves are the library\'s own: what the person wants '
+      'to read, its collections and its reading lists', (tester) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    Finder row(String title) => find.widgetWithText(ListTile, title);
+    for (final title in [
+      'All books',
+      'Want to read',
+      'Classics',
+      'Start here',
+      'Later',
+      'Much later',
+    ]) {
+      expect(row(title), findsOneWidget, reason: title);
+    }
+    expect(argsOf(bridge, 'reading_lists'), [
+      {'page': 1},
+      {'page': 2},
+    ], reason: 'every page of them');
+    expect(
+      find.descendant(of: row('Classics'), matching: find.text('2')),
+      findsOneWidget,
+      reason: 'how many, as the library counts',
+    );
+
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Reading'), findsOneWidget);
+
+    await tester.tap(row('Classics'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Akira', 'Codex']);
+    expect(find.text('Reading'), findsNothing, reason: 'all books only');
+    expect(argsOf(bridge, 'series').last, {
+      'collection': 7,
+      'page': 1,
+      'per_page': 2,
+    });
+
+    await tester.tap(row('Want to read'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Bone']);
+    expect(argsOf(bridge, 'want_to_read'), [
+      {'page': 1, 'per_page': 2},
+    ]);
+
+    await tester.tap(row('All books'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Akira', 'Bone']);
+    expect(
+      find.text('Reading'),
+      findsOneWidget,
+      reason: 'a work opened keeps its place across shelves',
+    );
+  });
+
+  testWidgets('a phone has the shelves as chips', (tester) async {
+    final bridge = FakeLibrary();
+    await show(
+      tester,
+      Scaffold(body: LibraryTab(library: homeOn(bridge))),
+      size: phone,
+    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Want to read'));
+    await tester.pumpAndSettle();
+    expect(shelved(tester), ['Bone']);
+  });
+
+  testWidgets('a reading list shows its chapters in its order, and opens '
+      'one where the person is in it', (tester) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(find.widgetWithText(ListTile, 'Start here'));
+    await tester.pumpAndSettle();
+    expect(argsOf(bridge, 'reading_list'), [
+      {'list': 30},
+    ]);
+    final akira = find.widgetWithText(ListTile, 'Akira · Two');
+    final bone = find.widgetWithText(ListTile, 'Bone');
+    expect(tester.getCenter(akira).dy, lessThan(tester.getCenter(bone).dy));
+    expect(
+      find.descendant(of: bone, matching: find.text('EPUB: not read here yet')),
+      findsOneWidget,
+    );
+
+    await tester.tap(akira);
+    await tester.pumpAndSettle();
+    expect(find.byType(Reader), findsOneWidget);
+    expect(page(1, 2), findsOneWidget, reason: 'chapter Two, page 1 from 0');
+  });
+
+  testWidgets('a reading list the library refuses says so', (tester) async {
+    final bridge = FakeLibrary()..fails['reading_list'] = fault('not_found');
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(find.widgetWithText(ListTile, 'Start here'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not found, or not yours to read.'), findsOneWidget);
   });
 
   testWidgets('a series opens where the library says the person goes on', (
@@ -350,7 +446,7 @@ void main() {
       tester,
     ) async {
       final bridge = FakeLibrary()
-        ..fails['libraries'] = const LinkError(
+        ..fails['series'] = const LinkError(
           fault: FaultCode.denied,
           message: 'not paired for pub-library',
         );

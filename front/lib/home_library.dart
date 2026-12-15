@@ -12,8 +12,9 @@ import 'library.dart';
 import 'library_client.dart';
 import 'wabisabi/theme/wab_colors.dart';
 
-/// The works of the home's library: a series is a work, shelved under its
-/// library's name, and each of its chapters is a volume of the reader.
+/// The works of the home's library: a series is a work, and each of its
+/// chapters is a volume of the reader. Its shelves are the library's own:
+/// what the person wants to read, the collections, and the reading lists.
 class HomeLibrary extends LibrarySource {
   HomeLibrary(this.client, {this.perPage = 50, this.kept = 24});
 
@@ -26,31 +27,63 @@ class HomeLibrary extends LibrarySource {
   /// read just before.
   final int kept;
 
-  Map<int, String>? _libraries;
+  /// The most pages of reading lists read for the shelves.
+  static const listPages = 20;
 
   /// Pages fetched or being fetched, the latest asked for last.
   final _pages = <(int, int), Future<Uint8List>>{};
 
+  static Work _work(int id, String name) =>
+      Work(key: 'series $id', series: id, title: name, volumes: const []);
+
   @override
-  Future<({List<Work> works, bool more})> catalogue({int page = 1}) async {
-    final names = _libraries ??= {
-      for (final l in await client.libraries()) l.id: l.name,
+  Future<({List<Work> works, bool more})> catalogue({
+    int page = 1,
+    LibraryShelf? on,
+  }) async {
+    final series = switch (on?.kind) {
+      null => await client.series(page: page, perPage: perPage),
+      ShelfKind.collection => await client.series(
+        collection: on!.id,
+        page: page,
+        perPage: perPage,
+      ),
+      ShelfKind.wanted => await client.wantToRead(page: page, perPage: perPage),
+      ShelfKind.readingList => throw ArgumentError('a list holds chapters'),
     };
-    final series = await client.series(page: page, perPage: perPage);
     return (
-      works: [
-        for (final s in series.items)
-          Work(
-            key: 'series ${s.id}',
-            series: s.id,
-            title: s.name,
-            volumes: const [],
-            collection: [?names[s.library]],
-          ),
-      ],
+      works: [for (final s in series.items) _work(s.id, s.name)],
       more: series.more,
     );
   }
+
+  @override
+  bool get keepsShelves => true;
+
+  @override
+  Future<List<LibraryShelf>> shelves() async {
+    final collections = await client.collections();
+    final lists = <ReadingList>[];
+    for (var page = 1; page <= listPages; page++) {
+      final some = await client.readingLists(page: page);
+      lists.addAll(some.items);
+      if (!some.more) break;
+    }
+    return [
+      const LibraryShelf(ShelfKind.wanted, 'Want to read'),
+      for (final c in collections)
+        LibraryShelf(ShelfKind.collection, c.title, id: c.id, count: c.count),
+      for (final l in lists)
+        LibraryShelf(ShelfKind.readingList, l.title, id: l.id, count: l.count),
+    ];
+  }
+
+  @override
+  Future<List<ListItem>> listed(LibraryShelf list) =>
+      client.readingList(list.id);
+
+  @override
+  Work workOf(ListItem item) => _work(item.series, item.seriesName);
 
   @override
   Future<Work> open(Work work) async {
@@ -148,6 +181,16 @@ class PersonProgress extends ProgressStore {
 
   /// Why the last write failed, if it did.
   Object? failed;
+
+  @override
+  Future<int> pageIn(Work work, int volume) async {
+    final v = work.volumes[volume];
+    final chapter = v.chapter;
+    if (chapter == null) return 1;
+    final at = await client.progress(chapter);
+    // A chapter read through opens at its start again.
+    return at.page >= v.pages ? 1 : at.page + 1;
+  }
 
   @override
   Future<List<Position>> positions(Work work) async {

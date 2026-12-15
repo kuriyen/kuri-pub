@@ -6,7 +6,8 @@
 import 'package:flutter/widgets.dart';
 
 import 'depot.dart' show Manifest;
-import 'library_client.dart' show Format, libraryTrouble;
+import 'depot.dart' show DepotFault;
+import 'library_client.dart' show Format, ListItem, libraryTrouble;
 
 /// The kind a volume of a book is kept under, and a multi-volume work's
 /// list (docs/media-front.md).
@@ -174,11 +175,52 @@ class Position {
   final DateTime at;
 }
 
+/// What a shelf a source keeps itself holds.
+enum ShelfKind { wanted, collection, readingList }
+
+/// A shelf a source keeps itself: what the person wants to read, a
+/// collection of works, or a reading list of chapters; with how many it
+/// holds, where the source says.
+class LibraryShelf {
+  const LibraryShelf(this.kind, this.title, {this.id = 0, this.count});
+
+  final ShelfKind kind;
+  final String title;
+
+  /// The source's id for it.
+  final int id;
+  final int? count;
+
+  @override
+  bool operator ==(Object other) =>
+      other is LibraryShelf && other.kind == kind && other.id == id;
+
+  @override
+  int get hashCode => Object.hash(kind, id);
+}
+
 /// Where the works come from, and how a page of one is drawn: the home's
 /// library (`HomeLibrary`), or the sample (`SampleLibrary`).
 abstract class LibrarySource {
-  /// Page `page` (from 1) of the works, and whether more follow.
-  Future<({List<Work> works, bool more})> catalogue({int page = 1});
+  /// Page `page` (from 1) of the works, or of those on shelf `on`, and
+  /// whether more follow.
+  Future<({List<Work> works, bool more})> catalogue({
+    int page = 1,
+    LibraryShelf? on,
+  });
+
+  /// Whether the source keeps shelves of its own ([shelves]). The sample's
+  /// collections come from its works' meta instead.
+  bool get keepsShelves => false;
+
+  /// The shelves the source keeps.
+  Future<List<LibraryShelf>> shelves() async => const [];
+
+  /// The chapters on a reading list, in its order.
+  Future<List<ListItem>> listed(LibraryShelf list) async => const [];
+
+  /// The work a chapter on a reading list is in, its volumes not yet known.
+  Work workOf(ListItem item) => throw UnsupportedError('no reading lists');
 
   /// `work` with its volumes, for a source whose catalogue leaves them out.
   Future<Work> open(Work work) async => work;
@@ -215,6 +257,10 @@ abstract class ProgressStore {
 
   /// Writes what [save] was given and is not written yet.
   Future<void> flush() async {}
+
+  /// The page (from 1) to open volume `volume` of `work` at, when it is
+  /// opened by itself rather than where the person goes on.
+  Future<int> pageIn(Work work, int volume) async => 1;
 }
 
 /// Positions held in memory: the prototype's, and the tests'.
@@ -283,6 +329,21 @@ class Library extends ChangeNotifier {
   bool loadingMore = false;
   String? moreError;
 
+  /// The shelves the source keeps, and the one shown; none for all works.
+  List<LibraryShelf> shelves = const [];
+  LibraryShelf? shelf;
+
+  /// The chapters on the reading list shown.
+  List<ListItem> listed = const [];
+
+  /// Why the shelf shown could not be read, in words.
+  String? shelfError;
+  int _shelving = 0;
+
+  /// Every work read from the source so far, by key: those on the shelf
+  /// shown, and those opened from elsewhere.
+  final Map<String, Work> _known = {};
+
   /// The collection shown, outermost first; empty for all of them.
   List<String> collection = const [];
   String query = '';
@@ -302,10 +363,16 @@ class Library extends ChangeNotifier {
     notifyListeners();
     try {
       final first = await source.catalogue();
-      works = first.works;
+      works = await _learn(first.works);
       more = first.more;
       _page = 1;
-      await _positionsOf(works);
+      if (source.keepsShelves) {
+        try {
+          shelves = await source.shelves();
+        } catch (_) {
+          // All the works are still there; only the shelves are missing.
+        }
+      }
     } catch (e) {
       final fallback = _fallback;
       if (fallback != null) {
@@ -328,11 +395,10 @@ class Library extends ChangeNotifier {
     moreError = null;
     notifyListeners();
     try {
-      final next = await source.catalogue(page: _page + 1);
-      works = [...works, ...next.works];
+      final next = await source.catalogue(page: _page + 1, on: shelf);
+      works = [...works, ...await _learn(next.works)];
       more = next.more;
       _page++;
-      await _positionsOf(next.works);
     } catch (e) {
       moreError = libraryTrouble(e);
     }
@@ -340,10 +406,72 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _positionsOf(List<Work> some) async {
+  /// `some`, as read from the source, with each work known already, and
+  /// opened since, in place of the source's: its volumes and positions
+  /// are kept, and only a work new here is asked its positions.
+  Future<List<Work>> _learn(List<Work> some) async {
+    final all = <Work>[];
     for (final w in some) {
+      final known = _known[w.key];
+      if (known != null && known.volumes.isNotEmpty) {
+        all.add(known);
+        continue;
+      }
+      _known[w.key] = w;
       _positions[w.key] = await progress.positions(w);
+      all.add(w);
     }
+    return all;
+  }
+
+  /// Shows shelf `on`, or all works for none: its first page of works, or
+  /// a reading list's chapters.
+  Future<void> showShelf(LibraryShelf? on) async {
+    final mine = ++_shelving;
+    shelf = on;
+    works = const [];
+    listed = const [];
+    more = false;
+    moreError = null;
+    shelfError = null;
+    loading = true;
+    notifyListeners();
+    try {
+      if (on != null && on.kind == ShelfKind.readingList) {
+        final items = await source.listed(on);
+        if (mine != _shelving) return;
+        listed = items;
+      } else {
+        final first = await source.catalogue(on: on);
+        if (mine != _shelving) return;
+        works = await _learn(first.works);
+        more = first.more;
+        _page = 1;
+      }
+    } catch (e) {
+      if (mine != _shelving) return;
+      shelfError = libraryTrouble(e);
+    }
+    loading = false;
+    notifyListeners();
+  }
+
+  /// A chapter of a reading list, opened: its work, the chapter as the
+  /// reader's volume, and the page to start at.
+  Future<(Work, int, int)> openListed(ListItem item) async {
+    final from = source.workOf(item);
+    final work = await open(_known[from.key] ?? from);
+    final volume = work.volumes.indexWhere((v) => v.chapter == item.chapter);
+    if (volume < 0) {
+      throw const DepotFault('not_found', 'the chapter is not in its series');
+    }
+    var page = 1;
+    try {
+      page = await progress.pageIn(work, volume);
+    } catch (_) {
+      // From its first page, then.
+    }
+    return (work, volume, page);
   }
 
   /// `work` with its volumes, for a source that leaves them out of its
@@ -356,6 +484,7 @@ class Library extends ChangeNotifier {
     if (!identical(opened, work)) {
       works = [for (final w in works) w.key == work.key ? opened : w];
     }
+    _known[opened.key] = opened;
     try {
       final known = await progress.positions(opened);
       _positions[work.key] = [
@@ -448,7 +577,7 @@ class Library extends ChangeNotifier {
   /// position read last.
   List<(Work, Position)> get reading {
     final all = <(Work, Position)>[];
-    for (final w in works) {
+    for (final w in {for (final w in works) w.key: w, ..._known}.values) {
       Position? last;
       for (final p in _positions[w.key] ?? const <Position>[]) {
         if (last == null || p.at.isAfter(last.at)) last = p;
