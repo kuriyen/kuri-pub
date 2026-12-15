@@ -3,11 +3,12 @@
 // search that does not care which form of a character was typed; and where
 // each device or person is in each work.
 
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
-import 'depot.dart' show Manifest;
-import 'depot.dart' show DepotFault;
-import 'library_client.dart' show Format, ListItem, libraryTrouble;
+import 'depot.dart' show DepotFault, Manifest;
+import 'library_client.dart' show Format, ListItem, libraryTrouble, maxQuery;
 
 /// The kind a volume of a book is kept under, and a multi-volume work's
 /// list (docs/media-front.md).
@@ -218,6 +219,10 @@ abstract class LibrarySource {
 
   /// The chapters on a reading list, in its order.
   Future<List<ListItem>> listed(LibraryShelf list) async => const [];
+
+  /// The works whose names hold `words`, for a source that keeps its own
+  /// shelves and so searches itself.
+  Future<List<Work>> search(String words) async => const [];
 
   /// The keys of the works the person wants to read; null for a source
   /// that keeps no such list.
@@ -535,9 +540,56 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How long typing rests before a source that searches itself is asked.
+  static const searchAfter = Duration(milliseconds: 400);
+
+  /// What the source found for the query, once it answers; why not, in
+  /// words, if it does not.
+  List<Work>? found;
+  bool searching = false;
+  String? searchError;
+  Timer? _searchTimer;
+  int _searches = 0;
+
+  /// Whether the shelf shows what the source found rather than a shelf.
+  bool get showsFound => source.keepsShelves && query.trim().isNotEmpty;
+
+  /// Narrows the works to `words`: here, for the sample; by the source,
+  /// once typing rests, for one that searches itself.
   void search(String words) {
     query = words;
+    if (!source.keepsShelves) {
+      notifyListeners();
+      return;
+    }
+    _searchTimer?.cancel();
+    final mine = ++_searches;
+    found = null;
+    searchError = null;
+    // The library takes at most so many characters; the rest would not
+    // narrow a name much further.
+    final asked = String.fromCharCodes(words.trim().runes.take(maxQuery));
+    searching = asked.isNotEmpty;
     notifyListeners();
+    if (asked.isEmpty) return;
+    _searchTimer = Timer(searchAfter, () async {
+      try {
+        final works = await source.search(asked);
+        if (mine != _searches) return;
+        found = await _learn(works);
+      } catch (e) {
+        if (mine != _searches) return;
+        searchError = libraryTrouble(e);
+      }
+      searching = false;
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchTimer?.cancel();
+    super.dispose();
   }
 
   /// The collections, as a tree under a root that holds every work.
@@ -560,6 +612,7 @@ class Library extends ChangeNotifier {
   /// The works in the collection shown whose title, author or collection
   /// holds every word of the query, whatever form of a character was typed.
   List<Work> get shown {
+    if (source.keepsShelves) return showsFound ? found ?? const [] : works;
     final words = [
       for (final w in fold(query).split(RegExp(r'\s+')))
         if (w.isNotEmpty) w,

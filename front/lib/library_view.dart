@@ -88,7 +88,8 @@ class _LibraryTabState extends State<LibraryTab> {
             library.shelf == null
         ? library.reading
         : const <(Work, Position)>[];
-    final onList = library.shelf?.kind == ShelfKind.readingList;
+    final finding = library.showsFound;
+    final onList = !finding && library.shelf?.kind == ShelfKind.readingList;
     final inner = width - 2 * pad;
     // Three across even on a phone: a cover is there to be told from the
     // next, and a column of two leaves a screen showing four books.
@@ -131,16 +132,30 @@ class _LibraryTabState extends State<LibraryTab> {
               body: library.error!,
             ),
           )
-        else if (library.shelfError case final why?)
+        else if (finding && library.searching)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (finding && library.searchError != null)
           SliverFillRemaining(
             hasScrollBody: false,
             child: Empty(
               icon: Icons.error_outline,
-              title: why,
+              title: library.searchError!,
+              body: 'Search again in a while.',
+            ),
+          )
+        else if (!finding && library.shelfError != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Empty(
+              icon: Icons.error_outline,
+              title: library.shelfError!,
               body: 'Another shelf, or this one again in a while.',
             ),
           )
-        else if (library.shelf == null && library.works.isEmpty)
+        else if (!finding && library.shelf == null && library.works.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Empty(
@@ -178,11 +193,12 @@ class _LibraryTabState extends State<LibraryTab> {
             padding: EdgeInsets.fromLTRB(pad, 28, pad, 12),
             sliver: SliverToBoxAdapter(
               child: SectionHeader(
-                title:
-                    library.shelf?.title ??
-                    (library.collection.isEmpty
-                        ? 'All books'
-                        : library.collection.join(' › ')),
+                title: finding
+                    ? 'Found'
+                    : library.shelf?.title ??
+                          (library.collection.isEmpty
+                              ? 'All books'
+                              : library.collection.join(' › ')),
                 count: onList ? library.listed.length : shown.length,
               ),
             ),
@@ -241,7 +257,7 @@ class _LibraryTabState extends State<LibraryTab> {
                 ),
               ),
             ),
-          if (library.more || library.moreError != null)
+          if (!finding && (library.more || library.moreError != null))
             SliverPadding(
               padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
               sliver: SliverToBoxAdapter(child: _more(context)),
@@ -285,7 +301,9 @@ class _LibraryTabState extends State<LibraryTab> {
       decoration: InputDecoration(
         isDense: true,
         prefixIcon: const Icon(Icons.search, size: 20),
-        hintText: 'Title, author or collection',
+        hintText: library.source.keepsShelves
+            ? 'A series\' name'
+            : 'Title, author or collection',
         filled: true,
         fillColor: wab.surfaceColor,
         border: edge,

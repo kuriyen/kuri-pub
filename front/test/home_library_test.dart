@@ -208,6 +208,65 @@ void main() {
     expect(find.text('Want to read'), findsOneWidget);
   });
 
+  group('a search', () {
+    Future<void> type(WidgetTester tester, String words) async {
+      await tester.enterText(find.byType(TextField), words);
+      await tester.pump();
+    }
+
+    testWidgets('asks the library once typing rests, and shows what it '
+        'found', (tester) async {
+      final bridge = FakeLibrary();
+      await shelf(tester, homeOn(bridge));
+      await type(tester, 'b');
+      await tester.pump(Library.searchAfter ~/ 2);
+      await type(tester, 'bo ');
+      expect(bridge.of('search'), isEmpty);
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(argsOf(bridge, 'search'), [
+        {'query': 'bo'},
+      ]);
+      expect(shelved(tester), ['Bone']);
+      expect(find.text('Found'), findsOneWidget);
+      expect(find.text('More'), findsNothing);
+
+      await type(tester, 'o');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(shelved(tester), ['Bone', 'Codex'], reason: 'not only loaded');
+
+      await type(tester, '  ');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(bridge.of('search'), hasLength(2), reason: 'spaces ask nothing');
+      expect(shelved(tester), ['Akira', 'Bone'], reason: 'the shelf again');
+    });
+
+    testWidgets('asks with no more than the library takes', (tester) async {
+      final bridge = FakeLibrary();
+      await shelf(tester, homeOn(bridge));
+      await type(tester, '書' * (maxQuery + 5));
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      final asked = (argsOf(bridge, 'search').single as Map)['query'] as String;
+      expect(asked.runes, hasLength(maxQuery));
+      expect(find.textContaining('Nothing here holds'), findsOneWidget);
+    });
+
+    testWidgets('the library refuses says why', (tester) async {
+      final bridge = FakeLibrary()..fails['search'] = fault('storage');
+      await shelf(tester, homeOn(bridge));
+      await type(tester, 'bo');
+      await tester.pump(Library.searchAfter);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('The library can\'t be reached right now.'),
+        findsOneWidget,
+      );
+    });
+  });
+
   testWidgets('a phone has the shelves as chips', (tester) async {
     final bridge = FakeLibrary();
     await show(

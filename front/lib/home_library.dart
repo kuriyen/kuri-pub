@@ -61,6 +61,11 @@ class HomeLibrary extends LibrarySource {
   bool get keepsShelves => true;
 
   @override
+  Future<List<Work>> search(String words) async => [
+    for (final s in await client.search(words)) _work(s.id, s.name),
+  ];
+
+  @override
   Future<List<LibraryShelf>> shelves() async {
     final collections = await client.collections();
     final lists = <ReadingList>[];
