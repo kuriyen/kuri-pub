@@ -49,7 +49,7 @@ struct Fake {
     rebuilt: Option<Vec<u8>>,
     /// Whether it sends a request for a PDF elsewhere.
     redirect: bool,
-    /// Whether it takes its time before answering for a PDF.
+    /// Whether it sends half a PDF, then takes its time over the rest.
     slow: bool,
 }
 
@@ -91,9 +91,6 @@ async fn kavita(fake: Shared) -> String {
                 let mut words = line.split_whitespace();
                 let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let slow = target.starts_with("/api/Reader/pdf") && fake.lock().unwrap().slow;
-                if slow {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                }
                 let (status, kind, bytes, cut) =
                     answer(&fake, method, target, headers.get("authorization"), &body);
                 let location = if status.starts_with("302") {
@@ -110,7 +107,15 @@ async fn kavita(fake: Shared) -> String {
                 );
                 let _ = write.write_all(head.as_bytes()).await;
                 let end = if cut { bytes.len() / 2 } else { bytes.len() };
-                let _ = write.write_all(&bytes[..end]).await;
+                if slow {
+                    // Half the file, then a long pause: a download under way.
+                    let _ = write.write_all(&bytes[..end / 2]).await;
+                    let _ = write.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    let _ = write.write_all(&bytes[end / 2..end]).await;
+                } else {
+                    let _ = write.write_all(&bytes[..end]).await;
+                }
                 let _ = write.shutdown().await;
             });
         }
@@ -773,16 +778,31 @@ async fn a_request_given_up_mid_fetch_leaves_no_lock() {
         chapter: PDF_CHAPTER,
         page: 0,
     };
-    let given_up = tokio::time::timeout(
-        std::time::Duration::from_millis(300),
-        s.bridge.page(&ana, page),
-    )
-    .await;
-    assert!(given_up.is_err(), "still fetching when given up");
+    let cache = s._dir.path().join("cache");
+    let files = || -> Vec<String> {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let mut fetch = Box::pin(s.bridge.page(&ana, page));
+    // Run the request until its half file is on disk, then give it up.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        tokio::select! {
+            done = &mut fetch => panic!("finished while the PDF was half sent: {done:?}"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+        }
+        if files().iter().any(|f| f.ends_with(".part")) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no download began");
+    }
+    drop(fetch);
     assert_eq!(s.bridge.fetch_locks(), 0);
-    let left: Vec<_> = std::fs::read_dir(s._dir.path().join("cache"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert!(left.is_empty(), "nothing half-fetched is left: {left:?}");
+    assert!(
+        files().is_empty(),
+        "nothing half-fetched is left: {:?}",
+        files()
+    );
 }

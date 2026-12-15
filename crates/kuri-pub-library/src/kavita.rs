@@ -246,8 +246,10 @@ impl Kavita {
         limit: u64,
     ) -> Result<u64, Error> {
         let reply = self.keyed(session, path, query).await?;
-        let mut file = tokio::fs::File::create(to)
-            .await
+        // Made at once, not on the blocking pool: a request given up after
+        // this line finds the file there to remove, and none appears later.
+        let mut file = std::fs::File::create(to)
+            .map(tokio::fs::File::from_std)
             .map_err(|e| Error::Unexpected(format!("keeping the download: {e}")))?;
         let mut written = 0u64;
         let mut body = reply.bytes_stream();
