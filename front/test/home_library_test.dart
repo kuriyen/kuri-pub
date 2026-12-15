@@ -133,6 +133,18 @@ void main() {
     expect(page(1, 2), findsOneWidget);
   });
 
+  testWidgets('a work opened puts it on the reading row without fetching '
+      'a page', (tester) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Reading'), findsOneWidget);
+    expect(bridge.of('page'), isEmpty, reason: 'only the reader fetches');
+  });
+
   testWidgets('the reader fetches the page shown, and the next ones ahead', (
     tester,
   ) async {

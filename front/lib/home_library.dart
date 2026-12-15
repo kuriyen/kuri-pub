@@ -101,7 +101,11 @@ class HomeLibrary extends LibrarySource {
   @override
   Widget page(Work work, Volume volume, int page, {bool thumb = false}) {
     final chapter = volume.chapter;
-    if (chapter == null || !volume.readable) return TitleCover(work: work);
+    // A thumbnail is the board too: the library has no small image of a
+    // page, and only the reader fetches whole ones.
+    if (thumb || chapter == null || !volume.readable) {
+      return TitleCover(work: work);
+    }
     return FetchedPage(image: fetch(chapter, page - 1));
   }
 
