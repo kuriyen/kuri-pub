@@ -346,13 +346,16 @@ class Library extends ChangeNotifier {
     }
   }
 
-  /// `work` with its volumes, and where the person is in it, for a source
-  /// that leaves them out of its catalogue. A failure to read the volumes
-  /// goes up; one to read the position leaves the work at its start.
+  /// `work` with its volumes, for a source that leaves them out of its
+  /// catalogue, and where the person is in it now: asked again at every
+  /// opening, as they may have read on since on another device. A failure
+  /// to read the volumes goes up; one to read the position keeps the one
+  /// known, or leaves the work at its start.
   Future<Work> open(Work work) async {
     final opened = await source.open(work);
-    if (identical(opened, work)) return work;
-    works = [for (final w in works) w.key == work.key ? opened : w];
+    if (!identical(opened, work)) {
+      works = [for (final w in works) w.key == work.key ? opened : w];
+    }
     try {
       final known = await progress.positions(opened);
       _positions[work.key] = [

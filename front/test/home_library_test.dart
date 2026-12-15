@@ -254,6 +254,24 @@ void main() {
     ]);
   });
 
+  testWidgets('a work opened again asks again where the person goes on', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary();
+    await shelf(tester, homeOn(bridge));
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go on: 1 · Two, p. 2'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    bridge.progress[1001] = 2; // read on, on another device
+    await tester.tap(coverOf('Akira'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go on: 1 · Two, p. 3'), findsOneWidget);
+    expect(bridge.of('volumes'), hasLength(1), reason: 'kept');
+  });
+
   testWidgets('a chapter the library says is read through opens at its '
       'start', (tester) async {
     final bridge = FakeLibrary(progress: {1001: 3});
