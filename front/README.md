@@ -118,6 +118,16 @@ or `.rar` is not read in the page, and a page paired without `has`, `put`
 and `publish` cannot publish: either way the tab says so, and gives the
 `kuri-pub-upload` command that does it from home.
 
+## The library (prototype)
+
+**Library**, beside **Patch** and **Depot**, is a library of scanned books and
+a reader for them: collections, search, a work's volumes, pages turned in the
+work's direction, two at a time on a wide screen, and where each device is in
+each work. Books are not on the depot yet, so its works and pages are a sample
+made up in the page (`lib/sample_library.dart`), and its positions are kept in
+memory. [docs/media-front.md](../docs/media-front.md) is its design, and what
+it needs from the depot.
+
 ## Build
 
 ```sh
