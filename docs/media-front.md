@@ -141,11 +141,14 @@ they are (docs/library.md). The front reads it through
   its chapters in its order, and a tap opens one in the reader, at the page
   the person is on in it.
 - **Want to read** is also a choice on a work's page: **Want to read**
-  puts it there, **Wanted** takes it off. The list is read whole when the
-  library loads, so each work's page knows its own.
+  puts it there, **Wanted** takes it off. A work's page asks the library
+  about that work as it opens, and offers no choice if no answer comes.
 - **A search** asks the library, once typing has rested, for the series
   whose names hold the words: every series, not only those read so far.
-  What it finds stands in place of the shelf until the field is empty.
+  What it finds stands in place of the shelf until the field is empty. A
+  move of the cursor asks nothing again, and an answer that comes after
+  newer words is dropped, as is a shelf's page that comes after another
+  shelf was chosen.
 - **A series' chapters are the reader's volumes**, in reading order, each
   called by its volume's name and its own title. They are asked for when a
   work's page opens, not for the shelf. Past a chapter's end is the next
@@ -161,7 +164,8 @@ they are (docs/library.md). The front reads it through
   once when the reader moves to another chapter, and on leaving the reader.
   Progress is the person's, on every device they read on.
 - **A chapter is read through** once its last page has been on the screen,
-  alone or facing the one before it. The library counts pages read, not
+  alone or facing the one before it, by a turn or by two pages shown at
+  once. The library counts pages read, not
   the page a reader is on, so the front then writes the chapter's number of
   pages, and keeps writing it after a turn back. A chapter the library
   says is read through opens at its first page.
