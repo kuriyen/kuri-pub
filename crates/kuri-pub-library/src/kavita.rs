@@ -109,7 +109,7 @@ pub struct Kavita {
 }
 
 impl Kavita {
-    /// The Kavita at `base`, e.g. `http://192.0.2.1:5000`.
+    /// The Kavita at `base`, e.g. `http://127.0.0.1:5000`.
     pub fn new(base: &str) -> Result<Kavita, String> {
         let base = base.trim_end_matches('/').to_owned();
         if !(base.starts_with("http://") || base.starts_with("https://")) {
@@ -123,8 +123,11 @@ impl Kavita {
         // does not use.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
+        // Kavita has no reason to send the bridge elsewhere, and a request
+        // for a file carries a person's key in its address: follow nothing.
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(clean)?;
         Ok(Kavita { base, http })
@@ -221,6 +224,17 @@ impl Kavita {
         .await
     }
 
+    /// The version of Kavita, as `session` is told it.
+    pub async fn version(&self, session: &Session) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Info {
+            kavita_version: String,
+        }
+        let info: Info = self.get(session, "Server/server-info-slim", &[]).await?;
+        Ok(info.kavita_version)
+    }
+
     /// `GET path?query&apiKey=…`, for the calls that take only the key,
     /// streamed into `to`. At most `limit` bytes; the size written.
     pub async fn download(
@@ -234,7 +248,7 @@ impl Kavita {
         let reply = self.keyed(session, path, query).await?;
         let mut file = tokio::fs::File::create(to)
             .await
-            .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+            .map_err(|e| Error::Unexpected(format!("keeping the download: {e}")))?;
         let mut written = 0u64;
         let mut body = reply.bytes_stream();
         while let Some(chunk) = body.next().await {
@@ -245,11 +259,11 @@ impl Kavita {
             }
             file.write_all(&chunk)
                 .await
-                .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+                .map_err(|e| Error::Unexpected(format!("keeping the download: {e}")))?;
         }
         file.flush()
             .await
-            .map_err(|e| Error::Unexpected(format!("{}: {e}", to.display())))?;
+            .map_err(|e| Error::Unexpected(format!("keeping the download: {e}")))?;
         Ok(written)
     }
 

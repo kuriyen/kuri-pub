@@ -48,6 +48,12 @@ async fn run() -> Result<(), String> {
     let kavita = Kavita::new(&config.kavita)?;
     let cache = Cache::open(&config.kept("cache"), config.cache_bytes())?;
     let bridge = Bridge::new(kavita, persons, cache, config.page_width);
+    // Kavita's API is not promised stable between its releases: say which
+    // one this is. Not reaching it yet is no reason not to start.
+    match bridge.check_version().await {
+        Ok(version) => eprintln!("kuri-pub-library: Kavita {version}"),
+        Err(e) => eprintln!("kuri-pub-library: asking Kavita its version: {e}"),
+    }
 
     let key_path = config.kept("backend.key");
     let key = kuri_link::load_or_create_key(&key_path)

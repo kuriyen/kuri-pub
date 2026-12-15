@@ -249,7 +249,7 @@ impl Bridge {
             return Err(past_the_end(args.page, info.pages));
         }
         match format_of(info.series_format) {
-            Format::Pdf => self.pdf_page(s, args).await,
+            Format::Pdf => self.pdf_page(s, args, &info.file()).await,
             Format::Images => {
                 let bytes = self
                     .kavita
@@ -276,19 +276,19 @@ impl Bridge {
     /// A page of a PDF chapter: from the cache, or drawn from the PDF,
     /// fetched first if need be. The caller is already known to Kavita to
     /// be allowed the chapter.
-    async fn pdf_page(&self, s: &Session, args: PageArgs) -> Result<Image, Fault> {
-        let name = format!("page-{}-{}-{}", args.chapter, args.page, self.width);
+    async fn pdf_page(&self, s: &Session, args: PageArgs, file: &str) -> Result<Image, Fault> {
+        let name = format!("page-{}-{file}-{}-{}", args.chapter, args.page, self.width);
         if let Some(file) = self.cache.get(&name) {
             let mut bytes = Vec::new();
             tokio::fs::File::from_std(file)
                 .read_to_end(&mut bytes)
                 .await
-                .map_err(|e| storage(format!("the cache: {e}")))?;
+                .map_err(|e| storage(format!("reading the cache: {e}")))?;
             if let Some(image) = Image::sniff(bytes) {
                 return Ok(image);
             }
         }
-        let pdf = self.pdf(s, args.chapter).await?;
+        let pdf = self.pdf(s, args.chapter, file).await?;
         let (index, width) = (args.page, self.width);
         let image = tokio::task::spawn_blocking(move || pdf::page_image(&pdf, index, width))
             .await
@@ -304,9 +304,9 @@ impl Bridge {
     }
 
     /// A chapter's PDF from the cache, open; fetched as `s` if it is not
-    /// there.
-    async fn pdf(&self, s: &Session, chapter: i64) -> Result<std::fs::File, Fault> {
-        let name = format!("pdf-{chapter}");
+    /// there. `file` names the file Kavita now holds for the chapter.
+    async fn pdf(&self, s: &Session, chapter: i64, file: &str) -> Result<std::fs::File, Fault> {
+        let name = format!("pdf-{chapter}-{file}");
         if let Some(file) = self.cache.get(&name) {
             return Ok(file);
         }
@@ -318,7 +318,16 @@ impl Bridge {
             .or_default()
             .clone();
         let _fetching = lock.lock().await;
-        if let Some(file) = self.cache.get(&name) {
+        let fetched = self.fetch(s, chapter, &name).await;
+        // Whoever waits holds the lock already; a newcomer finds the cache.
+        self.fetching.lock().await.remove(&chapter);
+        fetched
+    }
+
+    /// Fetches a chapter's PDF into the cache as `name`, unless it is there
+    /// already. Called with the chapter's fetch lock held.
+    async fn fetch(&self, s: &Session, chapter: i64, name: &str) -> Result<std::fs::File, Fault> {
+        if let Some(file) = self.cache.get(name) {
             return Ok(file);
         }
         let part = self.cache.part();
@@ -336,7 +345,28 @@ impl Bridge {
             let _ = std::fs::remove_file(&part);
             return Err(fault(e));
         }
-        self.cache.put(&name, &part).map_err(storage)
+        self.cache.put(name, &part).map_err(|e| {
+            // The path stays here; the caller hears only what failed.
+            eprintln!("kuri-pub-library: keeping a PDF: {e}");
+            let _ = std::fs::remove_file(&part);
+            storage("the bridge could not keep the book's file")
+        })
+    }
+
+    /// Kavita's version, asked as any one person; logged if it is not the
+    /// one the bridge is tested with.
+    pub async fn check_version(&self) -> Result<String, Fault> {
+        let Some(s) = self.sessions.values().next() else {
+            return Err(Fault::new(Code::NoPerson, "no person has a key"));
+        };
+        let version = self.kavita.version(s).await.map_err(fault)?;
+        if version != kavita::TESTED_VERSION {
+            eprintln!(
+                "kuri-pub-library: Kavita is {version}; the bridge is tested with {}",
+                kavita::TESTED_VERSION
+            );
+        }
+        Ok(version)
     }
 
     async fn chapter_info(&self, s: &Session, chapter: i64) -> Result<KChapterInfo, Fault> {
@@ -563,6 +593,41 @@ struct KChapterInfo {
     pages: i64,
     #[serde(default)]
     series_format: i32,
+    #[serde(default, deserialize_with = "or_empty")]
+    series_name: String,
+    #[serde(default, deserialize_with = "or_empty")]
+    file_name: String,
+    #[serde(default, deserialize_with = "or_empty")]
+    volume_number: String,
+    #[serde(default, deserialize_with = "or_empty")]
+    chapter_number: String,
+}
+
+impl KChapterInfo {
+    /// A name for the file Kavita holds for the chapter now, kept in the
+    /// names of what the cache derives from it. A chapter's id names
+    /// another book once Kavita's database is rebuilt, but not with the
+    /// same library, series, volume, file name and pages; nor is a file
+    /// replaced in place with the same pages and name often. FNV-1a, so the
+    /// name is the same in every build.
+    fn file(&self) -> String {
+        let text = format!(
+            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            self.library_id,
+            self.series_id,
+            self.volume_id,
+            self.pages,
+            self.series_format,
+            self.series_name,
+            self.file_name,
+            self.volume_number,
+            self.chapter_number,
+        );
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        format!("{hash:016x}")
+    }
 }
 
 #[derive(Deserialize)]

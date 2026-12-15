@@ -219,7 +219,72 @@ fn plain_jpeg(image: &Stream<'_>) -> Option<Vec<u8>> {
         return None;
     }
     let bytes = image.raw_data().into_owned();
-    bytes.starts_with(&[0xff, 0xd8]).then_some(bytes)
+    (bytes.starts_with(&[0xff, 0xd8]) && !turned_by_exif(&bytes)).then_some(bytes)
+}
+
+/// Whether a JPEG asks to be turned or mirrored by its EXIF orientation, or
+/// cannot be read far enough to tell. A PDF ignores the tag and a browser
+/// obeys it, so such a JPEG would not be shown as the PDF shows it.
+fn turned_by_exif(jpeg: &[u8]) -> bool {
+    let mut at = 2;
+    while at + 4 <= jpeg.len() {
+        if jpeg[at] != 0xff {
+            return true;
+        }
+        let marker = jpeg[at + 1];
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        // The image data starts, or ends: no more headers.
+        if marker == 0xda || marker == 0xd9 {
+            return false;
+        }
+        let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        let Some(segment) = jpeg.get(at + 4..at + 2 + length).filter(|_| length >= 2) else {
+            return true;
+        };
+        if marker == 0xe1
+            && let Some(tiff) = segment.strip_prefix(b"Exif\0\0")
+            && orientation(tiff).is_some_and(|o| o != 1)
+        {
+            return true;
+        }
+        at += 2 + length;
+    }
+    true
+}
+
+/// The orientation tag of an EXIF block's first image directory, if it has
+/// one.
+fn orientation(tiff: &[u8]) -> Option<u16> {
+    let big = match tiff.get(..2)? {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| {
+        let b: [u8; 2] = tiff.get(at..at + 2)?.try_into().ok()?;
+        Some(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
+    };
+    let u32_at = |at: usize| {
+        let b: [u8; 4] = tiff.get(at..at + 4)?.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    };
+    let directory = usize::try_from(u32_at(4)?).ok()?;
+    let entries = usize::from(u16_at(directory)?);
+    (0..entries)
+        .map(|n| directory + 2 + n * 12)
+        .find(|&entry| u16_at(entry) == Some(0x0112))
+        .and_then(|entry| u16_at(entry + 8))
 }
 
 /// The page drawn `width` pixels wide on white, as a PNG.
@@ -266,7 +331,11 @@ mod tests {
     /// added to the page's dictionary and `image` to the JPEG image's, as
     /// `/Im0`.
     fn one_page(content: &str, page: &str, image: &str) -> Vec<u8> {
-        let jpeg = jpeg();
+        one_page_of(&jpeg(), content, page, image)
+    }
+
+    /// As [`one_page`], with `jpeg` as the image.
+    fn one_page_of(jpeg: &[u8], content: &str, page: &str, image: &str) -> Vec<u8> {
         let media = if page.contains("/MediaBox") {
             ""
         } else {
@@ -283,7 +352,7 @@ mod tests {
             jpeg.len()
         )
         .into_bytes();
-        im.extend_from_slice(&jpeg);
+        im.extend_from_slice(jpeg);
         im.extend_from_slice(b"\nendstream");
         let objects: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -449,6 +518,66 @@ mod tests {
         assert_eq!(
             page_image_of(pdf, 1, 16),
             Err(Error::NoSuchPage { pages: 1 })
+        );
+    }
+}
+
+#[cfg(test)]
+mod exif {
+    use super::*;
+
+    /// `jpeg` with an EXIF block, big- or little-endian, whose orientation
+    /// is `orientation`, right after its start.
+    fn with_orientation(jpeg: &[u8], orientation: u16, big: bool) -> Vec<u8> {
+        type Two = fn(u16) -> [u8; 2];
+        type Four = fn(u32) -> [u8; 4];
+        let (two, four): (Two, Four) = if big {
+            (u16::to_be_bytes, u32::to_be_bytes)
+        } else {
+            (u16::to_le_bytes, u32::to_le_bytes)
+        };
+        let mut tiff = if big { b"MM".to_vec() } else { b"II".to_vec() };
+        tiff.extend(two(42));
+        tiff.extend(four(8));
+        tiff.extend(two(1));
+        tiff.extend(two(0x0112));
+        tiff.extend(two(3));
+        tiff.extend(four(1));
+        tiff.extend(two(orientation));
+        tiff.extend([0, 0]);
+        tiff.extend(four(0));
+        let mut segment = b"Exif\0\0".to_vec();
+        segment.extend(tiff);
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xff, 0xe1]);
+        out.extend(u16::try_from(segment.len() + 2).unwrap().to_be_bytes());
+        out.extend(segment);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    fn plain() -> Vec<u8> {
+        let mut out = Vec::new();
+        jpeg_encoder::Encoder::new(&mut out, 80)
+            .encode(&[90u8; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_jpeg_turned_by_its_exif_is_not_passed_as_stored() {
+        let plain = plain();
+        assert!(!turned_by_exif(&plain), "no EXIF");
+        for big in [true, false] {
+            assert!(
+                !turned_by_exif(&with_orientation(&plain, 1, big)),
+                "upright"
+            );
+            assert!(turned_by_exif(&with_orientation(&plain, 6, big)), "turned");
+        }
+        assert!(
+            turned_by_exif(&plain[..plain.len() / 8]),
+            "cut off in its headers"
         );
     }
 }

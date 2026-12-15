@@ -44,6 +44,9 @@ struct Fake {
     break_pdf: bool,
     /// Tokens it gave before this many restarts are no longer taken.
     restarts: u32,
+    /// The PDF it serves for chapter 7 once its database is rebuilt, which
+    /// makes chapter 7 another book.
+    rebuilt: Option<Vec<u8>>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -154,6 +157,9 @@ fn answer(
             who => json(serde_json::json!({ "token": token(who) })),
         },
         (_, _) if user == "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
+        ("GET", "/api/Server/server-info-slim") => {
+            json(serde_json::json!({ "kavitaVersion": "0.9.1.4", "installId": "x" }))
+        }
         ("GET", "/api/Library/libraries") => {
             json(serde_json::json!([{ "id": 1, "name": "Scans", "type": 2 }]))
         }
@@ -166,14 +172,22 @@ fn answer(
             } else {
                 (1, 1)
             };
+            let (series, file) = if fake.rebuilt.is_some() {
+                // Only the file is another: the rest may well be the same.
+                (3, "另一本.pdf")
+            } else {
+                (3, "樣書.pdf")
+            };
             json(serde_json::json!({
-                "volumeId": 5, "seriesId": 3, "libraryId": 1,
-                "pages": pages, "seriesFormat": format
+                "volumeId": 5, "seriesId": series, "libraryId": 1,
+                "pages": pages, "seriesFormat": format, "fileName": file,
+                "seriesName": null, "chapterNumber": "-100000", "volumeNumber": "-100000"
             }))
         }
         ("GET", "/api/Reader/pdf") if ana_may && chapter == PDF_CHAPTER => {
             let cut = fake.break_pdf;
-            ("200 OK", "application/pdf", fake.pdf.clone(), cut)
+            let pdf = fake.rebuilt.clone().unwrap_or_else(|| fake.pdf.clone());
+            ("200 OK", "application/pdf", pdf, cut)
         }
         ("GET", "/api/Reader/image") if ana_may && chapter == ARCHIVE_CHAPTER => {
             ("200 OK", "image/gif", GIF.to_vec(), false)
@@ -215,8 +229,15 @@ fn answer(
 
 /// A small JPEG, as a scan's page would hold one.
 fn jpeg() -> Vec<u8> {
+    jpeg_of(0)
+}
+
+/// A small JPEG, a different one for each `seed`.
+fn jpeg_of(seed: usize) -> Vec<u8> {
     let mut out = Vec::new();
-    let pixels: Vec<u8> = (0..16 * 16 * 3).map(|i| (i % 251) as u8).collect();
+    let pixels: Vec<u8> = (0..16 * 16 * 3)
+        .map(|i| ((i + seed * 97) % 251) as u8)
+        .collect();
     jpeg_encoder::Encoder::new(&mut out, 80)
         .encode(&pixels, 16, 16, jpeg_encoder::ColorType::Rgb)
         .unwrap();
@@ -646,4 +667,33 @@ async fn the_app_answers_by_name_and_refuses_a_page_before_the_stream() {
     let mut got = Vec::new();
     theirs_recv.read_to_end(&mut got).await.unwrap();
     assert_eq!(got, s.jpeg, "the page, then the end of the stream");
+}
+
+/// A chapter's id names another book once Kavita's database is rebuilt: what
+/// the cache holds for the old one is not answered for the new one.
+#[tokio::test]
+async fn the_same_chapter_id_in_a_rebuilt_kavita_is_not_answered_from_the_cache() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let page = PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    };
+    let old = s.bridge.page(&ana, page.clone()).await.unwrap();
+    assert_eq!(old, Image::Jpeg(s.jpeg.clone()));
+    let other = jpeg_of(1);
+    s.fake.lock().unwrap().rebuilt = Some(pdf(&other));
+    let new = s.bridge.page(&ana, page).await.unwrap();
+    assert_eq!(new, Image::Jpeg(other), "the new book's page");
+    let pdfs = seen(&s.fake)
+        .iter()
+        .filter(|r| r.ends_with("/api/Reader/pdf"))
+        .count();
+    assert_eq!(pdfs, 2, "the new book is fetched");
+}
+
+#[tokio::test]
+async fn kavitas_version_is_asked() {
+    let s = setup().await;
+    assert_eq!(s.bridge.check_version().await.unwrap(), "0.9.1.4");
 }

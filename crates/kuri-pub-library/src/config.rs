@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! # Kavita's address on the home network.
-//! kavita = "http://192.0.2.1:5000"
+//! kavita = "http://127.0.0.1:5000"
 //! # Where the bridge keeps its key, the gateway's address, its persons and
 //! # its cache.
 //! state = "/var/lib/kuri-pub-library"

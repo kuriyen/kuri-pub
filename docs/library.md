@@ -80,6 +80,11 @@ The PDFs and the drawn pages are kept in one cache under `cache_mib`; the
 least recently read go first. **The cache is shared and never decides who may
 read**: for every page, cached or not, the bridge first asks Kavita for the
 chapter as the person, and refuses a person Kavita does not show it to.
+What it keeps is named by what Kavita says the chapter's file is (its
+library, series, volume, file name and pages), not by the chapter's id
+alone: a rebuilt Kavita gives old ids to other books, and an old entry then
+matches nothing. Still, when Kavita's database is replaced, clear the
+bridge's `cache` too.
 
 ## Running it
 
@@ -90,7 +95,7 @@ kuri-pub-library CONFIG
 CONFIG is TOML and names no secret:
 
 ```toml
-kavita = "http://192.0.2.1:5000"   # Kavita, on the home network
+kavita = "http://127.0.0.1:5000"  # Kavita, on the same machine
 state = "/var/lib/kuri-pub-library"
 cache_mib = 4096                   # optional, default 4096
 page_width = 1600                  # optional, default 1600
@@ -102,7 +107,11 @@ The bridge keeps its key, the gateway's address, `persons` and the cache in
 replaced by the gateway's address, and is removed.
 
 Run Kavita on the home network only: bind its port to an address the router
-does not forward. Reading from away goes through pub: pairing, the relay and
-the bridge. The bridge is tested against Kavita 0.9.1.4; Kavita's API is not
-promised stable between its releases, so pin Kavita's image and move it with
-the bridge.
+does not forward. Kavita takes a person's API key in the address of a
+request for a file, so over plain HTTP the key crosses the network in the
+clear and lands in the access log of anything in between. Run the bridge on
+Kavita's machine and point it at loopback (`http://127.0.0.1:…`), or reach
+Kavita over https. The bridge follows no redirect. Reading from away goes through pub: pairing, the relay and
+the bridge. The bridge is tested against Kavita 0.9.1.4, and says at each start
+which Kavita it found; Kavita's API is not promised stable between its
+releases, so pin Kavita's image and move it with the bridge.
