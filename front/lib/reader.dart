@@ -1,6 +1,7 @@
 // The reader: the pages of one volume, one at a time or two side by side,
 // turned in the work's direction, zoomed and panned; on past a volume's end
-// into the next; and where this device is, kept as it reads.
+// into the next; the next pages fetched ahead; and where this device is,
+// kept as it reads.
 
 import 'dart:async';
 
@@ -8,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'library.dart';
+import 'library_client.dart' show Format;
 import 'wabisabi/theme/wab_colors.dart';
 
 /// At this width and wider, a screen wider than it is tall shows two
@@ -100,13 +102,15 @@ class _ReaderState extends State<Reader> {
     });
     // Opening counts as reading; said once the frame that opens it is
     // built, since the work's page listens to the same library.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(library.remember(work, _volume, _page)),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(library.remember(work, _volume, _page));
+      _prefetch();
+    });
   }
 
   @override
   void dispose() {
+    unawaited(library.leave());
     _pages?.dispose();
     _zoom.dispose();
     super.dispose();
@@ -124,6 +128,19 @@ class _ReaderState extends State<Reader> {
     if (page == _page) return;
     setState(() => _page = page);
     unawaited(library.remember(work, _volume, page));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _prefetch());
+  }
+
+  /// How many pages past those shown are fetched ahead.
+  static const ahead = 2;
+
+  /// Asks for the pages after those shown, so that a turn finds them come.
+  void _prefetch() {
+    if (!mounted || _views.isEmpty || !volume.readable) return;
+    final last = _views[_at].last;
+    for (var p = last + 1; p <= last + ahead && p <= volume.pages; p++) {
+      library.source.prefetch(work, volume, p);
+    }
   }
 
   void _goto(int volume, int page) {
@@ -134,6 +151,7 @@ class _ReaderState extends State<Reader> {
       _chrome = false;
     });
     unawaited(library.remember(work, volume, page));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _prefetch());
   }
 
   /// Turns `by` views on: past the last one into the next volume, before
@@ -229,7 +247,11 @@ class _ReaderState extends State<Reader> {
                           box.maxWidth >= twoPageWidth));
               final rtl = direction == Direction.rtl;
               _layout(
-                viewsOf(volume.pages, two: two, pairFrom: work.pairFrom),
+                volume.readable
+                    ? viewsOf(volume.pages, two: two, pairFrom: work.pairFrom)
+                    : const [
+                        [1],
+                      ],
                 (_volume, two, work.pairFrom, rtl),
               );
               return Stack(
@@ -267,12 +289,13 @@ class _ReaderState extends State<Reader> {
                       right: 0,
                       child: _top(context, two),
                     ),
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: _bottom(context, rtl),
-                    ),
+                    if (volume.readable)
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: _bottom(context, rtl),
+                      ),
                   ],
                 ],
               );
@@ -286,6 +309,7 @@ class _ReaderState extends State<Reader> {
   /// One view: a page, or two side by side, the earlier on the right in a
   /// book read right to left.
   Widget _view(List<int> pages, bool rtl) {
+    if (!volume.readable) return _unreadable(context);
     final shown = rtl ? pages.reversed.toList() : pages;
     return Center(
       child: Padding(
@@ -305,6 +329,22 @@ class _ReaderState extends State<Reader> {
       ),
     );
   }
+
+  /// A volume whose pages are not images: said so, and the way on is a
+  /// turn into the next.
+  Widget _unreadable(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(32),
+      child: Text(
+        volume.format == Format.epub
+            ? 'This is an EPUB, which cannot be read here yet.'
+            : 'This is in a form that cannot be read here yet.',
+        key: ValueKey('unreadable $_volume'),
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    ),
+  );
 
   Widget _top(BuildContext context, bool two) {
     final wab = WabColors.of(context);

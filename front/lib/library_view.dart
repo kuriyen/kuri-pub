@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import 'library.dart';
+import 'library_client.dart' show Format, libraryTrouble;
 import 'patch.dart' show Empty, SectionHeader, narrowWidth;
 import 'reader.dart';
 import 'wabisabi/theme/wab_colors.dart';
@@ -93,6 +94,11 @@ class _LibraryTabState extends State<LibraryTab> {
           padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
           sliver: SliverToBoxAdapter(child: _searchField(context)),
         ),
+        if (library.notice case final notice?)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
+            sliver: SliverToBoxAdapter(child: _Notice(notice)),
+          ),
         if (!wide)
           SliverPadding(
             padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
@@ -119,8 +125,8 @@ class _LibraryTabState extends State<LibraryTab> {
             hasScrollBody: false,
             child: Empty(
               icon: Icons.auto_stories_outlined,
-              title: 'No books on the depot yet',
-              body: 'Books published to the depot show up here.',
+              title: 'No books here yet',
+              body: 'Books in the home\'s library show up here.',
             ),
           )
         else ...[
@@ -188,11 +194,38 @@ class _LibraryTabState extends State<LibraryTab> {
                 ),
               ),
             ),
+          if (library.more || library.moreError != null)
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
+              sliver: SliverToBoxAdapter(child: _more(context)),
+            ),
         ],
         const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
       ],
     );
   }
+
+  /// The way to the next page of the library's works, and why the last
+  /// try failed if it did.
+  Widget _more(BuildContext context) => Column(
+    children: [
+      if (library.moreError case final why?)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            why,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      if (library.more)
+        library.loadingMore
+            ? const CircularProgressIndicator()
+            : OutlinedButton(
+                onPressed: library.loadMore,
+                child: const Text('More'),
+              ),
+    ],
+  );
 
   Widget _searchField(BuildContext context) {
     final wab = WabColors.of(context);
@@ -210,6 +243,44 @@ class _LibraryTabState extends State<LibraryTab> {
         fillColor: wab.surfaceColor,
         border: edge,
         enabledBorder: edge,
+      ),
+    );
+  }
+}
+
+/// Why the shelf shows the sample and not the home's library.
+class _Notice extends StatelessWidget {
+  const _Notice(this.why);
+  final String why;
+
+  @override
+  Widget build(BuildContext context) {
+    final wab = WabColors.of(context);
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: WAB_PADDING_ALL,
+      decoration: BoxDecoration(
+        color: wab.surfaceColor,
+        borderRadius: BorderRadius.circular(WAB_SECTION_BORDER_RADIUS),
+        border: Border.all(color: wab.lineColor.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline, color: wab.hintColor),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(why, style: text.bodyMedium),
+                Text(
+                  'What is shown is a sample, to try the reader with.',
+                  style: text.bodySmall?.copyWith(color: wab.hintColor),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -342,7 +413,6 @@ class BookCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final wab = WabColors.of(context);
     final text = Theme.of(context).textTheme;
-    final first = work.volumes.first;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(WAB_CARD_BORDER_RADIUS),
@@ -361,12 +431,7 @@ class BookCover extends StatelessWidget {
                 child: SizedBox(
                   width: _coverWidth,
                   height: _coverWidth / _coverRatio,
-                  child: library.source.page(
-                    work,
-                    first,
-                    first.cover,
-                    thumb: true,
-                  ),
+                  child: library.source.cover(work),
                 ),
               ),
             ),
@@ -496,9 +561,54 @@ Future<void> openWork(BuildContext context, Library library, Work work) =>
     );
 
 /// A work's own page: what it is, where it is shelved, its volumes, and
-/// where to go on reading, here or from another device.
-class WorkPage extends StatelessWidget {
+/// where to go on reading, here or from another device. A work of the
+/// home's library is opened first: its volumes, and where the person is.
+class WorkPage extends StatefulWidget {
   const WorkPage({super.key, required this.library, required this.work});
+
+  final Library library;
+  final Work work;
+
+  @override
+  State<WorkPage> createState() => _WorkPageState();
+}
+
+class _WorkPageState extends State<WorkPage> {
+  late Future<Work> _opened = widget.library.open(widget.work);
+
+  Library get library => widget.library;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Work>(
+    future: _opened,
+    builder: (context, opened) => switch (opened) {
+      AsyncSnapshot(hasData: true, :final data!) => _WorkView(
+        library: library,
+        work: data,
+      ),
+      AsyncSnapshot(hasError: true, :final error!) => Scaffold(
+        appBar: AppBar(title: Text(widget.work.title)),
+        body: Empty(
+          icon: Icons.error_outline,
+          title: libraryTrouble(error),
+          body: 'Back, and try again in a while.',
+        ),
+        floatingActionButton: FloatingActionButton.extended(
+          icon: const Icon(Icons.refresh),
+          label: const Text('Try again'),
+          onPressed: () => setState(() => _opened = library.open(widget.work)),
+        ),
+      ),
+      _ => Scaffold(
+        appBar: AppBar(title: Text(widget.work.title)),
+        body: const Center(child: CircularProgressIndicator()),
+      ),
+    },
+  );
+}
+
+class _WorkView extends StatelessWidget {
+  const _WorkView({required this.library, required this.work});
 
   final Library library;
   final Work work;
@@ -525,7 +635,6 @@ class WorkPage extends StatelessWidget {
           work.direction == Direction.rtl ? 'right to left' : 'left to right',
         ),
       ];
-      final first = work.volumes.first;
       return Scaffold(
         appBar: AppBar(title: Text(work.title)),
         body: LayoutBuilder(
@@ -533,7 +642,7 @@ class WorkPage extends StatelessWidget {
             final narrow = box.maxWidth < narrowWidth;
             final cover = SizedBox(
               width: narrow ? 120 : 180,
-              child: library.source.page(work, first, first.cover, thumb: true),
+              child: library.source.cover(work),
             );
             final about = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -563,9 +672,15 @@ class WorkPage extends StatelessWidget {
                     FilledButton.icon(
                       icon: const Icon(Icons.auto_stories),
                       label: Text(
-                        here == null ? 'Read' : 'Go on: ${where(here)}',
+                        work.volumes.isEmpty
+                            ? 'Nothing in it to read'
+                            : here == null
+                            ? 'Read'
+                            : 'Go on: ${where(here)}',
                       ),
-                      onPressed: () => openReader(context, library, work),
+                      onPressed: work.volumes.isEmpty
+                          ? null
+                          : () => openReader(context, library, work),
                     ),
                     if (there != null)
                       OutlinedButton.icon(
@@ -606,7 +721,13 @@ class WorkPage extends StatelessWidget {
                   for (final (n, v) in work.volumes.indexed)
                     ListTile(
                       title: Text(v.label),
-                      subtitle: Text('${v.pages} pages'),
+                      subtitle: Text(
+                        v.readable
+                            ? '${v.pages} pages'
+                            : v.format == Format.epub
+                            ? 'EPUB: not read here yet'
+                            : 'Not read here yet',
+                      ),
                       trailing: here?.volume == n
                           ? Text(
                               'p. ${here!.page}',

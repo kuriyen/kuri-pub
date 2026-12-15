@@ -1,11 +1,12 @@
 // The library, apart from how it is drawn: works of one or more volumes (冊),
-// read from what a depot keeps for kind `book` (docs/media-front.md, "What
-// the front needs from the depot"); collections; search that does not care
-// which form of a character was typed; and where each device is in each work.
+// from the home's library (lib/home_library.dart) or the sample; collections;
+// search that does not care which form of a character was typed; and where
+// each device or person is in each work.
 
 import 'package:flutter/widgets.dart';
 
 import 'depot.dart' show Manifest;
+import 'library_client.dart' show Format, libraryTrouble;
 
 /// The kind a volume of a book is kept under, and a multi-volume work's
 /// list (docs/media-front.md).
@@ -37,11 +38,22 @@ class Volume {
     required this.label,
     required this.pages,
     this.cover = 1,
+    this.chapter,
+    this.format = Format.images,
   });
 
-  /// The depot's name and version of it.
+  /// The depot's name and version of it; empty in the home's library.
   final String name;
   final String version;
+
+  /// The home's library's id for it: there a volume of the reader is a
+  /// chapter.
+  final int? chapter;
+
+  /// How its pages are read. The reader shows only images and PDFs.
+  final Format format;
+
+  bool get readable => format.readable;
 
   /// What a person calls it within its work: 第一冊, 卷一至卷三.
   final String label;
@@ -64,6 +76,7 @@ class Work {
     this.scan = Scan.leaf,
     this.pairFrom = 2,
     this.langs = const [],
+    this.series,
   });
 
   /// The depot name it is known by: a list's for a work in many volumes,
@@ -87,7 +100,25 @@ class Work {
   /// BCP 47 tags of the languages in it: `lzh`, `mnc`, `mn-Mong`.
   final List<String> langs;
 
+  /// The home's library's id for it. Its volumes are not known until it is
+  /// opened ([LibrarySource.open]).
+  final int? series;
+
   bool get multiVolume => volumes.length > 1;
+
+  Work withVolumes(List<Volume> volumes) => Work(
+    key: key,
+    title: title,
+    volumes: volumes,
+    author: author,
+    edition: edition,
+    collection: collection,
+    direction: direction,
+    scan: scan,
+    pairFrom: pairFrom,
+    langs: langs,
+    series: series,
+  );
 
   /// A work from what the depot keeps: `volumes`, each a version of kind
   /// `book` with files, and for a work in many volumes `list`, the version
@@ -142,32 +173,49 @@ class Position {
   final DateTime at;
 }
 
-/// Where the works come from, and how a page of one is drawn. The depot's
-/// is a catalogue blob and page images fetched by digest
-/// (docs/media-front.md); the prototype's is `SampleLibrary`.
+/// Where the works come from, and how a page of one is drawn: the home's
+/// library (`HomeLibrary`), or the sample (`SampleLibrary`).
 abstract class LibrarySource {
-  Future<List<Work>> catalogue();
+  /// Page `page` (from 1) of the works, and whether more follow.
+  Future<({List<Work> works, bool more})> catalogue({int page = 1});
+
+  /// `work` with its volumes, for a source whose catalogue leaves them out.
+  Future<Work> open(Work work) async => work;
 
   /// Page `page` (from 1) of `volume`; `thumb` for a cover or a strip of
   /// small pages, where a smaller image does.
   Widget page(Work work, Volume volume, int page, {bool thumb = false});
+
+  /// What stands for `work` on the shelf: its first volume's cover page.
+  Widget cover(Work work) {
+    final first = work.volumes.first;
+    return page(work, first, first.cover, thumb: true);
+  }
+
+  /// Fetches page `page` of `volume` ahead of it being shown, where pages
+  /// are fetched.
+  void prefetch(Work work, Volume volume, int page) {}
 }
 
-/// Where each device is in each work. This device's own is written here as
-/// it reads; the others' come from wherever the devices share them
-/// (docs/media-front.md, "Reading progress").
+/// Where each device, or the person, is in each work. This device's own is
+/// written here as it reads; the others' come from wherever the devices
+/// share them (docs/media-front.md, "Reading progress").
 abstract class ProgressStore {
   /// The name this device goes by beside the others.
   String get device;
 
-  /// Every device's last position in `work`, this one's included.
-  Future<List<Position>> positions(String work);
+  /// Every device's last position in `work`, this one's included. A store
+  /// may say nothing of a work whose volumes are not known yet.
+  Future<List<Position>> positions(Work work);
 
-  Future<void> save(String work, Position at);
+  Future<void> save(Work work, Position at);
+
+  /// Writes what [save] was given and is not written yet.
+  Future<void> flush() async {}
 }
 
 /// Positions held in memory: the prototype's, and the tests'.
-class MemoryProgress implements ProgressStore {
+class MemoryProgress extends ProgressStore {
   MemoryProgress({
     this.device = 'This browser',
     Map<String, List<Position>>? seed,
@@ -178,12 +226,12 @@ class MemoryProgress implements ProgressStore {
   final Map<String, List<Position>> _all;
 
   @override
-  Future<List<Position>> positions(String work) async => [...?_all[work]];
+  Future<List<Position>> positions(Work work) async => [...?_all[work.key]];
 
   @override
-  Future<void> save(String work, Position at) async {
-    _all[work] = [
-      for (final p in _all[work] ?? const <Position>[])
+  Future<void> save(Work work, Position at) async {
+    _all[work.key] = [
+      for (final p in _all[work.key] ?? const <Position>[])
         if (p.device != at.device) p,
       at,
     ];
@@ -203,16 +251,34 @@ class Collection {
 /// The library: its works, the collection and words they are narrowed to,
 /// and each work's positions.
 class Library extends ChangeNotifier {
-  Library(this.source, this.progress, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  Library(
+    this.source,
+    this.progress, {
+    DateTime Function()? now,
+    (LibrarySource, ProgressStore)? fallback,
+  }) : _now = now ?? DateTime.now,
+       _fallback = fallback;
 
-  final LibrarySource source;
-  final ProgressStore progress;
+  LibrarySource source;
+  ProgressStore progress;
   final DateTime Function() _now;
+
+  /// What is shown instead when the source cannot be read: the sample.
+  (LibrarySource, ProgressStore)? _fallback;
 
   List<Work> works = const [];
   bool loading = false;
   String? error;
+
+  /// Why the sample is shown in place of the library, in words.
+  String? notice;
+
+  /// Whether the source has more works than those read so far, and the
+  /// last page of them read.
+  bool more = false;
+  int _page = 0;
+  bool loadingMore = false;
+  String? moreError;
 
   /// The collection shown, outermost first; empty for all of them.
   List<String> collection = const [];
@@ -225,21 +291,81 @@ class Library extends ChangeNotifier {
   final Map<String, Direction> _direction = {};
   final Map<String, bool> _twoPages = {};
 
+  /// Reads the first page of works; the sample instead, if there is one,
+  /// where the source cannot be read.
   Future<void> load() async {
     loading = true;
     error = null;
     notifyListeners();
     try {
-      works = await source.catalogue();
-      for (final w in works) {
-        _positions[w.key] = await progress.positions(w.key);
-      }
+      final first = await source.catalogue();
+      works = first.works;
+      more = first.more;
+      _page = 1;
+      await _positionsOf(works);
     } catch (e) {
-      error = 'The library could not be read: $e';
+      final fallback = _fallback;
+      if (fallback != null) {
+        _fallback = null;
+        notice = libraryTrouble(e);
+        source = fallback.$1;
+        progress = fallback.$2;
+        return load();
+      }
+      error = libraryTrouble(e);
     }
     loading = false;
     notifyListeners();
   }
+
+  /// Reads the next page of works.
+  Future<void> loadMore() async {
+    if (!more || loadingMore) return;
+    loadingMore = true;
+    moreError = null;
+    notifyListeners();
+    try {
+      final next = await source.catalogue(page: _page + 1);
+      works = [...works, ...next.works];
+      more = next.more;
+      _page++;
+      await _positionsOf(next.works);
+    } catch (e) {
+      moreError = libraryTrouble(e);
+    }
+    loadingMore = false;
+    notifyListeners();
+  }
+
+  Future<void> _positionsOf(List<Work> some) async {
+    for (final w in some) {
+      _positions[w.key] = await progress.positions(w);
+    }
+  }
+
+  /// `work` with its volumes, and where the person is in it, for a source
+  /// that leaves them out of its catalogue. A failure to read the volumes
+  /// goes up; one to read the position leaves the work at its start.
+  Future<Work> open(Work work) async {
+    final opened = await source.open(work);
+    if (identical(opened, work)) return work;
+    works = [for (final w in works) w.key == work.key ? opened : w];
+    try {
+      final known = await progress.positions(opened);
+      _positions[work.key] = [
+        for (final p in _positions[work.key] ?? const <Position>[])
+          if (!known.any((k) => k.device == p.device)) p,
+        ...known,
+      ];
+    } catch (_) {
+      // Read from the start, and the place is kept from there.
+    }
+    notifyListeners();
+    return opened;
+  }
+
+  /// The reader is left: what it read is written now.
+  Future<void> leave() => progress.flush();
 
   void showCollection(List<String> path) {
     collection = path;
@@ -341,7 +467,7 @@ class Library extends ChangeNotifier {
       at,
     ];
     notifyListeners();
-    await progress.save(work.key, at);
+    await progress.save(work, at);
   }
 
   /// The direction pages turn in `work` on this device: the work's own

@@ -1,7 +1,7 @@
-// A library made up for the prototype, standing in for the depot until it
-// keeps books (docs/media-front.md): works kept as the proposal keeps them,
-// a manifest per volume and a list for a work in many, read by the same
-// `Work.fromManifests` the depot's would be; and pages drawn here, not
+// A library made up for the prototype, shown where the home's library cannot
+// be reached, and read by the tests: works kept as the depot's proposal
+// keeps them (docs/media-front.md), a manifest per volume and a list for a
+// work in many, read by `Work.fromManifests`; and pages drawn here, not
 // scanned. The titles are of classical works; every other fact about them
 // (volumes, pages, the direction of a scan) is invented for the sample.
 
@@ -114,11 +114,15 @@ final _works = [
 
 /// The prototype's library: the works above, their pages drawn by
 /// [SamplePage].
-class SampleLibrary implements LibrarySource {
+class SampleLibrary extends LibrarySource {
   @override
-  Future<List<Work>> catalogue() async => [
-    for (final (list, volumes) in _works) Work.fromManifests(list, volumes),
-  ];
+  Future<({List<Work> works, bool more})> catalogue({int page = 1}) async => (
+    works: [
+      if (page == 1)
+        for (final (list, volumes) in _works) Work.fromManifests(list, volumes),
+    ],
+    more: false,
+  );
 
   @override
   Widget page(Work work, Volume volume, int page, {bool thumb = false}) =>
