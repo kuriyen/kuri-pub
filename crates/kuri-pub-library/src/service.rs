@@ -166,10 +166,6 @@ impl Bridge {
     /// version promises that, so only an answer that is this very series
     /// counts as shown: an empty body, `null`, or another series is not.
     async fn shown(&self, s: &Session, series: i64) -> Result<(), Fault> {
-        #[derive(Deserialize)]
-        struct Shown {
-            id: i64,
-        }
         let body = self
             .kavita
             .get_body(s, &format!("Series/{series}"), &[])
@@ -178,10 +174,12 @@ impl Bridge {
         if body.iter().all(u8::is_ascii_whitespace) {
             return Err(fault(kavita::Error::NotFound));
         }
-        let got: Option<Shown> =
+        let got: serde_json::Value =
             serde_json::from_slice(&body).map_err(|e| storage(format!("a series: {e}")))?;
-        match got {
-            Some(got) if got.id == series => Ok(()),
+        // An object whose own id is the series. Read into a struct, serde
+        // would take a list such as `[3]` for one, so the field is looked up.
+        match got.get("id").and_then(serde_json::Value::as_i64) {
+            Some(id) if id == series => Ok(()),
             _ => Err(fault(kavita::Error::NotFound)),
         }
     }

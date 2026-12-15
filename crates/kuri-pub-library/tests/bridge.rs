@@ -239,7 +239,7 @@ fn answer(
             json(serde_json::json!(fake.wanted.contains(&(user, id))))
         }
         ("POST", "/api/want-to-read/v2") => {
-            let wanted: Vec<_> = if user == "ana" {
+            let wanted: Vec<_> = if user != "bo" {
                 fake.wanted
                     .iter()
                     .filter(|(who, _)| *who == user)
@@ -958,8 +958,20 @@ async fn want_to_read_takes_only_what_kavita_shows_the_person() {
         "di sees the series too, but ana's wanting it is not di's"
     );
     want("di", true).await.unwrap();
+    let listed = |who: &str| {
+        let (who, bridge) = (caller(Some(who)), &s.bridge);
+        async move {
+            let page = bridge.want_to_read(&who, Paging::default()).await;
+            page.unwrap().items.iter().map(|i| i.id).collect::<Vec<_>>()
+        }
+    };
+    assert!(wanted("di").await.unwrap());
+    assert_eq!(listed("di").await, [3]);
     want("di", false).await.unwrap();
+    assert!(!wanted("di").await.unwrap());
+    assert!(listed("di").await.is_empty());
     assert!(wanted("ana").await.unwrap(), "di's change is not ana's");
+    assert_eq!(listed("ana").await, [3]);
     let e = wanted("bo").await.unwrap_err();
     assert_eq!(e.code, Code::NotFound, "a series bo may not see: {e}");
     let listed = s
@@ -1125,6 +1137,8 @@ async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
         ("200 OK", b""),
         ("204 No Content", b""),
         ("200 OK", br#"{ "id": 4 }"#),
+        ("200 OK", b"[3]"),
+        ("200 OK", br#"[{ "id": 3 }]"#),
     ] {
         s.fake.lock().unwrap().series_3 = Some((status, body.to_vec()));
         let want = s
