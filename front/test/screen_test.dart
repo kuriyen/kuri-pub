@@ -61,4 +61,18 @@ void main() {
     });
     expect(find.textContaining('2 of 2 files written'), findsOneWidget);
   });
+
+  testWidgets('the depot\'s view fits a phone', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final front = Front();
+    await tester.runAsync(
+      () => front.openOn(Depot(FakeClient({'kinds': golden('kinds')}))),
+    );
+    await tester.pumpWidget(KuriPub(front: front));
+    await tester.pumpAndSettle();
+    expect(find.text('Deliver to the share'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

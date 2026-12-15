@@ -543,6 +543,9 @@ class _ConverseState extends State<Converse> {
   }
 }
 
+/// The widest the choice of layout grows to.
+const _layoutWidth = 380.0;
+
 class Basket extends StatelessWidget {
   const Basket({super.key, required this.front});
 
@@ -571,19 +574,32 @@ class Basket extends StatelessWidget {
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          DropdownButton<Layout>(
-            value: front.layout,
-            onChanged: (l) => front.setLayout(l!),
-            items: const [
-              DropdownMenuItem(
-                value: Layout.tree,
-                child: Text('kind / name / version / files'),
-              ),
-              DropdownMenuItem(
-                value: Layout.flat,
-                child: Text('kind / files (for MO2, a game\'s mod folder)'),
-              ),
-            ],
+          // At most this wide, a choice cut short where it does not fit,
+          // rather than as wide as the longest and over a narrow screen's
+          // edge.
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: _layoutWidth),
+            child: DropdownButton<Layout>(
+              isExpanded: true,
+              value: front.layout,
+              onChanged: (l) => front.setLayout(l!),
+              items: const [
+                DropdownMenuItem(
+                  value: Layout.tree,
+                  child: Text(
+                    'kind / name / version / files',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: Layout.flat,
+                  child: Text(
+                    'kind / files (for MO2, a game\'s mod folder)',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
           ),
           FilledButton(
             onPressed: front.selected.isEmpty || front.delivering
