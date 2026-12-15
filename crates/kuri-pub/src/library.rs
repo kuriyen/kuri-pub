@@ -210,7 +210,10 @@ pub struct ChapterArgs {
 pub struct Progress {
     /// Which chapter.
     pub chapter: i64,
-    /// The page they are on, from 0; 0 for a chapter not yet opened.
+    /// The page they are on, from 0; 0 for a chapter not yet opened. The
+    /// chapter's number of pages, one past its last page, when they have
+    /// read it through: a chapter is read when this is written, and only
+    /// then, so a client writes it once the last page has been read.
     pub page: u32,
 }
 

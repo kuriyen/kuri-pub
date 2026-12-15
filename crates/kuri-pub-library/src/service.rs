@@ -359,7 +359,9 @@ impl Bridge {
     pub async fn set_progress(&self, caller: &Caller, args: Progress) -> Result<(), Fault> {
         let s = self.session(caller)?;
         let info = self.chapter_info(s, args.chapter).await?;
-        if args.page >= count(info.pages).max(1) {
+        // Kavita counts pages read, so the chapter's own count is a place
+        // too: read through.
+        if args.page > count(info.pages) {
             return Err(past_the_end(args.page, info.pages));
         }
         let body = KSetProgress {

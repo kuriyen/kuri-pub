@@ -626,13 +626,25 @@ async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
         .await
         .unwrap_err();
     assert_eq!(e.code, Code::NotFound, "{e}");
+    s.bridge
+        .set_progress(
+            &ana,
+            Progress {
+                chapter: PDF_CHAPTER,
+                page: 2,
+            },
+        )
+        .await
+        .expect("one past the last page is read through");
+    let written = s.fake.lock().unwrap().progress.clone();
+    assert_eq!(written[1]["pageNum"], 2);
     let e = s
         .bridge
         .set_progress(
             &ana,
             Progress {
                 chapter: PDF_CHAPTER,
-                page: 2,
+                page: 3,
             },
         )
         .await
