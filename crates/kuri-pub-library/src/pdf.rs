@@ -264,7 +264,7 @@ fn orientation(tiff: &[u8]) -> Option<u16> {
         _ => return None,
     };
     let u16_at = |at: usize| {
-        let b: [u8; 2] = tiff.get(at..at + 2)?.try_into().ok()?;
+        let b: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
         Some(if big {
             u16::from_be_bytes(b)
         } else {
@@ -272,7 +272,7 @@ fn orientation(tiff: &[u8]) -> Option<u16> {
         })
     };
     let u32_at = |at: usize| {
-        let b: [u8; 4] = tiff.get(at..at + 4)?.try_into().ok()?;
+        let b: [u8; 4] = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
         Some(if big {
             u32::from_be_bytes(b)
         } else {
@@ -281,10 +281,11 @@ fn orientation(tiff: &[u8]) -> Option<u16> {
     };
     let directory = usize::try_from(u32_at(4)?).ok()?;
     let entries = usize::from(u16_at(directory)?);
+    // Offsets come from the file: none may wrap.
     (0..entries)
-        .map(|n| directory + 2 + n * 12)
+        .map_while(|n| directory.checked_add(2)?.checked_add(n.checked_mul(12)?))
         .find(|&entry| u16_at(entry) == Some(0x0112))
-        .and_then(|entry| u16_at(entry + 8))
+        .and_then(|entry| u16_at(entry.checked_add(8)?))
 }
 
 /// The page drawn `width` pixels wide on white, as a PNG.
@@ -579,5 +580,8 @@ mod exif {
             turned_by_exif(&plain[..plain.len() / 8]),
             "cut off in its headers"
         );
+        let mut far = b"MM\0\x2a\xff\xff\xff\xff".to_vec();
+        far.extend([0; 8]);
+        assert_eq!(orientation(&far), None, "a directory past the end");
     }
 }

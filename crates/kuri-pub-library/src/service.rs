@@ -317,11 +317,27 @@ impl Bridge {
             .entry(chapter)
             .or_default()
             .clone();
-        let _fetching = lock.lock().await;
+        let fetching = lock.lock().await;
         let fetched = self.fetch(s, chapter, &name).await;
-        // Whoever waits holds the lock already; a newcomer finds the cache.
-        self.fetching.lock().await.remove(&chapter);
+        drop(fetching);
+        // The chapter's lock goes once no one else holds it: the map and
+        // this request are its only holders, and the map still has this one.
+        // Clones are made under the map's lock, so the count cannot rise
+        // while it is read here.
+        let mut map = self.fetching.lock().await;
+        if map
+            .get(&chapter)
+            .is_some_and(|held| Arc::ptr_eq(held, &lock) && Arc::strong_count(&lock) == 2)
+        {
+            map.remove(&chapter);
+        }
         fetched
+    }
+
+    /// How many chapters have a fetch lock now.
+    #[doc(hidden)]
+    pub async fn fetch_locks(&self) -> usize {
+        self.fetching.lock().await.len()
     }
 
     /// Fetches a chapter's PDF into the cache as `name`, unless it is there

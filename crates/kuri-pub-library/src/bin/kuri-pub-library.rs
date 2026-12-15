@@ -13,6 +13,7 @@
 //! host. Put each person in `persons` (mode 0600) before the first start.
 
 use std::path::Path;
+use std::time::Duration;
 
 use kuri_link::{Node, Registration, Relays};
 use kuri_pub_client::home::{Found, find, keep, used};
@@ -49,10 +50,12 @@ async fn run() -> Result<(), String> {
     let cache = Cache::open(&config.kept("cache"), config.cache_bytes())?;
     let bridge = Bridge::new(kavita, persons, cache, config.page_width);
     // Kavita's API is not promised stable between its releases: say which
-    // one this is. Not reaching it yet is no reason not to start.
-    match bridge.check_version().await {
-        Ok(version) => eprintln!("kuri-pub-library: Kavita {version}"),
-        Err(e) => eprintln!("kuri-pub-library: asking Kavita its version: {e}"),
+    // one this is. Not reaching it yet is no reason not to start, nor to
+    // wait long.
+    match tokio::time::timeout(Duration::from_secs(10), bridge.check_version()).await {
+        Ok(Ok(version)) => eprintln!("kuri-pub-library: Kavita {version}"),
+        Ok(Err(e)) => eprintln!("kuri-pub-library: asking Kavita its version: {e}"),
+        Err(_) => eprintln!("kuri-pub-library: Kavita did not say its version within 10 s"),
     }
 
     let key_path = config.kept("backend.key");

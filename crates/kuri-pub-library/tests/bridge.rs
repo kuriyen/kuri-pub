@@ -47,6 +47,8 @@ struct Fake {
     /// The PDF it serves for chapter 7 once its database is rebuilt, which
     /// makes chapter 7 another book.
     rebuilt: Option<Vec<u8>>,
+    /// Whether it sends a request for a PDF elsewhere.
+    redirect: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -88,11 +90,17 @@ async fn kavita(fake: Shared) -> String {
                 let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let (status, kind, bytes, cut) =
                     answer(&fake, method, target, headers.get("authorization"), &body);
+                let location = if status.starts_with("302") {
+                    "Location: /api/elsewhere\r\n"
+                } else {
+                    ""
+                };
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
                      Pagination: {{\"currentPage\":1,\"itemsPerPage\":50,\"totalItems\":1,\"totalPages\":1}}\r\n\
-                     Connection: close\r\n\r\n",
-                    bytes.len()
+                     {}Connection: close\r\n\r\n",
+                    bytes.len(),
+                    location
                 );
                 let _ = write.write_all(head.as_bytes()).await;
                 let end = if cut { bytes.len() / 2 } else { bytes.len() };
@@ -183,6 +191,9 @@ fn answer(
                 "pages": pages, "seriesFormat": format, "fileName": file,
                 "seriesName": null, "chapterNumber": "-100000", "volumeNumber": "-100000"
             }))
+        }
+        ("GET", "/api/Reader/pdf") if fake.redirect => {
+            ("302 Found", "text/plain", Vec::new(), false)
         }
         ("GET", "/api/Reader/pdf") if ana_may && chapter == PDF_CHAPTER => {
             let cut = fake.break_pdf;
@@ -696,4 +707,47 @@ async fn the_same_chapter_id_in_a_rebuilt_kavita_is_not_answered_from_the_cache(
 async fn kavitas_version_is_asked() {
     let s = setup().await;
     assert_eq!(s.bridge.check_version().await.unwrap(), "0.9.1.4");
+}
+
+#[tokio::test]
+async fn a_chapter_asked_for_twice_at_once_is_fetched_once_and_leaves_no_lock() {
+    let s = setup().await;
+    let ana = caller(Some("ana"));
+    let page = |page| PageArgs {
+        chapter: PDF_CHAPTER,
+        page,
+    };
+    let (a, b) = tokio::join!(s.bridge.page(&ana, page(0)), s.bridge.page(&ana, page(1)));
+    assert!(matches!(a, Ok(Image::Jpeg(_))) && matches!(b, Ok(Image::Png(_))));
+    let pdfs = seen(&s.fake)
+        .iter()
+        .filter(|r| r.ends_with("/api/Reader/pdf"))
+        .count();
+    assert_eq!(pdfs, 1);
+    assert_eq!(s.bridge.fetch_locks().await, 0, "no lock left behind");
+}
+
+/// A request for a file carries a person's key: Kavita, or anything in
+/// between, cannot send it on.
+#[tokio::test]
+async fn a_redirect_from_kavita_is_not_followed() {
+    let s = setup().await;
+    s.fake.lock().unwrap().redirect = true;
+    let e = s
+        .bridge
+        .page(
+            &caller(Some("ana")),
+            PageArgs {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::Storage, "{e}");
+    assert!(
+        !seen(&s.fake).iter().any(|r| r.contains("elsewhere")),
+        "{:?}",
+        seen(&s.fake)
+    );
 }
