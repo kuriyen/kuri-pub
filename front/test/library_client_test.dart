@@ -79,6 +79,16 @@ void main() {
     expect([for (final s in (await library.wantToRead()).items) s.id], [10]);
   });
 
+  test('whether one series is on what the person wants to read', () async {
+    expect(await library.wanted(11), isTrue);
+    expect(bridge.asked.last.args, {'series': 11});
+    expect(await library.wanted(10), isFalse);
+    await expectLater(
+      library.wanted(99),
+      throwsA(isA<DepotFault>().having((f) => f.code, 'code', 'not_found')),
+    );
+  });
+
   test('reading lists, a page at a time, and a list\'s chapters in its '
       'order', () async {
     final first = await library.readingLists();

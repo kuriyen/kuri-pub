@@ -260,6 +260,10 @@ class LibraryClient {
   Future<void> want(int series, bool want) =>
       _call('want', {'series': series, 'want': want});
 
+  /// Whether `series` is on what the person wants to read.
+  Future<bool> wanted(int series) async =>
+      await _call('wanted', {'series': series}) as bool;
+
   /// The collections the person may see.
   Future<List<SeriesCollection>> collections() async {
     final r = await _call('collections', {}) as List;

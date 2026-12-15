@@ -226,6 +226,10 @@ class FakeLibrary implements LinkClient {
         wanted.remove(id);
         if (args['want'] as bool) wanted.add(id);
         return null;
+      case 'wanted':
+        final id = args['series'] as int;
+        if (!series.any((s) => s['id'] == id)) throw fault('not_found');
+        return wanted.contains(id);
       case 'collections':
         return collections;
       case 'reading_lists':
