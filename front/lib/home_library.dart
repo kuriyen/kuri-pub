@@ -194,11 +194,29 @@ class PersonProgress extends ProgressStore {
   String get device => 'You';
 
   Progress? _pending;
-  Progress? _written;
+
   Timer? _timer;
 
-  /// Why the last write failed, if it did.
-  Object? failed;
+  /// The last place given for each chapter: an earlier one, still to be
+  /// written or tried again, is not, since this one takes its turn.
+  final _given = <int, Progress>{};
+
+  /// Places whose write failed, by chapter, and why: tried again at each
+  /// [flush] until written, or until a later place in the chapter takes
+  /// theirs.
+  final _unwritten = <int, (Progress, Object)>{};
+
+  /// The writes, one at a time and in the order given: a later place is
+  /// never overtaken by an earlier one, and [flush] waits for them all.
+  Future<void> _writes = Future.value();
+
+  @override
+  Object? unwrittenIn(Work work) {
+    for (final v in work.volumes) {
+      if (_unwritten[v.chapter] case (_, final why)) return why;
+    }
+    return null;
+  }
 
   @override
   Future<int> pageIn(Work work, int volume) async {
@@ -252,6 +270,8 @@ class PersonProgress extends ProgressStore {
     );
     final before = _pending;
     _pending = next;
+    _given[chapter] = next;
+    _unwritten.remove(chapter);
     _timer?.cancel();
     _timer = Timer(every, () => unawaited(flush()));
     // A chapter left behind is written at once, where it was left: the
@@ -265,17 +285,31 @@ class PersonProgress extends ProgressStore {
     _timer = null;
     final at = _pending;
     _pending = null;
-    if (at != null) await _write(at);
+    // Those that failed before this flush; one failing now waits for the
+    // next.
+    final before = [for (final (again, _) in _unwritten.values) again];
+    if (at != null) unawaited(_write(at));
+    for (final again in before) {
+      unawaited(_write(again, again: true));
+    }
+    // A write the timer began is waited for too.
+    await _writes;
   }
 
-  Future<void> _write(Progress at) async {
-    if (at == _written) return;
+  Future<void> _write(Progress at, {bool again = false}) =>
+      _writes = _writes.then((_) => _send(at, again: again));
+
+  Future<void> _send(Progress at, {bool again = false}) async {
+    // A place given since, of the same chapter, has taken its turn.
+    if (_given[at.chapter] != at) return;
+    // A try again that an earlier one, queued before it, has written.
+    if (again && _unwritten[at.chapter]?.$1 != at) return;
     try {
       await client.setProgress(at);
-      _written = at;
-      failed = null;
+      _unwritten.remove(at.chapter);
     } catch (e) {
-      failed = e;
+      // Unless a place given while it was on its way takes its turn.
+      if (_given[at.chapter] == at) _unwritten[at.chapter] = (at, e);
     }
   }
 }

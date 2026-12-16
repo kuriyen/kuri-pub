@@ -270,6 +270,10 @@ abstract class ProgressStore {
   /// Writes what [save] was given and is not written yet.
   Future<void> flush() async {}
 
+  /// Why a place in `work` given to [save] is not written, if one is not:
+  /// it is kept, and tried again at the next [flush].
+  Object? unwrittenIn(Work work) => null;
+
   /// The page (from 1) to open volume `volume` of `work` at, when it is
   /// opened by itself rather than where the person goes on.
   Future<int> pageIn(Work work, int volume) async => 1;
@@ -588,8 +592,15 @@ class Library extends ChangeNotifier {
     return opened;
   }
 
-  /// The reader is left: what it read is written now.
-  Future<void> leave() => progress.flush();
+  /// The reader is left: what it read is written now, and what could not
+  /// be written before is tried again.
+  Future<void> leave() async {
+    await progress.flush();
+    notifyListeners();
+  }
+
+  /// Why where the person stopped in `work` is not kept, if it is not.
+  Object? unwritten(Work work) => progress.unwrittenIn(work);
 
   void showCollection(List<String> path) {
     collection = path;

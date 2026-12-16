@@ -743,7 +743,9 @@ void main() {
     await key(tester, LogicalKeyboardKey.arrowLeft);
     expect(page(0, 2), findsOneWidget);
     await tester.pump(rest);
-    expect(bridge.of('set_progress'), hasLength(1));
+    expect(argsOf(bridge, 'set_progress'), [
+      for (final _ in bridge.of('set_progress')) {'chapter': 1000, 'page': 3},
+    ], reason: 'still read through');
     expect(bridge.progress[1000], 3);
   });
 
@@ -850,6 +852,168 @@ void main() {
     );
   });
 
+  test('a later place in a chapter takes the turn of one that failed to be '
+      'written', () async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 2);
+    await library.leave();
+    expect(library.unwritten(work), isNotNull);
+
+    bridge.fails.remove('set_progress');
+    await library.remember(work, 0, 3);
+    await library.leave();
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+      {'chapter': 1000, 'page': 2},
+    ], reason: 'the older place is not written after the newer');
+    expect(bridge.progress[1000], 2);
+    expect(library.unwritten(work), isNull);
+  });
+
+  testWidgets('a place written late and failing is not kept once a later '
+      'one is given', (tester) async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    final held = bridge.holds['set_progress'] = Completer<void>();
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 2);
+    await tester.pump(rest);
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+    ], reason: 'the pages rested; its write is on its way');
+
+    await library.remember(work, 0, 3);
+    bridge.holds.remove('set_progress');
+    held.complete();
+    await tester.pump();
+    bridge.fails.remove('set_progress');
+    await library.leave();
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+      {'chapter': 1000, 'page': 2},
+    ], reason: 'the earlier place is not tried again after the later');
+    expect(bridge.progress[1000], 2);
+    expect(library.unwritten(work), isNull);
+  });
+
+  testWidgets('a turn back to a place written before is written again', (
+    tester,
+  ) async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    await library.remember(work, 0, 2);
+    await tester.pump(rest);
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 3);
+    await tester.pump(rest);
+    expect(library.unwritten(work), isNotNull);
+
+    bridge.fails.remove('set_progress');
+    await library.remember(work, 0, 2);
+    await library.leave();
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+      {'chapter': 1000, 'page': 2},
+      {'chapter': 1000, 'page': 1},
+    ], reason: 'another device, or the failed write, may have moved it');
+    expect(bridge.progress[1000], 1);
+    expect(library.unwritten(work), isNull);
+  });
+
+  testWidgets('a write on its way that fails once the reader has turned back '
+      'to the place already written leaves nothing unwritten', (tester) async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    await library.remember(work, 0, 2);
+    await tester.pump(rest);
+    final held = bridge.holds['set_progress'] = Completer<void>();
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 3);
+    await tester.pump(rest);
+    await library.remember(work, 0, 2);
+    bridge.holds.remove('set_progress');
+    held.complete();
+    await tester.pump();
+    bridge.fails.remove('set_progress');
+    await library.leave();
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+      {'chapter': 1000, 'page': 2},
+      {'chapter': 1000, 'page': 1},
+    ], reason: 'the turn back is written, whatever the library had');
+    expect(library.unwritten(work), isNull);
+  });
+
+  testWidgets('trying again twice writes the place once', (tester) async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 2);
+    await library.leave();
+    expect(library.unwritten(work), isNotNull);
+
+    bridge.fails.remove('set_progress');
+    final held = bridge.holds['set_progress'] = Completer<void>();
+    final first = library.leave();
+    final second = library.leave();
+    await tester.pump();
+    bridge.holds.remove('set_progress');
+    held.complete();
+    await first;
+    await second;
+    expect(argsOf(bridge, 'set_progress'), [
+      {'chapter': 1000, 'page': 1},
+      {'chapter': 1000, 'page': 1},
+    ], reason: 'the failed write, and one try again');
+    expect(library.unwritten(work), isNull);
+  });
+
+  testWidgets('the reader left waits for a write on its way, and says if it '
+      'failed', (tester) async {
+    final bridge = FakeLibrary();
+    final library = homeOn(bridge);
+    await library.load();
+    final work = await library.open(
+      library.works.firstWhere((w) => w.title == 'Akira'),
+    );
+    final held = bridge.holds['set_progress'] = Completer<void>();
+    bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+    await library.remember(work, 0, 2);
+    await tester.pump(rest);
+    expect(bridge.of('set_progress'), hasLength(1));
+
+    Object? said = 'not left yet';
+    unawaited(library.leave().then((_) => said = library.unwritten(work)));
+    await tester.pump();
+    expect(said, 'not left yet');
+    held.complete();
+    await tester.pump();
+    expect(said, isNotNull);
+    expect(said, isNot('not left yet'));
+  });
+
   group('a refusal is told in words', () {
     testWidgets('a device paired for no one sees the sample, and why', (
       tester,
@@ -900,6 +1064,39 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a place the library fails to write is kept, said on the '
+        'work\'s page, and written once it can be', (tester) async {
+      final bridge = FakeLibrary();
+      final library = homeOn(bridge);
+      await library.load();
+      final work = await library.open(
+        library.works.firstWhere((w) => w.title == 'Akira'),
+      );
+      bridge.fails['set_progress'] = fault('storage', 'kavita said 500');
+      await library.remember(work, 0, 3);
+      await library.leave();
+      expect(bridge.progress.containsKey(1000), isFalse);
+
+      const said =
+          'Where you stopped is not kept yet: '
+          'The library can\'t be reached right now.';
+      final other = library.works.firstWhere((w) => w.title == 'Bone');
+      await show(tester, WorkPage(library: library, work: other));
+      expect(find.text(said), findsNothing, reason: 'not read in this one');
+
+      await show(
+        tester,
+        WorkPage(key: const ValueKey('Akira'), library: library, work: work),
+      );
+      expect(find.text(said), findsOneWidget);
+
+      bridge.fails.remove('set_progress');
+      await tester.tap(find.widgetWithText(TextButton, 'Try again'));
+      await tester.pumpAndSettle();
+      expect(bridge.progress[1000], 2);
+      expect(find.text(said), findsNothing);
     });
 
     testWidgets('more works that fail to come say so, and may be asked '

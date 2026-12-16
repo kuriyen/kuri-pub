@@ -903,6 +903,17 @@ class _WorkView extends StatelessWidget {
                       ),
                   ],
                 ),
+                if (library.unwritten(work) case final why?) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'Where you stopped is not kept yet: ${libraryTrouble(why)}',
+                    style: text.bodySmall?.copyWith(color: wab.hintColor),
+                  ),
+                  TextButton(
+                    onPressed: library.leave,
+                    child: const Text('Try again'),
+                  ),
+                ],
               ],
             );
             return ListView(
