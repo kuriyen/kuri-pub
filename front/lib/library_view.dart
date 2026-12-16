@@ -629,7 +629,7 @@ class BookCover extends StatelessWidget {
           ),
           Text(
             [
-              if (work.multiVolume) '${work.volumes.length} 冊',
+              if (work.multiVolume) partsOf(work),
               if (work.author.isNotEmpty) work.author,
             ].join(' · '),
             maxLines: 1,
@@ -640,6 +640,14 @@ class BookCover extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How many parts `work` is in: a series of the home's library is in
+/// chapters, a work of the depot in volumes.
+String partsOf(Work work) {
+  final n = work.volumes.length;
+  final part = work.series != null ? 'chapter' : 'volume';
+  return '$n ${part}s';
 }
 
 /// A work being read, and where: which volume and page, on which device.
@@ -935,7 +943,10 @@ class _WorkView extends StatelessWidget {
                   ),
                 if (work.multiVolume) ...[
                   const SizedBox(height: 28),
-                  SectionHeader(title: 'Volumes', count: work.volumes.length),
+                  SectionHeader(
+                    title: work.series != null ? 'Chapters' : 'Volumes',
+                    count: work.volumes.length,
+                  ),
                   const SizedBox(height: 8),
                   for (final (n, v) in work.volumes.indexed)
                     ListTile(

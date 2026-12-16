@@ -333,13 +333,17 @@ void main() {
       await type(tester, 'aki');
       await tester.pump(Library.searchAfter);
       await tester.pumpAndSettle();
-      expect(find.text('2 冊'), findsNothing, reason: 'not opened yet');
+      expect(find.text('2 chapters'), findsNothing, reason: 'not opened yet');
       await tester.tap(coverOf('Akira'));
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(shelved(tester), ['Akira']);
-      expect(find.text('2 冊'), findsOneWidget, reason: 'its chapters known');
+      expect(
+        find.text('2 chapters'),
+        findsOneWidget,
+        reason: 'its chapters known',
+      );
       await tester.tap(coverOf('Akira'));
       await tester.pumpAndSettle();
       expect(bridge.of('volumes'), hasLength(1));
