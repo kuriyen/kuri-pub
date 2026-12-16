@@ -4,7 +4,9 @@
 `pub-library` (docs/library.md), where the page's pairing includes it; how
 is in "Reading the home's library" below. Elsewhere they show a sample
 (`lib/sample_library.dart`), and say why. The depot's kinds for books, in
-the section after, are a proposal still; none of that exists yet.
+"What the front needs from the depot", are a proposal only, and none is
+built: the home's library is a library server behind a bridge, and a kind
+is made only if the bridge comes to need a place to keep what it derives.
 
 The page so far keeps a home's game mods: the patch tab, and the depot's
 own view. This adds a library of books, so that the same page replaces a
@@ -193,8 +195,8 @@ needs:
 |---|---|
 | Libraries of a type (comics, manga, books), scanned from folders | Collections, a tree, from each work's meta; one kind of book. The import is a tool on the depot's side. |
 | Series, volumes and chapters | A work and its volumes, in order. No chapters: a scan has pages, not a table of contents. |
-| "On deck", continue reading | Reading, by device. |
-| Progress per user account | Per device; the home's gateway decides who may open the page at all. |
+| "On deck", continue reading | Reading: where the person goes on, from the library; by device in the sample. |
+| Progress per user account | Per person: each person paired is a user of the library server, and the bridge asks for and writes that user's progress. The sample keeps its positions per device, in memory. |
 | An image reader: right to left, two pages, zoom | The reader, with pairing as the book is bound and a direction per work. |
 | A reflowing EPUB reader, its fonts and themes | Left out: there is no text to reflow in a scan. |
 | A continuous vertical strip (webtoon) | Left out for now. |
@@ -207,7 +209,9 @@ needs:
 
 ## What the front needs from the depot
 
-Proposals; the depot side decides and builds them. The front reads only what
+Proposals, none built: the home's library is read through its bridge
+instead (docs/library.md), and these stay a proposal for the day the bridge
+needs somewhere of its own to keep what it derives. The front reads only what
 is here, and the prototype reads its sample through the same
 `Work.fromManifests` the depot's manifests would go through.
 
@@ -282,11 +286,13 @@ gives overrides the volume's. All text, as meta is.
 
 ## Questions that are not technical
 
-1. **Reading away from home.** Pages come through the home's relay wherever
-   the page is paired. Is reading outside the home wanted, with every page
-   passing the relay, or only at home?
-2. **Who reads.** Progress here is per device. Do other people in the home
-   read the same library, so that progress (and perhaps what each may see)
-   should be per person instead?
-3. **Books that are not scans.** Is the library scans only, or should born
-   digital books (EPUB, text) come too? They would need a second reader.
+Answered on 2026-12-14:
+
+1. **Reading away from home**: yes. Pages come through the home's relay
+   wherever the page is paired.
+2. **Who reads**: more than one person. Progress, and what each may see,
+   are per person: each paired key names its person, and the library keeps
+   the rest per person.
+3. **Books that are not scans**: what the home's library server reads, and
+   nothing beyond it. That includes EPUB; the reader here says an EPUB
+   chapter cannot be read here yet.
