@@ -713,17 +713,23 @@ class Library extends ChangeNotifier {
   static String _said(Work w) =>
       [w.title, w.author, w.edition, ...w.collection].join(' ');
 
+  /// The positions in `work` a reader can open: one in a volume the work
+  /// does not have (yet) is not offered.
+  Iterable<Position> _openable(Work work) =>
+      (_positions[work.key] ?? const <Position>[]).where(
+        (p) => p.volume >= 0 && p.volume < work.volumes.length,
+      );
+
   /// This device's position in `work`, if it has read it.
-  Position? here(Work work) => _positions[work.key]
-      ?.where((p) => p.device == progress.device)
-      .firstOrNull;
+  Position? here(Work work) =>
+      _openable(work).where((p) => p.device == progress.device).firstOrNull;
 
   /// The latest position of another device in `work`, when it is later than
   /// this device's: where the person may want to go on from.
   Position? elsewhere(Work work) {
     final mine = here(work);
     Position? best;
-    for (final p in _positions[work.key] ?? const <Position>[]) {
+    for (final p in _openable(work)) {
       if (p.device == progress.device) continue;
       if (best == null || p.at.isAfter(best.at)) best = p;
     }
@@ -737,7 +743,7 @@ class Library extends ChangeNotifier {
     final all = <(Work, Position)>[];
     for (final w in {for (final w in works) w.key: w, ..._known}.values) {
       Position? last;
-      for (final p in _positions[w.key] ?? const <Position>[]) {
+      for (final p in _openable(w)) {
         if (last == null || p.at.isAfter(last.at)) last = p;
       }
       if (last != null) all.add((w, last));

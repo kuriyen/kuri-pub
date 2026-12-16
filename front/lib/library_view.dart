@@ -660,7 +660,8 @@ class _ReadingCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final wab = WabColors.of(context);
     final text = Theme.of(context).textTheme;
-    final volume = work.volumes[at.volume.clamp(0, work.volumes.length - 1)];
+    // The library offers only positions in a volume the work has.
+    final volume = work.volumes[at.volume];
     final elsewhere = at.device != library.progress.device;
     return SizedBox(
       width: 280,

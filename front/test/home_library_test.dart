@@ -441,9 +441,38 @@ void main() {
     await pumpEventQueue();
     await library.remember(work, 1, 5);
     held.complete();
-    await opening;
-    expect(library.here(work)?.volume, 1);
-    expect(library.here(work)?.page, 5);
+    final opened = await opening;
+    expect(library.here(opened)?.volume, 1);
+    expect(library.here(opened)?.page, 5);
+  });
+
+  test('a place in a volume the work does not have is not offered', () async {
+    final at = DateTime.utc(2026, 12, 14);
+    final probe = Library(SampleLibrary(), MemoryProgress());
+    await probe.load();
+    final first = probe.works.first;
+    final library = Library(
+      SampleLibrary(),
+      MemoryProgress(
+        seed: {
+          first.key: [
+            Position(
+              device: 'This browser',
+              volume: first.volumes.length,
+              page: 1,
+              at: at,
+            ),
+            Position(device: 'Phone', volume: -1, page: 1, at: at),
+          ],
+        },
+      ),
+      now: () => at,
+    );
+    await library.load();
+    final work = await library.open(library.works.first);
+    expect(library.here(work), isNull);
+    expect(library.elsewhere(work), isNull);
+    expect(library.reading, isEmpty);
   });
 
   test('an opening stalled before it asks about the want does not undo what '
