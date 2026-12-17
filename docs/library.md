@@ -86,15 +86,27 @@ promote a list only if its title is fit for everyone in the home.
 
 ## Pages
 
-Kavita gives a PDF only whole, and a home's scans run to hundreds of MB, so
-the bridge answers a page of a PDF itself, from the file it fetched once:
+Kavita gives a PDF whole or by range, and a home's scans run to hundreds of
+MB, so the bridge answers a page of a PDF itself:
 
 - **A page that is one JPEG** (what scans mostly are) is that JPEG as the PDF
-  stores it: no decoding, no loss, a few milliseconds.
-- **Any other page is drawn** to a PNG at `page_width` pixels: a scan coded
-  as JBIG2 or JPEG 2000, a JPEG in CMYK, a page with text. The renderer is
-  [hayro](https://github.com/LaurenzV/hayro), pure Rust under MIT or
-  Apache-2.0.
+  stores it: no decoding, no loss. A text object that shows no text, as a
+  scanner's empty text layer, does not change that. In a file of 16 MiB or
+  more not yet fetched, the bridge reads only what leads to that page, by
+  range, as the person: the cross-reference, the page tree down to the page,
+  the page's objects; a MB or so, at most 32 MiB. Only the page is kept.
+- **Any other page is drawn** to a PNG at `page_width` pixels, from the file
+  fetched once whole: a scan coded as JBIG2 or JPEG 2000, a JPEG in CMYK, a
+  page with text. The renderer is [hayro](https://github.com/LaurenzV/hayro),
+  pure Rust under MIT or Apache-2.0. So is a page of a file the range reader
+  does not follow (encrypted, a hybrid cross-reference) or a Kavita that
+  does not answer by range.
+
+Kavita copies a PDF whole into its own cache the first time it is asked for
+any of it, ranges included, and drops the copy after a while. The first page
+of a book Kavita has not opened lately waits for that copy, as long as
+reading the file from where the library is kept takes, whatever the bridge
+asks for; after it, a page by range takes tens of milliseconds.
 
 A page of a comic archive is Kavita's own image, passed on as the archive
 holds it.

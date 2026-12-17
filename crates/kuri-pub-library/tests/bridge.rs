@@ -60,6 +60,18 @@ struct Fake {
     series_3: Option<(&'static str, Vec<u8>)>,
     /// The filter of each list of series asked for.
     filters: Vec<serde_json::Value>,
+    /// Whether it answers a range of a PDF with just that range, as the
+    /// real one does; otherwise it sends the whole file.
+    ranges: bool,
+    /// The bytes it sent in answer to ranges.
+    served: u64,
+    /// The Content-Range of each range it is answering, by the Range asked
+    /// for: ranges are asked for several at once.
+    content_range: BTreeMap<String, String>,
+    /// After this many ranges, it sends half of each and takes its time.
+    slow_after: Option<usize>,
+    /// How many ranges it answered.
+    ranges_answered: usize,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -100,12 +112,25 @@ async fn kavita(fake: Shared) -> String {
                 let mut words = line.split_whitespace();
                 let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
                 let slow = target.starts_with("/api/Reader/pdf") && fake.lock().unwrap().slow;
-                let (status, kind, bytes, cut) =
-                    answer(&fake, method, target, headers.get("authorization"), &body);
-                let location = if status.starts_with("302") {
-                    "Location: /api/elsewhere\r\n"
+                let (status, kind, bytes, cut) = answer(
+                    &fake,
+                    method,
+                    target,
+                    headers.get("authorization"),
+                    headers.get("range"),
+                    &body,
+                );
+                let (slow, location) = if status.starts_with("206") {
+                    let mut f = fake.lock().unwrap();
+                    f.ranges_answered += 1;
+                    let late = f.slow_after.is_some_and(|n| f.ranges_answered > n);
+                    let asked = headers.get("range").cloned().unwrap_or_default();
+                    let range = f.content_range.get(&asked).cloned().unwrap_or_default();
+                    (slow || late, format!("Content-Range: {range}\r\n"))
+                } else if status.starts_with("302") {
+                    (slow, "Location: /api/elsewhere\r\n".to_owned())
                 } else {
-                    ""
+                    (slow, String::new())
                 };
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
@@ -149,6 +174,7 @@ fn answer(
     method: &str,
     target: &str,
     auth: Option<&String>,
+    range: Option<&String>,
     body: &[u8],
 ) -> (&'static str, &'static str, Vec<u8>, bool) {
     let path = target.split('?').next().unwrap_or("");
@@ -169,7 +195,10 @@ fn answer(
         Some(_) => "-",
         None => by_key(q.get("apiKey")),
     };
-    fake.seen.push(format!("{user} {method} {path}"));
+    // A range is noted as one, so that a whole file's fetches are counted
+    // apart.
+    let ranged = if range.is_some() { " range" } else { "" };
+    fake.seen.push(format!("{user} {method} {path}{ranged}"));
     let json = |v: serde_json::Value| {
         (
             "200 OK",
@@ -298,7 +327,19 @@ fn answer(
         ("GET", "/api/Reader/pdf") if ana_may && chapter == PDF_CHAPTER => {
             let cut = fake.break_pdf;
             let pdf = fake.rebuilt.clone().unwrap_or_else(|| fake.pdf.clone());
-            ("200 OK", "application/pdf", pdf, cut)
+            match range
+                .filter(|_| fake.ranges)
+                .and_then(|r| Some((r, span(r, pdf.len())?)))
+            {
+                Some((r, (first, last))) => {
+                    fake.served += (last + 1 - first) as u64;
+                    let value = format!("bytes {first}-{last}/{}", pdf.len());
+                    fake.content_range.insert(r.clone(), value);
+                    let part = pdf[first..=last].to_vec();
+                    ("206 Partial Content", "application/pdf", part, false)
+                }
+                None => ("200 OK", "application/pdf", pdf, cut),
+            }
         }
         ("GET", "/api/Reader/image") if ana_may && chapter == ARCHIVE_CHAPTER => {
             ("200 OK", "image/gif", GIF.to_vec(), false)
@@ -338,6 +379,23 @@ fn answer(
     }
 }
 
+/// The bytes a `Range` header asks for, first and last, in a file of `len`.
+fn span(range: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = range.strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        return Some((len.saturating_sub(n), len - 1));
+    }
+    let first: usize = a.parse().ok()?;
+    let last: usize = if b.is_empty() {
+        len - 1
+    } else {
+        b.parse().ok()?
+    };
+    (first <= last && last < len).then_some((first, last))
+}
+
 /// A small JPEG, as a scan's page would hold one.
 fn jpeg() -> Vec<u8> {
     jpeg_of(0)
@@ -358,6 +416,11 @@ fn jpeg_of(seed: usize) -> Vec<u8> {
 /// A PDF of two pages: the first is `jpeg` and nothing else, the second an
 /// uncompressed image plus a line, which must be drawn.
 fn pdf(jpeg: &[u8]) -> Vec<u8> {
+    pdf_with(jpeg, 0)
+}
+
+/// [`pdf`], with a stream of `filler` bytes after its pages: a big scan.
+fn pdf_with(jpeg: &[u8], filler: usize) -> Vec<u8> {
     let mut flat = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     flat.write_all(&[200u8; 8 * 8 * 3]).unwrap();
     let flat = flat.finish().unwrap();
@@ -397,6 +460,9 @@ fn pdf(jpeg: &[u8]) -> Vec<u8> {
         String::new(),
         b"q 16 0 0 16 0 0 cm /Im1 Do Q 0 0 m 16 16 l S",
     ));
+    if filler > 0 {
+        objects.push(stream(String::new(), &vec![7u8; filler]));
+    }
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (n, o) in objects.iter().enumerate() {
@@ -1172,4 +1238,140 @@ async fn a_series_is_shown_only_if_kavita_answers_with_that_series() {
             .any(|r| r.starts_with("ana POST /api/want-to-read")),
         "nothing is written for a series not shown"
     );
+}
+
+/// A big scan: over the size the bridge reads by range.
+const BIG: usize = 20 << 20;
+
+fn ranges_of(fake: &Shared) -> Vec<String> {
+    seen(fake)
+        .into_iter()
+        .filter(|r| r.ends_with("/api/Reader/pdf range"))
+        .collect()
+}
+
+fn wholes_of(fake: &Shared) -> usize {
+    seen(fake)
+        .iter()
+        .filter(|r| r.ends_with("/api/Reader/pdf"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_big_scans_jpeg_page_comes_by_range_as_its_reader_and_the_file_stays_where_it_is() {
+    let s = setup().await;
+    {
+        let mut f = s.fake.lock().unwrap();
+        f.pdf = pdf_with(&s.jpeg, BIG);
+        f.ranges = true;
+    }
+    let ana = caller(Some("ana"));
+    let page = PageArgs {
+        chapter: PDF_CHAPTER,
+        page: 0,
+    };
+    let got = s.bridge.page(&ana, page.clone()).await.unwrap();
+    assert_eq!(got, Image::Jpeg(s.jpeg.clone()), "as stored");
+    assert_eq!(wholes_of(&s.fake), 0, "the file is not fetched");
+    let ranges = ranges_of(&s.fake);
+    assert!(!ranges.is_empty());
+    assert!(
+        ranges.iter().all(|r| r.starts_with("ana ")),
+        "each range with the reader's own key: {ranges:?}"
+    );
+    let served = s.fake.lock().unwrap().served;
+    assert!(served < 64 << 10, "{served} bytes of a {BIG}-byte file");
+    // Asked again, the page is the one kept.
+    let again = s.bridge.page(&ana, page).await.unwrap();
+    assert_eq!(again, got);
+    assert_eq!(ranges_of(&s.fake).len(), ranges.len(), "nothing read again");
+    assert_eq!(wholes_of(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn a_big_scans_page_that_must_be_drawn_is_drawn_from_the_whole_file() {
+    let s = setup().await;
+    {
+        let mut f = s.fake.lock().unwrap();
+        f.pdf = pdf_with(&s.jpeg, BIG);
+        f.ranges = true;
+    }
+    let ana = caller(Some("ana"));
+    let page = |page| PageArgs {
+        chapter: PDF_CHAPTER,
+        page,
+    };
+    let drawn = s.bridge.page(&ana, page(1)).await.unwrap();
+    assert!(matches!(drawn, Image::Png(_)));
+    assert_eq!(wholes_of(&s.fake), 1);
+    // The file is kept now: the JPEG page comes from it, not by range.
+    let before = ranges_of(&s.fake).len();
+    let first = s.bridge.page(&ana, page(0)).await.unwrap();
+    assert_eq!(first, Image::Jpeg(s.jpeg.clone()));
+    assert_eq!(ranges_of(&s.fake).len(), before);
+    assert_eq!(wholes_of(&s.fake), 1);
+}
+
+#[tokio::test]
+async fn a_kavita_that_sends_the_whole_file_for_a_range_is_read_as_before() {
+    let s = setup().await;
+    s.fake.lock().unwrap().pdf = pdf_with(&s.jpeg, BIG);
+    let ana = caller(Some("ana"));
+    let got = s
+        .bridge
+        .page(
+            &ana,
+            PageArgs {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(got, Image::Jpeg(s.jpeg.clone()));
+    assert_eq!(
+        ranges_of(&s.fake).len(),
+        1,
+        "one range asked, the whole file sent"
+    );
+    assert_eq!(wholes_of(&s.fake), 1);
+}
+
+#[tokio::test]
+async fn a_page_given_up_while_it_is_read_by_range_leaves_nothing() {
+    let s = setup().await;
+    {
+        let mut f = s.fake.lock().unwrap();
+        f.pdf = pdf_with(&s.jpeg, BIG);
+        f.ranges = true;
+        // The tail and the cross-reference come; then it takes its time.
+        f.slow_after = Some(2);
+    }
+    let cache = s._dir.path().join("cache");
+    let listed = |dir: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listed(&cache);
+    let ana = caller(Some("ana"));
+    let given_up = tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        s.bridge.page(
+            &ana,
+            PageArgs {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        ),
+    )
+    .await;
+    assert!(given_up.is_err(), "still reading when given up");
+    assert!(ranges_of(&s.fake).len() > 2, "given up halfway");
+    assert_eq!(listed(&cache), before, "nothing kept");
+    assert_eq!(wholes_of(&s.fake), 0);
+    assert_eq!(s.bridge.fetch_locks(), 0);
 }

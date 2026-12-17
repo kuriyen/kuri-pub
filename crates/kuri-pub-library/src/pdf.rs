@@ -1,8 +1,8 @@
 //! A page of a PDF as an image (docs/library.md, "Pages").
 //!
-//! Kavita gives a PDF only whole, and the home's library is almost all
-//! scans, tens to hundreds of MB each; so the bridge answers a page itself,
-//! from the file it fetched:
+//! The home's library is almost all scans, tens to hundreds of MB each; so
+//! the bridge answers a page itself, from the file it fetched, or from the
+//! page's own objects read by range ([`crate::range`]):
 //!
 //! - **A page that is one JPEG** is that JPEG, as stored: no decoding, no
 //!   loss. That is a page whose content only places one image (`q`, `cm`,
@@ -106,6 +106,15 @@ pub fn page_image_of(data: PdfData, index: u32, width: u32) -> Result<Image, Err
         return Ok(Image::Jpeg(jpeg));
     }
     draw(page, width).map(Image::Png)
+}
+
+/// The JPEG page `index` of a PDF's bytes is, if it is one; nothing is
+/// drawn. Cheap enough to call on the runtime: it reads the page's content
+/// and checks the JPEG's header.
+pub fn page_jpeg_of(data: PdfData, index: u32) -> Option<Vec<u8>> {
+    let pdf = Pdf::new(data).ok()?;
+    let pages = pdf.pages();
+    one_jpeg(pages.get(index as usize)?)
 }
 
 /// The JPEG a page is, if the page is one JPEG and nothing else, shown
@@ -519,6 +528,12 @@ mod tests {
             (
                 "a text object left open",
                 "q 8 0 0 8 0 0 cm /Im0 Do Q BT 0 0 Td",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "a text object begun twice",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT BT ET",
                 "",
                 "/ColorSpace /DeviceRGB",
             ),

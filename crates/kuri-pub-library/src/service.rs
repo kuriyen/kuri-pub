@@ -37,6 +37,7 @@ use crate::cache::Cache;
 use crate::config::Persons;
 use crate::kavita::{self, Kavita, Session};
 use crate::pdf::{self, Image};
+use crate::range::{self, Got, Want};
 
 /// The largest PDF the bridge fetches: past it, a page is refused.
 pub const MAX_PDF: u64 = 2 << 30;
@@ -482,6 +483,26 @@ impl Bridge {
                 .await
                 .map_err(|e| storage(format!("reading the cache: {e}")))?;
             if let Some(image) = Image::sniff(bytes) {
+                return Ok(image);
+            }
+        }
+        // Not fetched whole yet: a page that is one JPEG is read by range,
+        // as the caller, and only that page is kept.
+        if self
+            .cache
+            .get(&format!("pdf-{}-{file}", args.chapter))
+            .is_none()
+        {
+            let source = Ranged {
+                kavita: &self.kavita,
+                session: s,
+                chapter: args.chapter,
+            };
+            if let Some(jpeg) = range::page_jpeg(&source, args.page, range::BUDGET).await {
+                let image = Image::Jpeg(jpeg);
+                if let Err(e) = self.cache.put_bytes(&name, image.bytes()) {
+                    eprintln!("kuri-pub-library: keeping a page: {e}");
+                }
                 return Ok(image);
             }
         }
@@ -1010,4 +1031,25 @@ struct SortOptions {
 struct Pagination {
     current_page: u32,
     total_pages: u32,
+}
+
+/// A chapter's PDF in Kavita, read by range as one person.
+struct Ranged<'a> {
+    kavita: &'a Kavita,
+    session: &'a Session,
+    chapter: i64,
+}
+
+impl range::Source for Ranged<'_> {
+    async fn read(&self, want: Want) -> Option<Got> {
+        self.kavita
+            .range(
+                self.session,
+                "Reader/pdf",
+                &[("chapterId", self.chapter.to_string())],
+                want,
+            )
+            .await
+            .ok()
+    }
 }
