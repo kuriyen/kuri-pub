@@ -404,7 +404,12 @@ class _FetchedPageState extends State<FetchedPage> {
               const _PageNote('This page\'s image cannot be shown here.'),
         );
       }
-      if (got.hasError) return _PageNote(libraryTrouble(got.error!));
+      // An image fetched again is the same page's, the reader keeping a
+      // place for each page: the one shown stays, and no wait is said. A
+      // page asked again after it failed is waited for again, wheel and all.
+      if (got.hasError && got.connectionState == ConnectionState.done) {
+        return _PageNote(libraryTrouble(got.error!));
+      }
       return AspectRatio(
         aspectRatio: 0.68,
         // The wheel stays at the middle whether or not the wait is said

@@ -1227,6 +1227,33 @@ void main() {
       expect(said(tester), FetchedPage.slowNote);
     });
 
+    testWidgets('an image fetched again keeps the page shown, and says '
+        'nothing of a wait', (tester) async {
+      await waitFor(tester, Future.value(onePixel));
+      await tester.pump();
+      expect(find.byType(Image), findsOneWidget);
+      await waitFor(tester, Completer<Uint8List>().future);
+      await tester.pump(FetchedPage.long);
+      expect(find.byType(Image), findsOneWidget);
+      expect(wait, findsNothing);
+    });
+
+    testWidgets('a page asked again after it failed is waited for again', (
+      tester,
+    ) async {
+      final failed = Completer<Uint8List>();
+      await waitFor(tester, failed.future);
+      failed.completeError(fault('storage'));
+      await tester.pump();
+      const trouble = 'The library can\'t be reached right now.';
+      expect(find.text(trouble), findsOneWidget);
+      await waitFor(tester, Completer<Uint8List>().future);
+      expect(find.text(trouble), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(FetchedPage.slow);
+      expect(said(tester), FetchedPage.slowNote);
+    });
+
     testWidgets('the reader left leaves no wait timed', (tester) async {
       final bridge = FakeLibrary()..holdPages = Completer<void>();
       final library = homeOn(bridge);
