@@ -8,7 +8,8 @@
 //!   loss. That is a page whose content only places one image (`q`, `cm`,
 //!   `Do`, `Q`), unrotated, whose image is DCT-coded alone, in RGB or gray,
 //!   with no mask and no decode array: what a browser shows as the PDF
-//!   would.
+//!   would. Text objects that show no text draw nothing and may be there
+//!   too, as a scanner's empty text layer often is.
 //! - **Any other page is drawn**, at the configured width, to a PNG: a scan
 //!   coded as JBIG2 or JPEG 2000, a JPEG in CMYK, a page with text. The
 //!   renderer is hayro, pure Rust under MIT or Apache-2.0: like Kavita, which
@@ -116,6 +117,7 @@ fn one_jpeg(page: &Page<'_>) -> Option<Vec<u8>> {
     let mut ctm = IDENTITY;
     let mut saved = Vec::new();
     let mut drawn = None;
+    let mut in_text = false;
     let mut ops = page.typed_operations();
     while let Some(op) = ops.next() {
         match op {
@@ -125,7 +127,23 @@ fn one_jpeg(page: &Page<'_>) -> Option<Vec<u8>> {
                 let m = [t.0, t.1, t.2, t.3, t.4, t.5].map(|n| n.as_f64());
                 ctm = concat(m, ctm);
             }
-            TypedInstruction::XObject(x) if drawn.is_none() => {
+            // A text object that only sets the text state and moves draws
+            // nothing: no glyph is shown, so neither is a clip made.
+            TypedInstruction::BeginText(_) if !in_text => in_text = true,
+            TypedInstruction::EndText(_) if in_text => in_text = false,
+            TypedInstruction::NextLine(_)
+            | TypedInstruction::NextLineAndSetLeading(_)
+            | TypedInstruction::SetTextMatrix(_)
+            | TypedInstruction::NextLineUsingLeading(_)
+                if in_text => {}
+            TypedInstruction::TextFont(_)
+            | TypedInstruction::CharacterSpacing(_)
+            | TypedInstruction::WordSpacing(_)
+            | TypedInstruction::HorizontalScaling(_)
+            | TypedInstruction::TextLeading(_)
+            | TypedInstruction::TextRenderingMode(_)
+            | TypedInstruction::TextRise(_) => {}
+            TypedInstruction::XObject(x) if drawn.is_none() && !in_text => {
                 if !covers(ctm, page.intersected_crop_box()) {
                     return None;
                 }
@@ -133,6 +151,9 @@ fn one_jpeg(page: &Page<'_>) -> Option<Vec<u8>> {
             }
             _ => return None,
         }
+    }
+    if in_text {
+        return None;
     }
     let (name, ctm) = drawn?;
     let image = page.resources().get_x_object(&name)?;
@@ -429,6 +450,26 @@ mod tests {
             "a scale undone by Q"
         );
         assert_eq!(
+            image(
+                "q q 8 0 0 8 0 0 cm /Im0 Do Q Q q BT 0 8 Td 0 -8 Td ET Q",
+                "",
+                "/ColorSpace /DeviceRGB"
+            ),
+            Image::Jpeg(jpeg()),
+            "and a text object that shows nothing, as a scanner leaves one"
+        );
+        assert_eq!(
+            image(
+                "BT /F1 12 Tf 3 Tr 1 0 0 1 2 2 Tm 2 Tc 3 Tw 90 Tz 14 TL 1 Ts T* 1 1 TD ET 3 Tr PLACE"
+                    .replace("PLACE", PLACE)
+                    .as_str(),
+                "",
+                "/ColorSpace /DeviceRGB"
+            ),
+            Image::Jpeg(jpeg()),
+            "before, and only setting the text state"
+        );
+        assert_eq!(
             image(PLACE, "", "/ColorSpace /DeviceRGB /Filter [/DCTDecode]"),
             Image::Jpeg(jpeg()),
             "a filter array of DCT alone"
@@ -454,6 +495,54 @@ mod tests {
             (
                 "a line too",
                 "q 8 0 0 8 0 0 cm /Im0 Do Q 0 0 m 8 8 l S",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "text shown",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT /F1 12 Tf 0 0 Td (a) Tj ET",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "text shown in an array",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT [(a) 2 (b)] TJ ET",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "text shown on the next line",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT (a) ' ET",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "a text object left open",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT 0 0 Td",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "a text object in a text object",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT BT ET ET",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "a text object ended twice",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q BT ET ET",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "moved outside a text object",
+                "q 8 0 0 8 0 0 cm /Im0 Do Q 0 0 Td",
+                "",
+                "/ColorSpace /DeviceRGB",
+            ),
+            (
+                "the image placed in a text object",
+                "BT q 8 0 0 8 0 0 cm /Im0 Do Q ET",
                 "",
                 "/ColorSpace /DeviceRGB",
             ),
