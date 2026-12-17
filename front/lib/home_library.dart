@@ -10,7 +10,10 @@ import 'package:flutter/material.dart';
 
 import 'library.dart';
 import 'library_client.dart';
+import 'wabisabi/theme/type_scale.dart';
 import 'wabisabi/theme/wab_colors.dart';
+import 'wabisabi/theme/wab_theme.dart';
+import 'wabisabi/tokens/spacing.dart';
 
 /// The works of the home's library: a series is a work, and each of its
 /// chapters is a volume of the reader. Its shelves are the library's own:
@@ -315,15 +318,82 @@ class PersonProgress extends ProgressStore {
 }
 
 /// A page being fetched, then shown: a wheel while it comes, the reason in
-/// words if it does not.
-class FetchedPage extends StatelessWidget {
+/// words if it does not. A page slow to come says why it may be: the first
+/// page of a volume waits for the home to fetch the whole of it from the
+/// library, which for a large scan takes a while.
+class FetchedPage extends StatefulWidget {
   const FetchedPage({super.key, required this.image});
 
   final Future<Uint8List> image;
 
+  /// How long a page is waited for before the wait is explained: past the
+  /// few seconds any page of a volume already fetched takes, so that such a
+  /// page never shows it, and early in the half minute a large scan's first
+  /// page can take.
+  static const slow = Duration(seconds: 4);
+
+  /// How long before the wait is said to be longer than it should be: well
+  /// past the longest a first page has been seen to take.
+  static const long = Duration(seconds: 60);
+
+  static const slowNote =
+      'Fetching this volume from the home\'s library. The first page of a '
+      'large scan can take a while.';
+  static const longNote =
+      'Still fetching after a minute. You can go back and try again in a '
+      'while.';
+
+  @override
+  State<FetchedPage> createState() => _FetchedPageState();
+}
+
+/// How far a wait has gone.
+enum _Wait { short, slow, long }
+
+class _FetchedPageState extends State<FetchedPage> {
+  var _wait = _Wait.short;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _watch();
+  }
+
+  @override
+  void didUpdateWidget(FetchedPage old) {
+    super.didUpdateWidget(old);
+    // Another image is another wait, from its start.
+    if (!identical(old.image, widget.image)) _watch();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  /// Times the wait for the image shown now, until it comes or fails.
+  void _watch() {
+    _timer?.cancel();
+    _wait = _Wait.short;
+    final image = widget.image;
+    _timer = Timer(FetchedPage.slow, () {
+      setState(() => _wait = _Wait.slow);
+      _timer = Timer(FetchedPage.long - FetchedPage.slow, () {
+        setState(() => _wait = _Wait.long);
+      });
+    });
+    image.then<void>((_) => _came(image), onError: (Object _) => _came(image));
+  }
+
+  void _came(Future<Uint8List> image) {
+    if (mounted && identical(image, widget.image)) _timer?.cancel();
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: image,
+    future: widget.image,
     builder: (context, got) {
       if (got.hasData) {
         return Image.memory(
@@ -335,12 +405,49 @@ class FetchedPage extends StatelessWidget {
         );
       }
       if (got.hasError) return _PageNote(libraryTrouble(got.error!));
-      return const AspectRatio(
+      return AspectRatio(
         aspectRatio: 0.68,
-        child: Center(child: CircularProgressIndicator()),
+        // The wheel stays at the middle whether or not the wait is said
+        // beneath it.
+        child: Column(
+          children: [
+            const Spacer(),
+            const CircularProgressIndicator(),
+            Expanded(
+              child: _wait == _Wait.short
+                  ? const SizedBox.shrink()
+                  : _waitNote(context),
+            ),
+          ],
+        ),
       );
     },
   );
+
+  Widget _waitNote(BuildContext context) {
+    final wab = WabTheme.of(context);
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: WAB_PADDING_ALL,
+        child: Semantics(
+          liveRegion: true,
+          child: Text(
+            [
+              FetchedPage.slowNote,
+              if (_wait == _Wait.long) FetchedPage.longNote,
+            ].join(' '),
+            key: const ValueKey('page wait'),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              fontSize: WabType.gloss,
+              color: wab.hintColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _PageNote extends StatelessWidget {

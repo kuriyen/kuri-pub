@@ -1148,4 +1148,111 @@ void main() {
       expect(library.notice, isNull, reason: 'the shelf stays the home\'s');
     });
   });
+
+  group('a page slow to come', () {
+    final wait = find.byKey(const ValueKey('page wait'));
+    String said(WidgetTester tester) => tester.widget<Text>(wait).data!;
+
+    Future<void> waitFor(WidgetTester tester, Future<Uint8List> image) =>
+        tester.pumpWidget(
+          MaterialApp(
+            theme: WabTheme.materialTheme(lightTheme: true),
+            home: Scaffold(
+              body: Center(child: FetchedPage(image: image)),
+            ),
+          ),
+        );
+
+    const moment = Duration(milliseconds: 100);
+
+    testWidgets('says nothing before a while has passed', (tester) async {
+      await waitFor(tester, Completer<Uint8List>().future);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(FetchedPage.slow - moment);
+      expect(wait, findsNothing);
+    });
+
+    testWidgets('says why once a while has passed, and that it is still '
+        'coming once a minute has', (tester) async {
+      await waitFor(tester, Completer<Uint8List>().future);
+      await tester.pump(FetchedPage.slow);
+      expect(said(tester), FetchedPage.slowNote);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      await tester.pump(FetchedPage.long - FetchedPage.slow - moment);
+      expect(said(tester), FetchedPage.slowNote);
+      await tester.pump(moment);
+      expect(said(tester), '${FetchedPage.slowNote} ${FetchedPage.longNote}');
+    });
+
+    testWidgets('the page come takes the place of what was said', (
+      tester,
+    ) async {
+      final image = Completer<Uint8List>();
+      await waitFor(tester, image.future);
+      await tester.pump(FetchedPage.long);
+      expect(wait, findsOneWidget);
+      image.complete(onePixel);
+      await tester.pump();
+      expect(wait, findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(Image), findsOneWidget);
+    });
+
+    testWidgets('a page that comes before a while has passed is not '
+        'disturbed after', (tester) async {
+      final image = Completer<Uint8List>();
+      await waitFor(tester, image.future);
+      await tester.pump(FetchedPage.slow - moment);
+      image.complete(onePixel);
+      await tester.pump();
+      final shown = tester.widget<Image>(find.byType(Image));
+      await tester.pump(FetchedPage.long);
+      expect(
+        tester.widget<Image>(find.byType(Image)),
+        same(shown),
+        reason: 'no wait is timed once the page has come',
+      );
+    });
+
+    testWidgets('another page waited for is a wait from its start', (
+      tester,
+    ) async {
+      await waitFor(tester, Completer<Uint8List>().future);
+      await tester.pump(FetchedPage.long);
+      expect(wait, findsOneWidget);
+      await waitFor(tester, Completer<Uint8List>().future);
+      expect(wait, findsNothing);
+      await tester.pump(FetchedPage.slow);
+      expect(said(tester), FetchedPage.slowNote);
+    });
+
+    testWidgets('the reader left leaves no wait timed', (tester) async {
+      final bridge = FakeLibrary()..holdPages = Completer<void>();
+      final library = homeOn(bridge);
+      await library.load();
+      final work = await library.open(
+        library.works.firstWhere((w) => w.title == 'Akira'),
+      );
+      tester.view.physicalSize = phone;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: WabTheme.materialTheme(lightTheme: true),
+          home: Reader(library: library, work: work),
+        ),
+      );
+      await tester.pump(FetchedPage.slow);
+      expect(
+        find.descendant(of: page(0, 1), matching: wait),
+        findsOneWidget,
+        reason: 'the page in the reader says why it is slow',
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(FetchedPage.long);
+      // A timer still running here fails the test as it ends.
+    });
+  });
 }
