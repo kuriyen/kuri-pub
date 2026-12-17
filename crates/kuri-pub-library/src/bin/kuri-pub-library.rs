@@ -10,7 +10,9 @@
 //! `state`. The first time, leave there `gateway.ticket`, from the gateway's
 //! `pair back-end`: it pairs once, is replaced by the address it gave, and
 //! is removed; so the same command line serves every start, and it names no
-//! host. Put each person in `persons` (mode 0600) before the first start.
+//! host. Before the first start, put an admin's Kavita key in `admin` (mode
+//! 0600), and the bridge makes each person a Kavita user the first time
+//! their device asks; or put each person in `persons` (mode 0600) by hand.
 
 use std::path::Path;
 use std::time::Duration;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use kuri_link::{Node, Registration, Relays};
 use kuri_pub_client::home::{Found, find, keep, used};
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Config};
+use kuri_pub_library::config::{self, Config, Persons};
 use kuri_pub_library::kavita::Kavita;
 use kuri_pub_library::service::Bridge;
 
@@ -38,17 +40,29 @@ async fn run() -> Result<(), String> {
     let config = Config::read(Path::new(&path))?;
     std::fs::create_dir_all(&config.state)
         .map_err(|e| format!("{}: {e}", config.state.display()))?;
-    let persons = config::read_persons(&config.kept("persons"))?;
-    if persons.is_empty() {
+    let persons_file = config.kept("persons");
+    config::clear_unfinished(&persons_file)?;
+    let admin = config::read_admin(&config.kept("admin"))?;
+    let persons = if admin.is_some() && !persons_file.exists() {
+        Persons::new()
+    } else {
+        config::read_persons(&persons_file)?
+    };
+    if persons.is_empty() && admin.is_none() {
         return Err(format!(
-            "{} names no one: the library would refuse every reader",
-            config.kept("persons").display()
+            "{} names no one, and there is no admin key to make anyone with: the library \
+             would refuse every reader",
+            persons_file.display()
         ));
     }
     let names: Vec<String> = persons.keys().map(|p| p.to_string()).collect();
     let kavita = Kavita::new(&config.kavita)?;
     let cache = Cache::open(&config.kept("cache"), config.cache_bytes())?;
-    let bridge = Bridge::new(kavita, persons, cache, config.page_width);
+    let mut bridge = Bridge::new(kavita, persons, cache, config.page_width);
+    let making = admin.is_some();
+    if let Some(admin) = admin {
+        bridge = bridge.making_persons(admin, persons_file);
+    }
     // Kavita's API is not promised stable between its releases: say which
     // one this is. Not reaching it yet is no reason not to start, nor to
     // wait long.
@@ -84,11 +98,20 @@ async fn run() -> Result<(), String> {
         }
     };
     eprintln!(
-        "serving {} as {} through the gateway {}, for {}",
+        "serving {} as {} through the gateway {}, for {}{}",
         kuri_pub::library::APP,
         node.id().fmt_short(),
         gateway.id.fmt_short(),
-        names.join(" "),
+        if names.is_empty() {
+            "no one yet".to_owned()
+        } else {
+            names.join(" ")
+        },
+        if making {
+            ", making each new person a Kavita user"
+        } else {
+            ""
+        },
     );
 
     let mut gateway_at = node.gateway_addr().expect("behind a gateway");

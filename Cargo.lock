@@ -2205,6 +2205,7 @@ dependencies = [
  "ciborium",
  "flate2",
  "futures-util",
+ "getrandom 0.4.3",
  "hayro",
  "jpeg-encoder",
  "kuri-link",

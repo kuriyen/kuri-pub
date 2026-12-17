@@ -49,11 +49,49 @@ pair phone --person NAME`, Kuri Link 0.6.0 or later). The gateway tells the
 bridge whose device is calling, in each request's claims, and the bridge
 believes nothing else: never a name in a request's arguments.
 
-Each person is also a Kavita user, made in Kavita's admin, with the libraries
-they may read and the role `Login`. The bridge calls Kavita with that user's
-API key (in Kavita: the user's settings, "API Key"), so what a person may read
-is what Kavita lets their user read, and their progress, collections and lists
-are their user's.
+Each person is also a Kavita user, with the role `Login`. The bridge calls
+Kavita with that user's API key, so what a person may read is what Kavita
+lets their user read, and their progress, collections and lists are their
+user's.
+
+**Made by the bridge.** Give the bridge one admin's Kavita API key, in
+`admin` in its state, on a line of its own (`chmod 600`, as `persons`). Then
+the first time a device paired for a person the bridge does not know asks
+anything, the bridge makes that person a Kavita user, who may read every
+library the admin may, gives them a key, adds them to `persons`, and answers.
+Adding a reader is then only pairing their device: `pair phone --person
+NAME`. To narrow what someone reads, change their user in Kavita's admin.
+
+- Kavita 0.9.1.4 makes a user by invitation, and answers the invitation's
+  link whether or not it sends an email; the bridge confirms the user with
+  that link's token. It invites them at `NAME@kuri-pub-library.invalid`, a
+  domain that is no one's, so no email reaches anyone, and the email stays
+  that: it is how the bridge knows a user as one it made. Leave addresses
+  in that domain to the bridge. Kavita logs the
+  link, token and all, at its own level "critical"; the token is spent
+  within the same second.
+- The password is random and kept nowhere. The person never signs in to
+  Kavita themselves; an admin who wants them to resets it there.
+- A name Kavita already has, as a user or an invitation, is never taken
+  over: it may be someone else's, or an admin. The device is refused with
+  `no_person`, and that user's key goes into `persons` by hand.
+- If any step fails once the invitation is sent, the bridge deletes the
+  user again, so the next try starts clean; nothing is written to `persons`
+  without a key. A user the bridge invited and never confirmed (it was
+  stopped halfway) is deleted and made again the next time. The bridge
+  deletes no user it did not make, and none it confirmed: that one may hold
+  the person's progress, or be read through another bridge, so it is taken
+  as any other name Kavita has, and so is one an admin renamed. An
+  invitation Kavita refuses takes nothing away. One person is made at a
+  time, and to the end, even if the device that asked has gone. Give one
+  bridge per Kavita the admin key: two making persons at once could still
+  cross each other.
+
+**By hand.** The bridge reads `persons` when it starts, so change it by hand
+only while the bridge is stopped. Without `admin`, put each person in
+`persons` yourself: make
+their user in Kavita's admin with the libraries they may read and the role
+`Login`, and copy their API key (the user's settings, "API Key").
 
 The keys are in `persons` in the bridge's state, one person a line:
 
@@ -63,10 +101,11 @@ ana      0123abcd-…
 bo       4567ef01-…
 ```
 
-It is the most valuable secret the bridge keeps. The bridge starts only if
-the file is its own user's and no one else may open it (`chmod 600`). It
-never writes a key to a log, an error or a reply, and no device ever holds a
-Kavita key, token or password.
+`persons` and `admin` are the most valuable secrets the bridge keeps. The
+bridge starts only if each is its own user's and no one else may open it
+(`chmod 600`), and only if it names someone or it has `admin`. It never
+writes a key to a log, an error or a reply, and no device ever holds a Kavita
+key, token or password.
 
 ### What a person sees of others' books
 
@@ -136,8 +175,8 @@ cache_mib = 4096                   # optional, default 4096
 page_width = 1600                  # optional, default 1600
 ```
 
-The bridge keeps its key, the gateway's address, `persons` and the cache in
-`state`. The first time, leave a back-end ticket from the gateway there as
+The bridge keeps its key, the gateway's address, `admin`, `persons` and the
+cache in `state`. The first time, leave a back-end ticket from the gateway there as
 `gateway.ticket` (`kuri-link-gateway pair back-end`): it pairs once, is
 replaced by the gateway's address, and is removed.
 

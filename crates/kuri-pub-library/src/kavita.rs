@@ -40,6 +40,17 @@ impl ApiKey {
     pub fn new(key: impl Into<String>) -> ApiKey {
         ApiKey(key.into())
     }
+
+    /// The key itself, for the one place that writes it down.
+    pub(crate) fn secret(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the key can be written into `persons` as a word of its own:
+    /// nothing in it could end it, or start another line or a comment.
+    pub fn fits(&self) -> bool {
+        self.0.len() >= 16 && self.0.bytes().all(|b| b.is_ascii_graphic() && b != b'#')
+    }
 }
 
 impl fmt::Debug for ApiKey {
@@ -74,6 +85,66 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Why a person's Kavita user was not made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MakeError {
+    /// Kavita already has a user by that name, or one invited under it. The
+    /// bridge never takes over a user it did not make: it may be someone
+    /// else's, or an admin.
+    Taken,
+    /// A step failed; anything made before it was taken away again, as far
+    /// as Kavita let it be.
+    Failed(Error),
+}
+
+impl fmt::Display for MakeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MakeError::Taken => f.write_str("the library's server already has a user by this name"),
+            MakeError::Failed(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MakeError {}
+
+/// A user as the admin's list shows them.
+#[derive(Deserialize, PartialEq)]
+struct Member {
+    username: Option<String>,
+    email: Option<String>,
+}
+
+/// The email the bridge gives a user it makes for `name`: in a domain that
+/// is no one's (RFC 2606), so it is never a person's own, and marks the
+/// user as the bridge's.
+pub fn marker(name: &str) -> String {
+    format!("{name}@kuri-pub-library.invalid")
+}
+
+/// The name of the key the bridge makes for a person.
+pub const KEY_NAME: &str = "kuri-pub-library";
+
+/// A password no one is told: the person never signs in to Kavita
+/// themselves, and an admin who wants them to resets it there.
+fn throwaway_password() -> Result<String, Error> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Error::Unexpected(format!("no randomness for a password: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The confirmation token in an invite's link, as Kavita encoded it there.
+fn invite_token(link: &str) -> Option<String> {
+    let url = reqwest::Url::parse(link)
+        .or_else(|_| reqwest::Url::parse("http://kavita/")?.join(link))
+        .ok()?;
+    url.query_pairs()
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.into_owned())
+        .filter(|t| !t.is_empty())
+}
 
 /// A reqwest error as text, without the URL it was for.
 fn clean(e: reqwest::Error) -> String {
@@ -242,6 +313,230 @@ impl Kavita {
                 .bearer_auth(token)
         })
         .await
+    }
+
+    /// Makes `name` a Kavita user who may read every library `admin` may,
+    /// with the role `Login` and a key named [`KEY_NAME`], as `admin` (an
+    /// admin's session). `keep` is given the key before this returns, to
+    /// write it down; if it fails, or any step after Kavita took the
+    /// invitation does, the user is deleted again, so a later try starts
+    /// clean.
+    ///
+    /// Kavita 0.9.1.4 makes a user by invitation, and answers the link,
+    /// whose token confirms the user with a name and password of the
+    /// bridge's choosing. The bridge invites the user at
+    /// [`marker`]`(name)`, and the email stays that: it is how the bridge
+    /// knows a user as one it made. It deletes no other user, and of its
+    /// own only one still invited and never confirmed, or the one this
+    /// call confirmed. One it made and confirmed before may hold a person's
+    /// progress, or be read through another bridge, so it is
+    /// [`MakeError::Taken`], as any other user is.
+    pub async fn make_user(
+        &self,
+        admin: &Session,
+        name: &str,
+        keep: impl FnOnce(&ApiKey) -> Result<(), String>,
+    ) -> Result<ApiKey, MakeError> {
+        let mark = marker(name);
+        let is =
+            |n: &Option<String>, v: &str| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(v));
+        for (member, pending) in self.members(admin).await.map_err(MakeError::Failed)? {
+            if is(&member.email, &mark) && pending {
+                // Invited by a bridge that stopped before confirming it.
+                self.delete_member(admin, member)
+                    .await
+                    .map_err(MakeError::Failed)?;
+            } else if is(&member.username, name)
+                || is(&member.email, name)
+                || is(&member.email, &mark)
+            {
+                return Err(MakeError::Taken);
+            }
+        }
+        #[derive(Deserialize)]
+        struct Lib {
+            id: i64,
+        }
+        let libraries: Vec<Lib> = self
+            .get(admin, "Library/libraries", &[])
+            .await
+            .map_err(MakeError::Failed)?;
+        let invite = serde_json::json!({
+            "email": mark,
+            "roles": ["Login"],
+            "libraries": libraries.iter().map(|l| l.id).collect::<Vec<_>>(),
+            "ageRestriction": { "ageRating": -1, "includeUnknowns": true },
+        });
+        let reply = match self.post(admin, "Account/invite", &[], &invite).await {
+            Ok(reply) => reply,
+            // Lost on the way: Kavita may or may not have taken it.
+            Err(e @ Error::Unreachable(_)) => {
+                return Err(self.undo(admin, name, &mark, false, e).await);
+            }
+            // A server's error: Kavita may have saved it before failing,
+            // or something between may have failed after it did.
+            Err(Error::Unexpected(status)) if status.starts_with('5') => {
+                return Err(self
+                    .undo(admin, name, &mark, false, Error::Unexpected(status))
+                    .await);
+            }
+            // Refused: nothing of this call's was made, and the user
+            // Kavita has at that address, if any, is not this call's.
+            Err(e) => return Err(MakeError::Failed(e)),
+        };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Invited {
+            email_link: String,
+        }
+        let token = match reply.json::<Invited>().await {
+            Ok(invited) => invite_token(&invited.email_link)
+                .ok_or_else(|| Error::Unexpected("an invitation with no token".into())),
+            Err(e) => Err(Error::Unexpected(clean(e))),
+        };
+        let token = match token {
+            Ok(token) => token,
+            Err(e) => return Err(self.undo(admin, name, &mark, false, e).await),
+        };
+        // Once confirmation is asked, the user under `name` is this call's,
+        // whatever comes back: only this call holds the token.
+        let made = async {
+            let user = self.confirm(name, &mark, &token).await?;
+            let key = self.new_key(&user).await?;
+            keep(&key).map_err(Error::Unexpected)?;
+            Ok(key)
+        }
+        .await;
+        match made {
+            Ok(key) => Ok(key),
+            Err(e) => Err(self.undo(admin, name, &mark, true, e).await),
+        }
+    }
+
+    /// Takes away what a failed call made: the user invited at `mark` and
+    /// never confirmed, and the one confirmed under `name` at `mark` if
+    /// this call `confirmed` it. Says `failed` as the reason.
+    async fn undo(
+        &self,
+        admin: &Session,
+        name: &str,
+        mark: &str,
+        confirmed: bool,
+        failed: Error,
+    ) -> MakeError {
+        let is =
+            |n: &Option<String>, v: &str| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(v));
+        let undone: Result<(), Error> = async {
+            for (member, pending) in self.members(admin).await? {
+                let ours = is(&member.email, mark)
+                    && (pending || (confirmed && is(&member.username, name)));
+                if ours {
+                    self.delete_member(admin, member).await?;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(undo) = undone {
+            eprintln!(
+                "kuri-pub-library: making {name} failed ({failed}), and so did deleting \
+                 the half-made user ({undo})"
+            );
+        }
+        MakeError::Failed(failed)
+    }
+
+    /// Every user, pending ones too, as `admin` sees them, each with
+    /// whether they are still only invited. The pending ones are read
+    /// first: one confirmed between the two reads is then seen confirmed.
+    async fn members(&self, admin: &Session) -> Result<Vec<(Member, bool)>, Error> {
+        let all: Vec<Member> = self
+            .get(admin, "Users", &[("includePending", "true".into())])
+            .await?;
+        let confirmed: Vec<Member> = self
+            .get(admin, "Users", &[("includePending", "false".into())])
+            .await?;
+        Ok(all
+            .into_iter()
+            .map(|m| {
+                // By name alone: a confirmed user's email may change
+                // between the reads, and their name is then still theirs.
+                let pending = !confirmed.iter().any(|c| match (&c.username, &m.username) {
+                    // As Kavita knows a name: in any case.
+                    (Some(c), Some(m)) => c.eq_ignore_ascii_case(m),
+                    _ => false,
+                });
+                (m, pending)
+            })
+            .collect())
+    }
+
+    /// Deletes `member`, as `admin`.
+    async fn delete_member(&self, admin: &Session, member: Member) -> Result<(), Error> {
+        let username = member
+            .username
+            .ok_or_else(|| Error::Unexpected("a user with no name".into()))?;
+        self.delete_user(admin, &username).await
+    }
+
+    /// Confirms the user invited at `mark` under `name`; their token.
+    async fn confirm(&self, name: &str, mark: &str, token: &str) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Confirmed {
+            token: String,
+        }
+        let reply = self
+            .http
+            .post(self.url("Account/confirm-email"))
+            .json(&serde_json::json!({
+                "email": mark,
+                "username": name,
+                "token": token,
+                "password": throwaway_password()?,
+            }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let user: Confirmed = checked(reply)?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        Ok(user.token)
+    }
+
+    /// A new key named [`KEY_NAME`] for the user whose token `user` is.
+    async fn new_key(&self, user: &str) -> Result<ApiKey, Error> {
+        #[derive(Deserialize)]
+        struct Made {
+            key: String,
+        }
+        let reply = self
+            .http
+            .post(self.url("Account/create-auth-key"))
+            .bearer_auth(user)
+            .json(&serde_json::json!({ "name": KEY_NAME, "keyLength": 32 }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let made: Made = checked(reply)?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        // Whether it can be written down is for `keep` to say.
+        Ok(ApiKey::new(made.key))
+    }
+
+    /// Deletes the user `name`, as `admin`.
+    async fn delete_user(&self, admin: &Session, name: &str) -> Result<(), Error> {
+        let url = self.url("Users/delete-user");
+        self.send(admin, |token| {
+            self.http
+                .delete(&url)
+                .query(&[("username", name)])
+                .bearer_auth(token)
+        })
+        .await
+        .map(drop)
     }
 
     /// The version of Kavita, as `session` is told it.

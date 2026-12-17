@@ -4,8 +4,10 @@
 //! **Who.** The caller's person is what the gateway says in the claims
 //! (a gateway pairs a device for a person), and nothing else: never a
 //! request's arguments. A device
-//! paired for no one, or for a person with no key here, is refused with
-//! [`Code::NoPerson`].
+//! paired for no one is refused with [`Code::NoPerson`]. A person with no
+//! key here is made a Kavita user first, when the bridge has an admin's key
+//! ([`Bridge::making_persons`]); without one, or when Kavita already has a
+//! user by that name, they are refused with [`Code::NoPerson`] too.
 //!
 //! **What they may read** is Kavita's to say, for every request: each is
 //! made to Kavita as the person. A page is no exception, though its file may
@@ -20,6 +22,7 @@
 //! caller as a fault, and the stream then carries only the image.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
@@ -31,13 +34,46 @@ use kuri_pub::library::{
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::Cache;
-use crate::config::Persons;
-use crate::kavita::{self, Kavita, Session};
+use crate::config::{self, Persons};
+use crate::kavita::{self, ApiKey, Kavita, MakeError, Session};
 use crate::pdf::{self, Image};
 use crate::range::{self, Got, Want};
+
+/// Makes `person` a Kavita user, keeps their key and adds their session;
+/// one person at a time, so two first requests make one user.
+async fn make(
+    kavita: Kavita,
+    maker: Arc<Maker>,
+    sessions: Arc<RwLock<BTreeMap<Person, Arc<Session>>>>,
+    person: Person,
+) -> Result<Arc<Session>, MakeError> {
+    let _one = maker.one_at_a_time.lock().await;
+    if let Some(s) = sessions.read().await.get(&person) {
+        return Ok(s.clone());
+    }
+    let key = kavita
+        .make_user(&maker.admin, person.as_str(), |key| {
+            config::add_person(&maker.persons, &person, key)
+        })
+        .await?;
+    eprintln!("kuri-pub-library: made {person} a reader in Kavita");
+    let session = Arc::new(Session::new(key));
+    sessions.write().await.insert(person, session.clone());
+    Ok(session)
+}
+
+/// What the bridge needs to make a person a Kavita user.
+struct Maker {
+    /// An admin's session.
+    admin: Session,
+    /// The persons file, where a person made is added.
+    persons: PathBuf,
+    /// Held while a person is made.
+    one_at_a_time: Mutex<()>,
+}
 
 /// The largest PDF the bridge fetches: past it, a page is refused.
 pub const MAX_PDF: u64 = 2 << 30;
@@ -47,7 +83,9 @@ pub const MAX_IMAGE: u64 = 64 << 20;
 /// The bridge.
 pub struct Bridge {
     kavita: Kavita,
-    sessions: BTreeMap<Person, Session>,
+    sessions: Arc<RwLock<BTreeMap<Person, Arc<Session>>>>,
+    /// How a person with no key is made one, if the bridge may.
+    maker: Option<Arc<Maker>>,
     cache: Cache,
     width: u32,
     /// One fetch of a chapter's PDF at a time.
@@ -60,36 +98,82 @@ impl Bridge {
     pub fn new(kavita: Kavita, persons: Persons, cache: Cache, width: u32) -> Bridge {
         let sessions = persons
             .into_iter()
-            .map(|(person, key)| (person, Session::new(key)))
+            .map(|(person, key)| (person, Arc::new(Session::new(key))))
             .collect();
         Bridge {
             kavita,
-            sessions,
+            sessions: Arc::new(RwLock::new(sessions)),
+            maker: None,
             cache,
             width,
             fetching: FetchLocks::default(),
         }
     }
 
-    /// The session of the caller's person.
-    fn session(&self, caller: &Caller) -> Result<&Session, Fault> {
+    /// Lets the bridge make a Kavita user for a person it has no key for,
+    /// as the admin whose key `admin` is, and add them to the persons file
+    /// at `persons`.
+    pub fn making_persons(mut self, admin: ApiKey, persons: PathBuf) -> Bridge {
+        self.maker = Some(Arc::new(Maker {
+            admin: Session::new(admin),
+            persons,
+            one_at_a_time: Mutex::new(()),
+        }));
+        self
+    }
+
+    /// The session of the caller's person: made for them first, if they
+    /// have none and the bridge may make one.
+    async fn session(&self, caller: &Caller) -> Result<Arc<Session>, Fault> {
         let person = caller.person().ok_or_else(|| {
             Fault::new(
                 Code::NoPerson,
                 "this device is no one's: pair it for a person to read the library",
             )
         })?;
-        self.sessions.get(&person).ok_or_else(|| {
+        if let Some(s) = self.sessions.read().await.get(&person) {
+            return Ok(s.clone());
+        }
+        let no_place = || {
             Fault::new(
                 Code::NoPerson,
                 format!("{person} has no place in the library"),
             )
+        };
+        let maker = self.maker.clone().ok_or_else(no_place)?;
+        // Made on a task of its own, so a caller that gives up does not
+        // leave a user half-made: it goes on to the end, kept or undone.
+        let made = tokio::spawn(make(
+            self.kavita.clone(),
+            maker,
+            self.sessions.clone(),
+            person.clone(),
+        ))
+        .await
+        .map_err(|e| storage(format!("making {person} a place in the library: {e}")))?;
+        made.map_err(|e| match e {
+            MakeError::Taken => Fault::new(
+                Code::NoPerson,
+                format!(
+                    "{person} has no place in the library, and its server already has a \
+                     user by that name: that user's key goes into the bridge's persons \
+                     by hand"
+                ),
+            ),
+            MakeError::Failed(kavita::Error::Refused) => Fault::new(
+                Code::NoPerson,
+                format!(
+                    "{person} has no place in the library, and the library's server does \
+                     not take the bridge's admin key to make one"
+                ),
+            ),
+            MakeError::Failed(e) => storage(format!("making {person} a place in the library: {e}")),
         })
     }
 
     /// The libraries the caller may read.
     pub async fn libraries(&self, caller: &Caller) -> Result<Vec<Library>, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let found: Vec<KLibrary> = self
             .kavita
             .get(s, "Library/libraries", &[])
@@ -106,7 +190,7 @@ impl Bridge {
 
     /// A page of the series the caller may read.
     pub async fn series(&self, caller: &Caller, args: SeriesArgs) -> Result<SeriesPage, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let only = |field, id: Option<i64>| {
             id.map(|id| Statement {
                 comparison: 0,
@@ -127,7 +211,7 @@ impl Bridge {
 
     /// One page of the series the caller wants to read.
     pub async fn want_to_read(&self, caller: &Caller, args: Paging) -> Result<SeriesPage, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         self.series_page(s, "want-to-read/v2", Vec::new(), args.page, args.per_page)
             .await
     }
@@ -136,7 +220,7 @@ impl Bridge {
     /// takes a series its user cannot see onto the list without a word, so
     /// the bridge asks for the series as the caller first.
     pub async fn want(&self, caller: &Caller, args: WantArgs) -> Result<(), Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         self.shown(s, args.series).await?;
         let path = if args.want {
             "want-to-read/add-series"
@@ -154,7 +238,7 @@ impl Bridge {
     /// series on the list after its user loses sight of it, so the bridge
     /// asks for the series as the caller first, as [`Self::want`] does.
     pub async fn wanted(&self, caller: &Caller, args: WantedArgs) -> Result<bool, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         self.shown(s, args.series).await?;
         self.kavita
             .get(s, "want-to-read", &[("seriesId", args.series.to_string())])
@@ -200,7 +284,7 @@ impl Bridge {
 
     /// The series whose names hold a text, as the caller may read them.
     pub async fn search(&self, caller: &Caller, args: SearchArgs) -> Result<Vec<Found>, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let query = args.query.trim();
         if query.is_empty() || query.chars().count() > library::MAX_QUERY {
             return Err(Fault::new(
@@ -234,7 +318,7 @@ impl Bridge {
 
     /// The collections the caller may see.
     pub async fn collections(&self, caller: &Caller) -> Result<Vec<Collection>, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let found: Vec<KCollection> = self.kavita.get(s, "Collection", &[]).await.map_err(fault)?;
         Ok(found
             .into_iter()
@@ -252,7 +336,7 @@ impl Bridge {
         caller: &Caller,
         args: Paging,
     ) -> Result<ReadingListPage, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let (page, per_page) = paging(args.page, args.per_page);
         let query = [
             ("PageNumber", page.to_string()),
@@ -286,7 +370,7 @@ impl Bridge {
         caller: &Caller,
         args: ReadingListArgs,
     ) -> Result<Vec<ListItem>, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let mut found: Vec<KListItem> = self
             .kavita
             .get(
@@ -358,7 +442,7 @@ impl Bridge {
 
     /// A series' volumes and chapters, as the caller may read them.
     pub async fn volumes(&self, caller: &Caller, args: VolumesArgs) -> Result<Vec<Volume>, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let found: Vec<KVolume> = self
             .kavita
             .get(
@@ -384,7 +468,7 @@ impl Bridge {
 
     /// Where the caller is in a chapter.
     pub async fn progress(&self, caller: &Caller, args: ChapterArgs) -> Result<Progress, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let found: KProgress = self
             .kavita
             .get(
@@ -402,7 +486,7 @@ impl Bridge {
 
     /// Records where the caller is in a chapter.
     pub async fn set_progress(&self, caller: &Caller, args: Progress) -> Result<(), Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let info = self.chapter_info(s, args.chapter).await?;
         // Kavita counts pages read, so the chapter's own count is a place
         // too: read through.
@@ -425,7 +509,7 @@ impl Bridge {
 
     /// The chapter of a series the caller reads next.
     pub async fn continue_at(&self, caller: &Caller, args: ContinueArgs) -> Result<Chapter, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let found: KChapter = self
             .kavita
             .get(
@@ -441,7 +525,7 @@ impl Bridge {
     /// A page's image, for the caller. Kavita is asked for the chapter as
     /// the caller first, every time, cache or not.
     pub async fn page(&self, caller: &Caller, args: PageArgs) -> Result<Image, Fault> {
-        let s = self.session(caller)?;
+        let s = &*self.session(caller).await?;
         let info = self.chapter_info(s, args.chapter).await?;
         if args.page >= count(info.pages) {
             return Err(past_the_end(args.page, info.pages));
@@ -568,10 +652,13 @@ impl Bridge {
     /// Kavita's version, asked as any one person; logged if it is not the
     /// one the bridge is tested with.
     pub async fn check_version(&self) -> Result<String, Fault> {
-        let Some(s) = self.sessions.values().next() else {
-            return Err(Fault::new(Code::NoPerson, "no person has a key"));
-        };
-        let version = self.kavita.version(s).await.map_err(fault)?;
+        let any = self.sessions.read().await.values().next().cloned();
+        let version = match (&any, &self.maker) {
+            (Some(s), _) => self.kavita.version(s).await,
+            (None, Some(maker)) => self.kavita.version(&maker.admin).await,
+            (None, None) => return Err(Fault::new(Code::NoPerson, "no person has a key")),
+        }
+        .map_err(fault)?;
         if version != kavita::TESTED_VERSION {
             eprintln!(
                 "kuri-pub-library: Kavita is {version}; the bridge is tested with {}",
