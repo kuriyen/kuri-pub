@@ -10,6 +10,7 @@ import 'package:kuri_link/kuri_link.dart'
 
 import 'builder.dart';
 import 'depot.dart';
+import 'download.dart';
 import 'home.dart';
 
 /// A version picked for delivery.
@@ -201,6 +202,9 @@ class Front extends ChangeNotifier {
   List<VersionEntry> versions = [];
   String? versionsNext;
   Manifest? detail;
+
+  /// The files of apps downloaded to this device, or on their way.
+  final downloads = Downloads();
 
   /// Picked versions, by manifest digest, in the order picked.
   final Map<Digest, Pick> selected = {};

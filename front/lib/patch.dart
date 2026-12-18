@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'depot.dart';
+import 'download.dart';
+import 'download_view.dart';
 import 'front.dart' show size;
 import 'main.dart' show when;
 import 'nexus.dart';
@@ -37,10 +39,19 @@ const _pictureRatio = 16 / 9;
 const _captionHeight = 62.0;
 
 class PatchTab extends StatefulWidget {
-  const PatchTab({super.key, required this.shelf, required this.hooks});
+  const PatchTab({
+    super.key,
+    required this.shelf,
+    required this.hooks,
+    this.downloads,
+  });
 
   final Shelf shelf;
   final PatchHooks hooks;
+
+  /// Where an app's files are downloaded to this device; with none, an
+  /// app offers no download.
+  final Downloads? downloads;
 
   @override
   State<PatchTab> createState() => _PatchTabState();
@@ -69,7 +80,12 @@ class _PatchTabState extends State<PatchTab> {
 
   void _open(Item i) => showDialog<void>(
     context: context,
-    builder: (_) => ItemDialog(shelf: shelf, item: i, hooks: widget.hooks),
+    builder: (_) => ItemDialog(
+      shelf: shelf,
+      item: i,
+      hooks: widget.hooks,
+      downloads: widget.downloads,
+    ),
   );
 
   @override
@@ -1062,11 +1078,13 @@ class ItemDialog extends StatefulWidget {
     required this.shelf,
     required this.item,
     required this.hooks,
+    this.downloads,
   });
 
   final Shelf shelf;
   final Item item;
   final PatchHooks hooks;
+  final Downloads? downloads;
 
   @override
   State<ItemDialog> createState() => _ItemDialogState();
@@ -1235,6 +1253,16 @@ class _ItemDialogState extends State<ItemDialog> {
                 padding: EdgeInsets.fromLTRB(pad, 16, pad, 8),
                 child: title,
               ),
+              if (widget.downloads case final downloads?
+                  when offersDownload(item.manifest))
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 8, pad, 0),
+                  child: AppFiles(
+                    manifest: item.manifest,
+                    downloads: downloads,
+                    depot: shelf.depot,
+                  ),
+                ),
               if (isList) ..._loadOrder(context, members, pad, narrow),
               if (isList && shelf.managerKindFor(item) == null)
                 Padding(

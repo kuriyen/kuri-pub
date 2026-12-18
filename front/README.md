@@ -118,6 +118,21 @@ or `.rar` is not read in the page, and a page paired without `has`, `put`
 and `publish` cannot publish: either way the tab says so, and gives the
 `kuri-pub-upload` command that does it from home.
 
+## Downloading an app to this device
+
+A version of an app (kind `app`, or `app.` and a second segment, such as
+`app.android`) shows its `meta` facts and, for each file, **Download**, in
+the depot's view and in the patch tab's Apps. The page fetches the file's
+blob over `get` (the contract, §3) through the same pairing, into one buffer
+the size its manifest lists, hashing it as it comes. A stream that ends or
+breaks short is asked again from where it stopped (`offset`); one that
+brings nothing more while the file is short, or bytes that do not hash to
+the manifest's digest, end the download with the reason shown, and nothing
+is saved. A checked file is handed to the browser as a download under the
+last segment of its path; an `.apk` is named as an Android package, so a
+phone offers to install it. A file is held whole before it is saved, so
+files over 512 MiB are delivered to the share instead (`lib/download.dart`).
+
 ## The library
 
 **Library**, beside **Patch** and **Depot**, is a library of books and a

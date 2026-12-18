@@ -85,9 +85,13 @@ class Page<T> {
 }
 
 class FileEntry {
-  const FileEntry(this.path, this.size);
+  const FileEntry(this.path, this.size, this.digest);
   final String path;
   final int size;
+
+  /// Its blob's digest: what `get` is asked for, and what the bytes that
+  /// come must hash to.
+  final Digest digest;
 }
 
 class Dep {
@@ -236,7 +240,11 @@ class Depot {
       digest: Digest.of(r['digest']),
       files: [
         for (final f in (m['files'] as List).cast<Map>())
-          FileEntry(f['path'] as String, cborInt(f['size'])),
+          FileEntry(
+            f['path'] as String,
+            cborInt(f['size']),
+            Digest.of(f['digest']),
+          ),
       ],
       deps: [
         for (final d in ((m['deps'] ?? const []) as List).cast<Map>())
@@ -361,6 +369,27 @@ class Depot {
       throw DepotFault(error['code'] as String, error['detail'] as String);
     }
     return r['stored'] as bool;
+  }
+
+  /// Opens `get` on the blob `digest`, from byte `offset` on: the stream
+  /// carries its bytes to the end, then ends. A reply has no length, so a
+  /// stream cut short ends as a whole one does: the caller compares what
+  /// came with the size it knows, and asks again from where it stopped.
+  Future<LinkStream> openGet(Digest digest, {int offset = 0}) async {
+    try {
+      return await client.open(
+        method: 'get',
+        argsCbor: cbor.encode(
+          CborValue({
+            'digest': digest.toWire(),
+            if (offset > 0) 'offset': offset,
+          }),
+        ),
+      );
+    } on LinkError catch (e) {
+      if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);
+      rethrow;
+    }
   }
 
   /// Publishes `manifest`, a map as the contract writes it (section 2):

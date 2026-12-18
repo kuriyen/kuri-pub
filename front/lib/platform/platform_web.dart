@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 
 import 'package:kuri_link/kuri_link.dart';
 import 'package:web/web.dart' as web;
@@ -315,4 +316,30 @@ Future<PickedArchive?> pickArchive() async {
     final buffer = await file.arrayBuffer().toDart;
     return buffer.toDart.asUint8List();
   });
+}
+
+/// How long an object URL handed to a download stays valid: the browser
+/// reads the file from it once the download starts, which on a phone may
+/// wait for the person to confirm it.
+const _keepObjectUrl = Duration(minutes: 1);
+
+/// Saves `bytes` as the browser saves a download: a Blob, and a link to it
+/// with `download` set to `name`, clicked. The Blob holds the bytes from
+/// then on, so the page drops its own; the Blob goes once its URL is
+/// revoked.
+void saveFile(String name, Uint8List bytes, String type) {
+  final blob = web.Blob(
+    <web.BlobPart>[bytes.toJS].toJS,
+    web.BlobPropertyBag(type: type),
+  );
+  final url = web.URL.createObjectURL(blob);
+  final a = web.HTMLAnchorElement()
+    ..href = url
+    ..download = name
+    ..rel = 'noopener';
+  a.style.display = 'none';
+  web.document.body?.append(a);
+  a.click();
+  a.remove();
+  Timer(_keepObjectUrl, () => web.URL.revokeObjectURL(url));
 }

@@ -1,7 +1,10 @@
 // What differs by platform: where the ticket comes from, how Kuri Link's
 // library is loaded, what the server says the app is, reloading, the
-// harness's hooks, and reaching Nexus, links and files for the patch tab. The web is the one platform so far; `platform_web.dart`
-// replaces this file there.
+// harness's hooks, reaching Nexus, links and files for the patch tab, and
+// saving a downloaded file. The web is the one platform so far;
+// `platform_web.dart` replaces this file there.
+
+import 'dart:typed_data';
 
 import 'package:kuri_link/kuri_link.dart' show ExternalLibrary;
 
@@ -55,3 +58,7 @@ void openLink(Uri url) {}
 
 /// Asks the person for an archive on their machine; null if they chose none.
 Future<PickedArchive?> pickArchive() async => null;
+
+/// Saves `bytes` on this device as a file `name` of media type `type`.
+void saveFile(String name, Uint8List bytes, String type) =>
+    throw UnsupportedError('saving files is for the web build, so far');

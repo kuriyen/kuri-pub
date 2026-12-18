@@ -39,6 +39,17 @@ class MemoryDepot implements LinkClient {
   /// What each delivery placed, `kind/name/version`, in order.
   final List<String> delivered = [];
 
+  /// The `offset` of each `get`, in order (0 where none was sent).
+  final List<int> gets = [];
+
+  /// When set, each `get` stream carries at most this many bytes, then
+  /// ends as a whole one does: a stream cut short through a facade.
+  int? getCutsAfter;
+
+  /// When set, each `get` stream breaks after this many bytes: reading on
+  /// fails as a reset stream does.
+  int? getBreaksAfter;
+
   static String hexOf(List<int> bytes) => sha256.convert(bytes).toString();
 
   static Map<String, String> digestOf(Map<String, Object?> manifest) => {
@@ -273,11 +284,27 @@ class MemoryDepot implements LinkClient {
     if (denied.contains(method)) {
       throw LinkError(fault: FaultCode.denied, message: 'not granted');
     }
-    if (method != 'put') {
-      throw LinkError(fault: FaultCode.methodNotFound, message: method);
-    }
     final a = cbor.decode(argsCbor).toObject() as Map;
-    return _Put(this, (a['digest'] as Map)['hex'] as String, a['size'] as int);
+    switch (method) {
+      case 'put':
+        return _Put(
+          this,
+          (a['digest'] as Map)['hex'] as String,
+          a['size'] as int,
+        );
+      case 'get':
+        final hex = (a['digest'] as Map)['hex'] as String;
+        final offset = (a['offset'] ?? 0) as int;
+        gets.add(offset);
+        final blob = blobs[hex] ?? _fault('not_found', hex);
+        if (offset > blob.length) _fault('bad_range', '$offset');
+        return _Get(
+          Uint8List.sublistView(blob, offset),
+          cutAfter: getCutsAfter,
+          breakAfter: getBreaksAfter,
+        );
+    }
+    throw LinkError(fault: FaultCode.methodNotFound, message: method);
   }
 
   @override
@@ -324,6 +351,41 @@ class _Put implements LinkStream {
     _reply = Uint8List(0);
     return r;
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+/// A `get`: the blob's bytes from the offset asked, in chunks of 64 KiB,
+/// then end-of-stream; cut short or broken where the depot says.
+class _Get implements LinkStream {
+  _Get(this.bytes, {this.cutAfter, this.breakAfter});
+
+  final Uint8List bytes;
+  final int? cutAfter;
+  final int? breakAfter;
+  int _at = 0;
+
+  @override
+  Future<Uint8List> read({required int max}) async {
+    final broken = breakAfter;
+    if (broken != null && _at >= broken) {
+      throw const LinkError(message: 'the stream was reset');
+    }
+    final end = [
+      bytes.length,
+      _at + (max < 1 << 16 ? max : 1 << 16),
+      ?cutAfter,
+      ?breakAfter,
+    ].reduce((a, b) => a < b ? a : b);
+    final out = Uint8List.fromList(Uint8List.sublistView(bytes, _at, end));
+    _at = end;
+    return out;
+  }
+
+  @override
+  Future<void> finish() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

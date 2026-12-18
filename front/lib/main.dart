@@ -9,6 +9,8 @@ import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:kuri_link/kuri_link.dart' show KuriLinkLib;
 
 import 'depot.dart';
+import 'download.dart';
+import 'download_view.dart';
 import 'front.dart';
 import 'home_library.dart';
 import 'library.dart';
@@ -29,6 +31,7 @@ Future<void> main() async {
     ..serving = readServing
     ..markReopen = markReopen
     ..takeReopen = takeReopen;
+  front.downloads.save = saveFile;
   runApp(KuriPub(front: front, libraryFor: (_) => homeLibrary(front)));
   unawaited(loadFullKai());
   final ready = () async {
@@ -154,6 +157,7 @@ class _KuriPubState extends State<KuriPub> {
       () => PatchTab(
         shelf: _shelf ??= widget.shelfFor(front.depot),
         hooks: widget.hooks,
+        downloads: front.downloads,
       ),
     ),
     _Place(
@@ -480,16 +484,28 @@ class Versions extends StatelessWidget {
             onPressed: () => front.showVersions(front.name!, more: true),
             child: const Text('More'),
           ),
-        if (detail != null) Detail(manifest: detail),
+        if (detail != null)
+          Detail(
+            manifest: detail,
+            downloads: front.downloads,
+            depot: front.depot,
+          ),
       ],
     );
   }
 }
 
 class Detail extends StatelessWidget {
-  const Detail({super.key, required this.manifest});
+  const Detail({
+    super.key,
+    required this.manifest,
+    required this.downloads,
+    required this.depot,
+  });
 
   final Manifest manifest;
+  final Downloads downloads;
+  final Depot depot;
 
   @override
   Widget build(BuildContext context) {
@@ -506,27 +522,30 @@ class Detail extends StatelessWidget {
                 : '${m.files.length} file${m.files.length == 1 ? '' : 's'}',
           ),
           const SizedBox(height: 8),
-          Table(
-            columnWidths: const {1: IntrinsicColumnWidth()},
-            children: [
-              if (m.isList)
-                for (final d in m.deps)
-                  TableRow(
-                    children: [
-                      Text('${d.kind} ${d.name}'),
-                      Text(d.req, style: muted),
-                    ],
-                  )
-              else
-                for (final f in m.files)
-                  TableRow(
-                    children: [
-                      Text(f.path),
-                      Text(size(f.size), style: muted),
-                    ],
-                  ),
-            ],
-          ),
+          if (offersDownload(m))
+            AppFiles(manifest: m, downloads: downloads, depot: depot)
+          else
+            Table(
+              columnWidths: const {1: IntrinsicColumnWidth()},
+              children: [
+                if (m.isList)
+                  for (final d in m.deps)
+                    TableRow(
+                      children: [
+                        Text('${d.kind} ${d.name}'),
+                        Text(d.req, style: muted),
+                      ],
+                    )
+                else
+                  for (final f in m.files)
+                    TableRow(
+                      children: [
+                        Text(f.path),
+                        Text(size(f.size), style: muted),
+                      ],
+                    ),
+              ],
+            ),
         ],
       ),
     );
