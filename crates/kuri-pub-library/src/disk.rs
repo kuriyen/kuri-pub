@@ -40,6 +40,23 @@ pub struct Disk {
     /// Whether every file must be on a read-only mount: always, but in
     /// tests.
     read_only: bool,
+    /// Run before [`Disk::still`] checks a file: in tests, to change it
+    /// between the read and the check.
+    before_still: Hook,
+}
+
+/// A test's hook, or none.
+#[derive(Default)]
+struct Hook(Option<Box<dyn Fn() + Send + Sync>>);
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Hook(…)"
+        } else {
+            "Hook(none)"
+        })
+    }
 }
 
 /// Why a file was not read from disk. The caller reads through Kavita.
@@ -103,7 +120,18 @@ impl Disk {
             root,
             kavita: kavita.to_path_buf(),
             read_only: false,
+            before_still: Hook::default(),
         })
+    }
+
+    /// Runs `hook` each time before [`Disk::still`] checks a file: for
+    /// tests, which change the file between the read and the check.
+    #[doc(hidden)]
+    pub fn before_still(self, hook: impl Fn() + Send + Sync + 'static) -> Disk {
+        Disk {
+            before_still: Hook(Some(Box::new(hook))),
+            ..self
+        }
     }
 
     /// The names under the mount's root of the file Kavita has at `path`,
@@ -132,6 +160,9 @@ impl Disk {
     /// when opened: unchanged, and still the one the path leads to, so a
     /// directory on the way swapped for another is seen too.
     pub fn still(&self, path: &str, file: &OnDisk) -> bool {
+        if let Some(hook) = &self.before_still.0 {
+            hook();
+        }
         file.unchanged() && self.file(path).is_ok_and(|now| now.seen == file.seen)
     }
 

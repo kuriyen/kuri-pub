@@ -1403,6 +1403,15 @@ async fn a_page_given_up_while_it_is_read_by_range_leaves_nothing() {
 /// A bridge with the library mounted at `mount`, which Kavita has at
 /// `/media`, its chapter 7 there as `/media/Scans/樣書.pdf`.
 async fn on_disk(pdf: Vec<u8>) -> (Setup, std::path::PathBuf) {
+    on_disk_with(pdf, None).await
+}
+
+/// As [`on_disk`], running `before_check` on the mount after each page is
+/// drawn from disk and before the file is checked again.
+async fn on_disk_with(
+    pdf: Vec<u8>,
+    before_check: Option<fn(&Path)>,
+) -> (Setup, std::path::PathBuf) {
     let jpeg = jpeg();
     let fake = Arc::new(Mutex::new(Fake {
         pdf: pdf.clone(),
@@ -1415,7 +1424,11 @@ async fn on_disk(pdf: Vec<u8>) -> (Setup, std::path::PathBuf) {
     std::fs::create_dir_all(mount.join("Scans")).unwrap();
     std::fs::write(mount.join("Scans/樣書.pdf"), &pdf).unwrap();
     let cache = Cache::open(&dir.path().join("cache"), 1 << 30).unwrap();
-    let disk = Disk::open_writable(&mount, Path::new("/media")).unwrap();
+    let mut disk = Disk::open_writable(&mount, Path::new("/media")).unwrap();
+    if let Some(change) = before_check {
+        let at = mount.clone();
+        disk = disk.before_still(move || change(&at));
+    }
     let bridge = Bridge::new(Kavita::new(&at).unwrap(), persons(), cache, 64).reading_disk(disk);
     let s = Setup {
         bridge,
@@ -1453,6 +1466,50 @@ async fn with_the_library_mounted_a_page_is_read_from_disk_and_kavita_sends_no_f
             paths_of(&s.fake),
             ["ana GET /api/Series/chapter"; 2],
             "{size}: the path asked as the reader, for each page"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_file_changed_after_its_page_is_drawn_is_read_through_kavita_instead() {
+    for size in [0, BIG] {
+        let jpeg = jpeg();
+        let grow: fn(&Path) = |mount| {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(mount.join("Scans/樣書.pdf"))
+                .unwrap();
+            f.write_all(b"%% written to while it was read\n").unwrap();
+        };
+        let on_disk = pdf_with(&jpeg, size);
+        let (s, _mount) = on_disk_with(on_disk.clone(), Some(grow)).await;
+        // Kavita's copy shows another picture, so the page says where it
+        // came from; its listed size stays the file's on disk, so the disk
+        // is read first.
+        let kavitas = jpeg_of(1);
+        {
+            let mut fake = s.fake.lock().unwrap();
+            fake.pdf = pdf_with(&kavitas, size);
+            fake.file_bytes = Some(on_disk.len() as u64);
+        }
+        let ana = caller(Some("ana"));
+        let page = s
+            .bridge
+            .page(
+                &ana,
+                PageArgs {
+                    chapter: PDF_CHAPTER,
+                    page: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(jpeg, kavitas);
+        assert_eq!(page, Image::Jpeg(kavitas), "{size}: the page, from Kavita");
+        assert!(
+            wholes_of(&s.fake) + ranges_of(&s.fake).len() > 0,
+            "{size}: the page drawn from disk was thrown away and Kavita asked"
         );
     }
 }
