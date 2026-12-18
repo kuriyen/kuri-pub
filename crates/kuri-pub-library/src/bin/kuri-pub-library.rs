@@ -21,6 +21,7 @@ use kuri_link::{Node, Registration, Relays};
 use kuri_pub_client::home::{Found, find, keep, used};
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::{self, Config, Persons};
+use kuri_pub_library::disk::Disk;
 use kuri_pub_library::kavita::Kavita;
 use kuri_pub_library::service::Bridge;
 
@@ -72,6 +73,15 @@ async fn run() -> Result<(), String> {
             ));
         };
         bridge = bridge.making_persons(admin, persons_file, readers);
+    }
+    if let Some(at) = &config.disk {
+        // Mounted so that the bridge can write nothing there, or not used.
+        let disk = Disk::open(&at.mount, &at.kavita)?;
+        eprintln!(
+            "kuri-pub-library: reading PDFs from {}, read-only",
+            at.mount.display()
+        );
+        bridge = bridge.reading_disk(disk);
     }
     // Kavita's API is not promised stable between its releases: say which
     // one this is. Not reaching it yet is no reason not to start, nor to

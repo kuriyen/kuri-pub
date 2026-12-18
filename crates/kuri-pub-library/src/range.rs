@@ -28,7 +28,9 @@
 //! What it saves is the bridge's own fetch of the whole file, and the room
 //! to keep it. Kavita itself still copies the whole file into its own cache
 //! on the first request for any of it, so the first page of a book Kavita
-//! has not opened lately waits for that copy either way.
+//! has not opened lately waits for that copy either way, unless the source
+//! is the library's own mount ([`crate::disk`]). From there, a page that
+//! is not one JPEG is drawn from the one-page PDF ([`one_page`]) too.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -86,9 +88,22 @@ pub trait Source: Sync {
 /// The JPEG page `index` (from 0) is, read by range from `source`, if the
 /// page is one JPEG and this reader follows the file; `None` otherwise.
 pub async fn page_jpeg<S: Source>(source: &S, index: u32, budget: u64) -> Option<Vec<u8>> {
+    let mini = one_page(source, index, budget, SMALLEST).await?;
+    pdf::page_jpeg_of(mini.into(), 0)
+}
+
+/// Page `index` (from 0), read by range from `source`, as a PDF of that one
+/// page, if this reader follows the file and it is `smallest` bytes or
+/// more; `None` otherwise. The page is drawn from it as from the whole.
+pub async fn one_page<S: Source>(
+    source: &S,
+    index: u32,
+    budget: u64,
+    smallest: u64,
+) -> Option<Vec<u8>> {
     let tail = source.read(Want::Last(TAIL)).await?;
     let total = tail.total;
-    if total < SMALLEST || tail.bytes.is_empty() || tail.bytes.len() as u64 > total {
+    if total < smallest || tail.bytes.is_empty() || tail.bytes.len() as u64 > total {
         return None;
     }
     let file = File {
@@ -106,8 +121,7 @@ pub async fn page_jpeg<S: Source>(source: &S, index: u32, budget: u64) -> Option
     let trailer = file.cross_reference(start).await?;
     let found = file.find_page(trailer.root, index).await?;
     let wanted = file.closure(&found).await?;
-    let mini = file.one_page_pdf(&found, &wanted)?;
-    pdf::page_jpeg_of(mini.into(), 0)
+    file.one_page_pdf(&found, &wanted)
 }
 
 /// Where an object is, by the cross-reference.

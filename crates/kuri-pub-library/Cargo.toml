@@ -15,6 +15,9 @@ kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.6.0" }
 ciborium = "0.2.2"
 hayro = "0.10"
 memmap2 = "0.9"
+# Opening a file one name at a time from a directory handle, following no
+# link; already in the tree (tempfile).
+rustix = { version = "1", features = ["fs"] }
 # reqwest comes with rustls but no crypto provider (the features iroh asks
 # for); the bridge installs ring, which the tree already has.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

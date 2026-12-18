@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Person, Service, Value};
@@ -19,6 +20,7 @@ use kuri_pub::library::{
 };
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::Persons;
+use kuri_pub_library::disk::Disk;
 use kuri_pub_library::kavita::{ApiKey, Kavita};
 use kuri_pub_library::pdf::Image;
 use kuri_pub_library::service::Bridge;
@@ -72,6 +74,14 @@ struct Fake {
     slow_after: Option<usize>,
     /// How many ranges it answered.
     ranges_answered: usize,
+    /// Where it says chapter 7's file is, and its size if not the PDF's
+    /// (`u64::MAX`: none given).
+    file_path: String,
+    file_bytes: Option<u64>,
+    /// The format it says chapter 7's file is, if not a PDF's.
+    file_format: Option<i32>,
+    /// Whether it says no to anyone asking where chapter 7's file is.
+    path_refused: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -319,6 +329,20 @@ fn answer(
                 "volumeId": 5, "seriesId": series, "libraryId": 1,
                 "pages": pages, "seriesFormat": format, "fileName": file,
                 "seriesName": null, "chapterNumber": "-100000", "volumeNumber": "-100000"
+            }))
+        }
+        ("GET", "/api/Series/chapter")
+            if ana_may && chapter == PDF_CHAPTER && !fake.path_refused =>
+        {
+            // u64::MAX stands for none given.
+            let bytes = match fake.file_bytes.unwrap_or(fake.pdf.len() as u64) {
+                u64::MAX => serde_json::Value::Null,
+                n => n.into(),
+            };
+            json(serde_json::json!({
+                "id": PDF_CHAPTER, "pages": 2,
+                "files": [{ "id": 1, "filePath": fake.file_path, "bytes": bytes,
+                            "format": fake.file_format.unwrap_or(4), "extension": ".pdf" }]
             }))
         }
         ("GET", "/api/Reader/pdf") if fake.redirect => {
@@ -1374,4 +1398,145 @@ async fn a_page_given_up_while_it_is_read_by_range_leaves_nothing() {
     assert_eq!(listed(&cache), before, "nothing kept");
     assert_eq!(wholes_of(&s.fake), 0);
     assert_eq!(s.bridge.fetch_locks(), 0);
+}
+
+/// A bridge with the library mounted at `mount`, which Kavita has at
+/// `/media`, its chapter 7 there as `/media/Scans/樣書.pdf`.
+async fn on_disk(pdf: Vec<u8>) -> (Setup, std::path::PathBuf) {
+    let jpeg = jpeg();
+    let fake = Arc::new(Mutex::new(Fake {
+        pdf: pdf.clone(),
+        file_path: "/media/Scans/樣書.pdf".into(),
+        ..Fake::default()
+    }));
+    let at = kavita(fake.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mount = dir.path().join("library");
+    std::fs::create_dir_all(mount.join("Scans")).unwrap();
+    std::fs::write(mount.join("Scans/樣書.pdf"), &pdf).unwrap();
+    let cache = Cache::open(&dir.path().join("cache"), 1 << 30).unwrap();
+    let disk = Disk::open_writable(&mount, Path::new("/media")).unwrap();
+    let bridge = Bridge::new(Kavita::new(&at).unwrap(), persons(), cache, 64).reading_disk(disk);
+    let s = Setup {
+        bridge,
+        fake,
+        jpeg,
+        _dir: dir,
+    };
+    (s, mount)
+}
+
+fn paths_of(fake: &Shared) -> Vec<String> {
+    seen(fake)
+        .into_iter()
+        .filter(|r| r.ends_with("/api/Series/chapter"))
+        .collect()
+}
+
+#[tokio::test]
+async fn with_the_library_mounted_a_page_is_read_from_disk_and_kavita_sends_no_file() {
+    for size in [0, BIG] {
+        let jpeg = jpeg();
+        let (s, _mount) = on_disk(pdf_with(&jpeg, size)).await;
+        let ana = caller(Some("ana"));
+        let page = |page| PageArgs {
+            chapter: PDF_CHAPTER,
+            page,
+        };
+        let first = s.bridge.page(&ana, page(0)).await.unwrap();
+        assert_eq!(first, Image::Jpeg(jpeg.clone()), "{size}: as stored");
+        let second = s.bridge.page(&ana, page(1)).await.unwrap();
+        assert!(matches!(second, Image::Png(_)), "{size}: drawn");
+        assert_eq!(wholes_of(&s.fake), 0, "{size}: no file fetched");
+        assert!(ranges_of(&s.fake).is_empty(), "{size}: nor any range");
+        assert_eq!(
+            paths_of(&s.fake),
+            ["ana GET /api/Series/chapter"; 2],
+            "{size}: the path asked as the reader, for each page"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_path_is_asked_for_every_page_not_kept() {
+    let (s, _mount) = on_disk(pdf(&jpeg())).await;
+    let ana = caller(Some("ana"));
+    for page in [0, 1] {
+        let args = PageArgs {
+            chapter: PDF_CHAPTER,
+            page,
+        };
+        s.bridge.page(&ana, args).await.unwrap();
+    }
+    // A page kept in the cache needs no file, and asks no path; every page
+    // drawn asked its own.
+    assert_eq!(paths_of(&s.fake).len(), 2);
+}
+
+#[tokio::test]
+async fn a_reader_kavita_refuses_the_path_is_refused_and_nothing_is_read() {
+    let (s, mount) = on_disk(pdf(&jpeg())).await;
+    s.fake.lock().unwrap().path_refused = true;
+    // Were the disk read, the page would come from this.
+    std::fs::write(mount.join("Scans/樣書.pdf"), b"not a pdf").unwrap();
+    let ana = caller(Some("ana"));
+    let e = s
+        .bridge
+        .page(
+            &ana,
+            PageArgs {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    assert_eq!(wholes_of(&s.fake), 0, "no way round Kavita's no");
+}
+
+/// A change to the test's Kavita or to the mount.
+type Change = fn(&mut Fake, &Path);
+
+#[tokio::test]
+async fn a_file_the_disk_cannot_give_as_kavita_has_it_is_read_through_kavita() {
+    let cases: [(&str, Change); 7] = [
+        ("not a PDF", |f, _| f.file_format = Some(1)),
+        ("no size given", |f, _| f.file_bytes = Some(u64::MAX)),
+        ("outside Kavita's root", |f, _| {
+            f.file_path = "/elsewhere/Scans/樣書.pdf".into()
+        }),
+        ("up and out", |f, _| {
+            f.file_path = "/media/../樣書.pdf".into()
+        }),
+        ("another size", |f, _| {
+            f.file_bytes = Some(f.pdf.len() as u64 + 1)
+        }),
+        ("not there", |f, _| {
+            f.file_path = "/media/Scans/無.pdf".into()
+        }),
+        ("a link", |f, mount| {
+            std::os::unix::fs::symlink(mount.join("Scans/樣書.pdf"), mount.join("Scans/鏈.pdf"))
+                .unwrap();
+            f.file_path = "/media/Scans/鏈.pdf".into();
+        }),
+    ];
+    for (case, change) in cases {
+        let jpeg = jpeg();
+        let (s, mount) = on_disk(pdf(&jpeg)).await;
+        change(&mut s.fake.lock().unwrap(), &mount);
+        let got = s
+            .bridge
+            .page(
+                &caller(Some("ana")),
+                PageArgs {
+                    chapter: PDF_CHAPTER,
+                    page: 0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(got, Image::Jpeg(jpeg), "{case}");
+        assert_eq!(wholes_of(&s.fake), 1, "{case}: through Kavita");
+    }
 }

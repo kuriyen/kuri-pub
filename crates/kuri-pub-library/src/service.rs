@@ -38,6 +38,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::Cache;
 use crate::config::{self, Persons, Readers};
+use crate::disk::Disk;
 use crate::kavita::{self, ApiKey, Kavita, MakeError, Session};
 use crate::pdf::{self, Image};
 use crate::range::{self, Got, Want};
@@ -100,6 +101,8 @@ pub struct Bridge {
     width: u32,
     /// One fetch of a chapter's PDF at a time.
     fetching: FetchLocks,
+    /// The library, mounted read-only, if it is.
+    disk: Option<Arc<Disk>>,
 }
 
 impl Bridge {
@@ -117,7 +120,15 @@ impl Bridge {
             cache,
             width,
             fetching: FetchLocks::default(),
+            disk: None,
         }
+    }
+
+    /// Lets the bridge read a PDF's pages from `disk`, the library mounted
+    /// read-only, where Kavita gives a person the file's path.
+    pub fn reading_disk(mut self, disk: Disk) -> Bridge {
+        self.disk = Some(Arc::new(disk));
+        self
     }
 
     /// Lets the bridge make a Kavita user for a person it has no key for,
@@ -602,13 +613,22 @@ impl Bridge {
                 return Ok(image);
             }
         }
-        // Not fetched whole yet: a page that is one JPEG is read by range,
-        // as the caller, and only that page is kept.
+        // Not fetched whole yet: the page is read from disk, if the library
+        // is mounted, or a page that is one JPEG by range, as the caller;
+        // only that page is kept.
         if self
             .cache
             .get(&format!("pdf-{}-{file}", args.chapter))
             .is_none()
         {
+            if let Some(disk) = self.disk.clone()
+                && let Some(image) = self.page_from_disk(disk, s, &args).await?
+            {
+                if let Err(e) = self.cache.put_bytes(&name, image.bytes()) {
+                    eprintln!("kuri-pub-library: keeping a page: {e}");
+                }
+                return Ok(image);
+            }
             let source = Ranged {
                 kavita: &self.kavita,
                 session: s,
@@ -635,6 +655,88 @@ impl Bridge {
             eprintln!("kuri-pub-library: keeping a page: {e}");
         }
         Ok(image)
+    }
+
+    /// Page `args.page` of a PDF chapter, read from the library's mount, if
+    /// Kavita, asked as `s` now, gives the chapter's file and it can be read
+    /// there whole and unchanged; `None` if not, and the caller reads
+    /// through Kavita. Kavita refusing `s` the chapter is the error it is.
+    async fn page_from_disk(
+        &self,
+        disk: Arc<Disk>,
+        s: &Session,
+        args: &PageArgs,
+    ) -> Result<Option<Image>, Fault> {
+        let chapter: serde_json::Value = self
+            .kavita
+            .get(
+                s,
+                "Series/chapter",
+                &[("chapterId", args.chapter.to_string())],
+            )
+            .await
+            .map_err(fault)?;
+        let skip = |why: &dyn std::fmt::Display| {
+            eprintln!(
+                "kuri-pub-library: chapter {} not read from disk, {why}: through Kavita",
+                args.chapter
+            );
+            Ok(None)
+        };
+        // Kavita said yes; an answer the bridge cannot use is no reason to
+        // fail the page, which Kavita can still give.
+        let Ok(chapter) = serde_json::from_value::<KFiles>(chapter) else {
+            return skip(&"Kavita's answer names no file the bridge can use");
+        };
+        let [file] = chapter.files.as_slice() else {
+            return skip(&"Kavita gives not one file for it");
+        };
+        if file.format != PDF_FORMAT {
+            return skip(&"Kavita's file for it is not a PDF");
+        }
+        // Opening walks the mount, which may stall: off the runtime.
+        let path = file.file_path.clone();
+        let opened = {
+            let disk = disk.clone();
+            tokio::task::spawn_blocking(move || disk.file(&path)).await
+        };
+        let on = match opened {
+            Ok(Ok(on)) => on,
+            Ok(Err(e)) => return skip(&e),
+            Err(e) => return skip(&e),
+        };
+        if on.size() != file.bytes {
+            return skip(&"the file is not the size Kavita has for it");
+        }
+        let (index, width) = (args.page, self.width);
+        let drawn = if on.size() < range::SMALLEST {
+            // Small: read whole into memory, and drawn from there.
+            let whole = on.clone();
+            tokio::task::spawn_blocking(move || {
+                let bytes = whole.read(0, whole.size()).map_err(|e| e.to_string())?;
+                pdf::page_image_of(bytes.into(), index, width).map_err(|e| e.to_string())
+            })
+            .await
+        } else {
+            let Some(mini) = range::one_page(&on, index, range::BUDGET, 0).await else {
+                return skip(&"the range reader does not follow the file");
+            };
+            tokio::task::spawn_blocking(move || {
+                pdf::page_image_of(mini.into(), 0, width).map_err(|e| e.to_string())
+            })
+            .await
+        };
+        let image = match drawn {
+            Ok(Ok(image)) => image,
+            Ok(Err(e)) => return skip(&e),
+            Err(e) => return skip(&e),
+        };
+        let path = file.file_path.clone();
+        let still = tokio::task::spawn_blocking(move || disk.still(&path, &on)).await;
+        if !matches!(still, Ok(true)) {
+            return skip(&"the file changed while it was read");
+        }
+        Ok(Some(image))
     }
 
     /// A chapter's PDF from the cache, open; fetched as `s` if it is not
@@ -1143,6 +1245,24 @@ struct Statement {
 struct SortOptions {
     sort_field: i32,
     is_ascending: bool,
+}
+
+/// Kavita's `MangaFormat` for a PDF.
+const PDF_FORMAT: i32 = 4;
+
+/// What Kavita gives of a chapter's files.
+#[derive(Deserialize)]
+struct KFiles {
+    #[serde(default)]
+    files: Vec<KDiskFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KDiskFile {
+    file_path: String,
+    bytes: u64,
+    format: i32,
 }
 
 #[derive(Deserialize)]

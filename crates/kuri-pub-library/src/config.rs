@@ -27,6 +27,14 @@
 //! # no rating are shown to them.
 //! minor_age_rating = 2
 //! minor_include_unknowns = true
+//!
+//! # Optional: the library mounted read-only on the bridge's host, for
+//! # reading a PDF's pages without Kavita copying the file whole first.
+//! [disk]
+//! # Where Kavita has the library, as its paths start.
+//! kavita = "/media"
+//! # Where the bridge has the same library mounted, read-only.
+//! mount = "/library"
 //! ```
 //!
 //! The persons are the file `persons` in the state: one line each, a
@@ -81,6 +89,19 @@ pub struct Config {
     /// Who sees what when the bridge makes a person a Kavita user.
     #[serde(default)]
     pub readers: Option<Readers>,
+    /// The library, mounted read-only for the bridge.
+    #[serde(default)]
+    pub disk: Option<DiskConfig>,
+}
+
+/// Where the library is mounted for the bridge, and where Kavita has it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskConfig {
+    /// Where Kavita has the library: the start of the paths it gives.
+    pub kavita: PathBuf,
+    /// Where the bridge has the same library mounted, read-only.
+    pub mount: PathBuf,
 }
 
 /// The highest age rating Kavita knows (X18+).
@@ -193,6 +214,21 @@ impl Config {
         }
         if let Some(readers) = &config.readers {
             readers.check()?;
+        }
+        if let Some(disk) = &config.disk {
+            for (name, path) in [("kavita", &disk.kavita), ("mount", &disk.mount)] {
+                let plain = path.components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::RootDir | std::path::Component::Normal(_)
+                    )
+                });
+                if !path.is_absolute() || !plain {
+                    return Err(format!(
+                        "disk.{name} must be an absolute path of plain names"
+                    ));
+                }
+            }
         }
         Ok(config)
     }
@@ -450,6 +486,27 @@ mod tests {
                 .readers,
             None
         );
+    }
+
+    #[test]
+    fn the_disk_table_names_two_absolute_plain_paths() {
+        let base = "kavita = \"k\"\nstate = \"/s\"\n[disk]\n";
+        let disk = Config::parse(&format!(
+            "{base}kavita = \"/media\"\nmount = \"/library\"\n"
+        ))
+        .unwrap()
+        .disk
+        .unwrap();
+        assert_eq!(disk.kavita, Path::new("/media"));
+        assert_eq!(disk.mount, Path::new("/library"));
+        for bad in [
+            "kavita = \"media\"\nmount = \"/library\"\n",
+            "kavita = \"/media\"\nmount = \"/library/../etc\"\n",
+            "kavita = \"/media\"\n",
+            "kavita = \"/media\"\nmount = \"/library\"\nwrite = true\n",
+        ] {
+            assert!(Config::parse(&format!("{base}{bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]

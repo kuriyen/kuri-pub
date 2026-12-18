@@ -184,13 +184,53 @@ MB, so the bridge answers a page of a PDF itself:
   does not answer by range.
 
 Kavita copies a PDF whole into its own cache the first time it is asked for
-any of it, ranges included, and drops the copy after a while. The first page
+any of it, ranges included, and drops the copy after a while (unless the
+bridge reads from disk, below). The first page
 of a book Kavita has not opened lately waits for that copy, as long as
 reading the file from where the library is kept takes, whatever the bridge
 asks for; after it, a page by range takes tens of milliseconds.
 
 A page of a comic archive is Kavita's own image, passed on as the archive
 holds it.
+
+### Reading from disk
+
+With the library mounted read-only on the bridge's host, and `[disk]` in
+the config, the bridge reads a PDF's page from the file itself, and Kavita
+copies nothing: the first page of a cold 5 GB scan is there in well under a
+second, not after the copy. What a person may read is still Kavita's to say,
+on every request:
+
+- For each page not in the cache, the bridge asks Kavita where the
+  chapter's file is (`Series/chapter`), as the person, with their own key.
+  Kavita says no to someone who may not read the library, and the bridge
+  says no with it; there is no way round. No note is kept of whose a path
+  is: the next page asks again. The admin key is never used for a path.
+- The path is untrusted. It must start with Kavita's root (`disk.kavita`)
+  and go on in plain names, as Kavita gave it: no `.`, `..` or empty name,
+  nothing made normal. The bridge opens it from the mount's
+  directory handle one name at a time, following no symbolic link, even
+  one that stays inside, and takes only a regular file of the size Kavita
+  has for it.
+- A file under 16 MiB is read whole into memory; a bigger one by range,
+  only what leads to the page, as above, and a page that is not one JPEG is
+  drawn from that page alone. Nothing read is kept; only the page is, as
+  any page. The file is never mapped into memory.
+- The file's size, times and identity are noted when it is opened and
+  checked when the page is done, and the path is followed again to see it
+  still leads to that file. A file written to or replaced in between, a
+  directory on the way swapped for another, or a file the bridge cannot
+  read as above, is read through Kavita instead, and the log says why.
+- Access to a page already kept is decided as for any page: Kavita is
+  asked for the chapter as the person first. Such a page needs no path.
+
+The bridge starts only if the mount is read-only, and reads no file from a
+file system mounted writable under it. Mount the library into
+the bridge's container with `:ro`; the bridge still listens on no port, and
+runs as a user of its own on a read-only root.
+
+The cost: a bridge broken into could read every file under the mount, not
+only what each person's key reaches through Kavita.
 
 The PDFs and the drawn pages are kept in one cache under `cache_mib`; the
 least recently read go first. **The cache is shared and never decides who may
@@ -215,6 +255,10 @@ kavita = "http://127.0.0.1:5000"  # Kavita, on the same machine
 state = "/var/lib/kuri-pub-library"
 cache_mib = 4096                   # optional, default 4096
 page_width = 1600                  # optional, default 1600
+
+[disk]                             # optional: the library, read-only
+kavita = "/media"                  # where Kavita has it
+mount = "/library"                 # where the bridge has it
 ```
 
 The bridge keeps its key, the gateway's address, `admin`, `persons` and the

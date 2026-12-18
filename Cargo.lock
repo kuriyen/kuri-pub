@@ -2213,6 +2213,7 @@ dependencies = [
  "kuri-pub-client",
  "memmap2",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

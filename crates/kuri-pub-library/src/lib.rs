@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod config;
+pub mod disk;
 pub mod kavita;
 pub mod pdf;
 pub mod range;
