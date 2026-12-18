@@ -211,6 +211,12 @@ on every request:
   Kavita says no to someone who may not read the library, and the bridge
   says no with it; there is no way round. No note is kept of whose a path
   is: the next page asks again. The admin key is never used for a path.
+- If Kavita cannot answer that question, because it is unreachable or
+  answers with a server error, the page fails with that error. It is not
+  read through Kavita's whole-file path instead. This is on purpose: the
+  bridge reads nothing for a person without Kavita's yes, and a fallback
+  taken on a failure would be a way round a refusal that arrives as one.
+  The device asks again, as for any page that failed.
 - The path is untrusted. It must start with Kavita's root (`disk.kavita`)
   and go on in plain names, as Kavita gave it: no `.`, `..` or empty name,
   nothing made normal. The bridge opens it from the mount's
