@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Persons};
+use kuri_pub_library::config::{self, Persons, Readers};
 use kuri_pub_library::kavita::{ApiKey, Kavita};
 use kuri_pub_library::service::Bridge;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -301,6 +301,18 @@ fn answer(
     }
 }
 
+/// `cy` is made an adult, with both of the test Kavita's libraries; anyone
+/// else a minor, with `Scans` only and Kavita's Early Childhood limit.
+fn readers() -> Readers {
+    Readers {
+        adult_libraries: vec!["Scans".into(), "Comics".into()],
+        minor_libraries: vec!["Scans".into()],
+        adults: vec!["cy".into()],
+        minor_age_rating: 2,
+        minor_include_unknowns: true,
+    }
+}
+
 fn caller(person: &str) -> Caller {
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
@@ -344,8 +356,12 @@ impl Setup {
     }
 
     fn making(&self, persons: Persons) -> Bridge {
+        self.making_with(persons, readers())
+    }
+
+    fn making_with(&self, persons: Persons, readers: Readers) -> Bridge {
         self.bridge(persons)
-            .making_persons(ApiKey::new(ADMIN_KEY), self.persons())
+            .making_persons(ApiKey::new(ADMIN_KEY), self.persons(), readers)
     }
 
     fn invites(&self) -> Vec<serde_json::Value> {
@@ -402,9 +418,71 @@ async fn a_person_with_no_key_is_made_once_kept_and_served() {
     assert_eq!(again.libraries(&caller("cy")).await.unwrap().len(), 1);
     assert_eq!(s.invites().len(), 1);
 
-    // A second new person is added beside the first.
+    // A second new person is added beside the first: not named an adult,
+    // so made a minor, with the minors' library and age limit.
     bridge.libraries(&caller("di")).await.unwrap();
     assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 2);
+    let invites = s.invites();
+    assert_eq!(invites[1]["email"], "di@kuri-pub-library.invalid");
+    assert_eq!(invites[1]["libraries"], serde_json::json!([1]));
+    assert_eq!(invites[1]["ageRestriction"]["ageRating"], 2);
+    assert_eq!(invites[1]["ageRestriction"]["includeUnknowns"], true);
+}
+
+#[tokio::test]
+async fn a_minor_is_kept_from_series_with_no_rating_when_the_config_says() {
+    let s = Setup::new().await;
+    let narrow = Readers {
+        minor_age_rating: 8,
+        minor_include_unknowns: false,
+        ..readers()
+    };
+    let bridge = s.making_with(Persons::new(), narrow);
+    bridge.libraries(&caller("di")).await.unwrap();
+    // An adult's limit is none, whatever the minors' says.
+    bridge.libraries(&caller("cy")).await.unwrap();
+    let invites = s.invites();
+    assert_eq!(invites[0]["ageRestriction"]["ageRating"], 8);
+    assert_eq!(invites[0]["ageRestriction"]["includeUnknowns"], false);
+    assert_eq!(invites[1]["ageRestriction"]["ageRating"], -1);
+    assert_eq!(invites[1]["ageRestriction"]["includeUnknowns"], true);
+}
+
+#[tokio::test]
+async fn a_library_kavita_has_not_is_said_at_the_start_and_makes_no_one() {
+    let s = Setup::new().await;
+    let wrong = Readers {
+        minor_libraries: vec!["Scans".into(), "Picture books".into()],
+        ..readers()
+    };
+    let bridge = s.making_with(Persons::new(), wrong);
+    assert_eq!(
+        bridge.check_readers().await.unwrap(),
+        Err("Picture books".to_string())
+    );
+    // A minor is not made with less than they are to be given.
+    let e = bridge.libraries(&caller("di")).await.unwrap_err();
+    assert_eq!(e.code, Code::NoPerson, "{e}");
+    assert!(e.detail.contains("Picture books"), "{e}");
+    assert!(s.invites().is_empty());
+    assert_eq!(s.users(), ["kim"]);
+    assert!(!s.persons().exists());
+    // An adult, whose libraries are all there, is made.
+    bridge.libraries(&caller("cy")).await.unwrap();
+    assert_eq!(s.invites().len(), 1);
+
+    // Every name there: nothing to say. And a bridge that makes no one
+    // asks Kavita nothing.
+    assert_eq!(
+        s.making(Persons::new()).check_readers().await.unwrap(),
+        Ok(())
+    );
+    let quiet = Setup::new().await;
+    assert_eq!(
+        quiet.bridge(Persons::new()).check_readers().await.unwrap(),
+        Ok(())
+    );
+    assert!(quiet.fake.lock().unwrap().seen.is_empty());
 }
 
 #[tokio::test]
@@ -470,7 +548,11 @@ async fn a_key_that_cannot_be_written_down_takes_the_user_away() {
     // A persons file in a folder that is not there cannot be written.
     let cache = Cache::open(&s.dir.path().join("cache"), 1 << 20).unwrap();
     let bridge = Bridge::new(Kavita::new(&s.at).unwrap(), Persons::new(), cache, 64)
-        .making_persons(ApiKey::new(ADMIN_KEY), s.dir.path().join("gone/persons"));
+        .making_persons(
+            ApiKey::new(ADMIN_KEY),
+            s.dir.path().join("gone/persons"),
+            readers(),
+        );
     let e = bridge.libraries(&caller("cy")).await.unwrap_err();
     assert_eq!(e.code, Code::Storage, "{e}");
     assert!(!e.detail.contains("SECRET"), "{e}");
@@ -494,7 +576,7 @@ async fn an_admin_key_kavita_refuses_is_said_and_no_fault_shows_a_key() {
     let s = Setup::new().await;
     let cache = Cache::open(&s.dir.path().join("cache"), 1 << 20).unwrap();
     let bridge = Bridge::new(Kavita::new(&s.at).unwrap(), Persons::new(), cache, 64)
-        .making_persons(ApiKey::new("WRONG-SECRET-KEY"), s.persons());
+        .making_persons(ApiKey::new("WRONG-SECRET-KEY"), s.persons(), readers());
     let e = bridge.libraries(&caller("cy")).await.unwrap_err();
     assert_eq!(e.code, Code::NoPerson, "{e}");
     assert!(e.detail.contains("admin key"), "{e}");
@@ -549,6 +631,30 @@ async fn a_user_the_bridge_left_invited_is_made_again_and_a_confirmed_one_is_not
     assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 1);
     let fake = s.fake.lock().unwrap();
     assert_eq!(fake.users["di"].key.as_deref(), Some("OLD-SECRET-KEY"));
+}
+
+#[tokio::test]
+async fn a_left_over_invitation_is_cleared_even_when_a_library_has_gone() {
+    let s = Setup::new().await;
+    s.fake.lock().unwrap().users.insert(
+        "di@kuri-pub-library.invalid".into(),
+        User {
+            email: "di@kuri-pub-library.invalid".into(),
+            confirmed: false,
+            key: None,
+        },
+    );
+    let mut gone = readers();
+    gone.minor_libraries = vec!["Picture books".into()];
+    let bridge = s.making_with(Persons::new(), gone);
+    let e = bridge.libraries(&caller("di")).await.unwrap_err();
+    assert_eq!(e.code, Code::NoPerson, "{e}");
+    assert_eq!(
+        s.users(),
+        ["kim"],
+        "the invitation, and its token, are gone"
+    );
+    assert!(s.invites().is_empty(), "and no new one is sent");
 }
 
 #[tokio::test]

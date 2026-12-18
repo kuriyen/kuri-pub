@@ -61,7 +61,17 @@ async fn run() -> Result<(), String> {
     let mut bridge = Bridge::new(kavita, persons, cache, config.page_width);
     let making = admin.is_some();
     if let Some(admin) = admin {
-        bridge = bridge.making_persons(admin, persons_file);
+        // No default of every library: who sees what is said, or the
+        // bridge makes no one.
+        let Some(readers) = config.readers.clone() else {
+            return Err(format!(
+                "{} is an admin key, and {} has no [readers]: say which libraries adults \
+                 and minors are given before the bridge may make anyone",
+                config.kept("admin").display(),
+                Path::new(&path).display()
+            ));
+        };
+        bridge = bridge.making_persons(admin, persons_file, readers);
     }
     // Kavita's API is not promised stable between its releases: say which
     // one this is. Not reaching it yet is no reason not to start, nor to
@@ -70,6 +80,20 @@ async fn run() -> Result<(), String> {
         Ok(Ok(version)) => eprintln!("kuri-pub-library: Kavita {version}"),
         Ok(Err(e)) => eprintln!("kuri-pub-library: asking Kavita its version: {e}"),
         Err(_) => eprintln!("kuri-pub-library: Kavita did not say its version within 10 s"),
+    }
+    // A library named in [readers] that Kavita has not would leave every
+    // person made without it: refused now. Kavita not answering is no
+    // reason not to start; each making asks again, and makes no one
+    // short of a library.
+    match tokio::time::timeout(Duration::from_secs(10), bridge.check_readers()).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(name))) => {
+            return Err(format!(
+                "[readers] names the library {name:?}, and Kavita has none by that name"
+            ));
+        }
+        Ok(Err(e)) => eprintln!("kuri-pub-library: checking [readers]' libraries: {e}"),
+        Err(_) => eprintln!("kuri-pub-library: Kavita did not list its libraries within 10 s"),
     }
 
     let key_path = config.kept("backend.key");

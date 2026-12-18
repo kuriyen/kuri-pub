@@ -86,6 +86,17 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What a person made is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    /// The libraries, by their names in Kavita.
+    pub libraries: Vec<String>,
+    /// The highest age rating, as Kavita numbers it, or `None` for no limit.
+    pub age_rating: Option<i32>,
+    /// Whether series with no age rating are shown, under a limit.
+    pub include_unknowns: bool,
+}
+
 /// Why a person's Kavita user was not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MakeError {
@@ -93,6 +104,10 @@ pub enum MakeError {
     /// bridge never takes over a user it did not make: it may be someone
     /// else's, or an admin.
     Taken,
+    /// A library the person is to be given is not in Kavita by that name.
+    /// Nothing was made: a person is never given less than they are meant
+    /// to without anyone being told.
+    NoLibrary(String),
     /// A step failed; anything made before it was taken away again, as far
     /// as Kavita let it be.
     Failed(Error),
@@ -102,6 +117,9 @@ impl fmt::Display for MakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MakeError::Taken => f.write_str("the library's server already has a user by this name"),
+            MakeError::NoLibrary(name) => {
+                write!(f, "the library's server has no library named {name:?}")
+            }
             MakeError::Failed(e) => e.fmt(f),
         }
     }
@@ -315,9 +333,35 @@ impl Kavita {
         .await
     }
 
-    /// Makes `name` a Kavita user who may read every library `admin` may,
-    /// with the role `Login` and a key named [`KEY_NAME`], as `admin` (an
-    /// admin's session). `keep` is given the key before this returns, to
+    /// The ids of the libraries named, as `admin` (an admin's session)
+    /// sees them, in the order named; or the first name Kavita has no
+    /// library by.
+    pub async fn library_ids(
+        &self,
+        admin: &Session,
+        names: &[String],
+    ) -> Result<Result<Vec<i64>, String>, Error> {
+        #[derive(Deserialize)]
+        struct Lib {
+            id: i64,
+            name: String,
+        }
+        let all: Vec<Lib> = self.get(admin, "Library/libraries", &[]).await?;
+        let mut ids = Vec::new();
+        for name in names {
+            match all.iter().find(|l| &l.name == name) {
+                Some(l) => ids.push(l.id),
+                None => return Ok(Err(name.clone())),
+            }
+        }
+        Ok(Ok(ids))
+    }
+
+    /// Makes `name` a Kavita user who may read the libraries `access`
+    /// names, under its age limit, with the role `Login` and a key named
+    /// [`KEY_NAME`], as `admin` (an admin's session). Kavita is asked for
+    /// the libraries' ids before the invitation; a name it has no library
+    /// by makes nothing, though a left-over invitation is still cleared. `keep` is given the key before this returns, to
     /// write it down; if it fails, or any step after Kavita took the
     /// invitation does, the user is deleted again, so a later try starts
     /// clean.
@@ -335,6 +379,7 @@ impl Kavita {
         &self,
         admin: &Session,
         name: &str,
+        access: &Access,
         keep: impl FnOnce(&ApiKey) -> Result<(), String>,
     ) -> Result<ApiKey, MakeError> {
         let mark = marker(name);
@@ -353,19 +398,22 @@ impl Kavita {
                 return Err(MakeError::Taken);
             }
         }
-        #[derive(Deserialize)]
-        struct Lib {
-            id: i64,
-        }
-        let libraries: Vec<Lib> = self
-            .get(admin, "Library/libraries", &[])
+        // Asked after a left-over invitation is cleared, so a library gone
+        // since does not keep that invitation, and its token, alive.
+        let libraries = self
+            .library_ids(admin, &access.libraries)
             .await
-            .map_err(MakeError::Failed)?;
+            .map_err(MakeError::Failed)?
+            .map_err(MakeError::NoLibrary)?;
         let invite = serde_json::json!({
             "email": mark,
             "roles": ["Login"],
-            "libraries": libraries.iter().map(|l| l.id).collect::<Vec<_>>(),
-            "ageRestriction": { "ageRating": -1, "includeUnknowns": true },
+            "libraries": libraries,
+            // Kavita's -1 is no limit.
+            "ageRestriction": {
+                "ageRating": access.age_rating.unwrap_or(-1),
+                "includeUnknowns": access.age_rating.is_none() || access.include_unknowns,
+            },
         });
         let reply = match self.post(admin, "Account/invite", &[], &invite).await {
             Ok(reply) => reply,

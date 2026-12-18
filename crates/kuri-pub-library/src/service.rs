@@ -37,7 +37,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cache::Cache;
-use crate::config::{self, Persons};
+use crate::config::{self, Persons, Readers};
 use crate::kavita::{self, ApiKey, Kavita, MakeError, Session};
 use crate::pdf::{self, Image};
 use crate::range::{self, Got, Want};
@@ -54,12 +54,20 @@ async fn make(
     if let Some(s) = sessions.read().await.get(&person) {
         return Ok(s.clone());
     }
+    let access = maker.readers.access(&person);
     let key = kavita
-        .make_user(&maker.admin, person.as_str(), |key| {
+        .make_user(&maker.admin, person.as_str(), &access, |key| {
             config::add_person(&maker.persons, &person, key)
         })
         .await?;
-    eprintln!("kuri-pub-library: made {person} a reader in Kavita");
+    eprintln!(
+        "kuri-pub-library: made {person} a reader in Kavita, as {}",
+        if access.age_rating.is_none() {
+            "an adult"
+        } else {
+            "a minor"
+        }
+    );
     let session = Arc::new(Session::new(key));
     sessions.write().await.insert(person, session.clone());
     Ok(session)
@@ -71,6 +79,8 @@ struct Maker {
     admin: Session,
     /// The persons file, where a person made is added.
     persons: PathBuf,
+    /// Who sees what when made.
+    readers: Readers,
     /// Held while a person is made.
     one_at_a_time: Mutex<()>,
 }
@@ -111,15 +121,30 @@ impl Bridge {
     }
 
     /// Lets the bridge make a Kavita user for a person it has no key for,
-    /// as the admin whose key `admin` is, and add them to the persons file
-    /// at `persons`.
-    pub fn making_persons(mut self, admin: ApiKey, persons: PathBuf) -> Bridge {
+    /// as the admin whose key `admin` is, giving them what `readers` says,
+    /// and add them to the persons file at `persons`.
+    pub fn making_persons(mut self, admin: ApiKey, persons: PathBuf, readers: Readers) -> Bridge {
         self.maker = Some(Arc::new(Maker {
             admin: Session::new(admin),
             persons,
+            readers,
             one_at_a_time: Mutex::new(()),
         }));
         self
+    }
+
+    /// Checks, as the admin, that Kavita has every library `[readers]`
+    /// names: `Ok(Err(name))` names the first it has not. `Ok(Ok(()))`
+    /// when the bridge makes no one.
+    pub async fn check_readers(&self) -> Result<Result<(), String>, kavita::Error> {
+        let Some(maker) = &self.maker else {
+            return Ok(Ok(()));
+        };
+        Ok(self
+            .kavita
+            .library_ids(&maker.admin, &maker.readers.libraries())
+            .await?
+            .map(|_| ()))
     }
 
     /// The session of the caller's person: made for them first, if they
@@ -158,6 +183,13 @@ impl Bridge {
                     "{person} has no place in the library, and its server already has a \
                      user by that name: that user's key goes into the bridge's persons \
                      by hand"
+                ),
+            ),
+            MakeError::NoLibrary(name) => Fault::new(
+                Code::NoPerson,
+                format!(
+                    "{person} has no place in the library: the bridge is to give them the \
+                     library {name:?}, and its server has none by that name"
                 ),
             ),
             MakeError::Failed(kavita::Error::Refused) => Fault::new(

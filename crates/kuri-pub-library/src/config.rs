@@ -12,6 +12,21 @@
 //! cache_mib = 4096
 //! # The width a drawn page is drawn at, in pixels (default 1600).
 //! page_width = 1600
+//!
+//! # Who sees what, when the bridge makes a person a Kavita user. Needed
+//! # with an admin key, unused without one.
+//! [readers]
+//! # The libraries, by their names in Kavita, an adult's user may read.
+//! adult_libraries = ["Comics", "Books"]
+//! # The libraries a minor's user may read.
+//! minor_libraries = ["Children"]
+//! # The persons made as adults. Everyone else is made a minor.
+//! adults = ["ana"]
+//! # The highest age rating a minor's user may read, as Kavita numbers
+//! # them (2 is Early Childhood, 8 Teen, 12 R18+), and whether series with
+//! # no rating are shown to them.
+//! minor_age_rating = 2
+//! minor_include_unknowns = true
 //! ```
 //!
 //! The persons are the file `persons` in the state: one line each, a
@@ -25,7 +40,14 @@
 //! user's API key, on a line of its own, kept as `persons` is. With it, the
 //! bridge makes a Kavita user for a person it has no key for, the first
 //! time that person's device asks, and adds them to `persons` itself; then
-//! `persons` may start empty or not be there at all.
+//! `persons` may start empty or not be there at all. It weighs more than
+//! `persons`: whoever holds it holds the whole of Kavita.
+//!
+//! A person made is given what `[readers]` says at that moment: an adult the
+//! adult libraries with no age limit, anyone else the minor libraries and
+//! the minors' age limit. Anyone not named an adult is made a minor, so a
+//! name left out gets less, never more. The bridge never changes a user's
+//! libraries or limit afterwards: what an admin changes in Kavita stands.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,7 +55,7 @@ use std::path::{Path, PathBuf};
 use kuri_link::Person;
 use serde::Deserialize;
 
-use crate::kavita::ApiKey;
+use crate::kavita::{Access, ApiKey};
 
 /// The cache's default size, in MiB.
 pub const DEFAULT_CACHE_MIB: u64 = 4096;
@@ -56,6 +78,93 @@ pub struct Config {
     /// The width a drawn page is drawn at, in pixels.
     #[serde(default = "default_width")]
     pub page_width: u32,
+    /// Who sees what when the bridge makes a person a Kavita user.
+    #[serde(default)]
+    pub readers: Option<Readers>,
+}
+
+/// The highest age rating Kavita knows (X18+).
+pub const MAX_AGE_RATING: i32 = 14;
+
+/// Who sees what when the bridge makes a person a Kavita user.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Readers {
+    /// The libraries, by name, an adult's user may read.
+    pub adult_libraries: Vec<String>,
+    /// The libraries, by name, a minor's user may read.
+    pub minor_libraries: Vec<String>,
+    /// The persons made as adults.
+    #[serde(default)]
+    pub adults: Vec<String>,
+    /// The highest age rating a minor's user may read, as Kavita numbers it.
+    pub minor_age_rating: i32,
+    /// Whether a minor's user is shown series with no age rating.
+    pub minor_include_unknowns: bool,
+}
+
+impl Readers {
+    /// What `person` is given when made: an adult's if they are named one,
+    /// a minor's otherwise.
+    pub fn access(&self, person: &Person) -> Access {
+        if self.adults.iter().any(|a| a == person.as_str()) {
+            Access {
+                libraries: self.adult_libraries.clone(),
+                age_rating: None,
+                include_unknowns: true,
+            }
+        } else {
+            Access {
+                libraries: self.minor_libraries.clone(),
+                age_rating: Some(self.minor_age_rating),
+                include_unknowns: self.minor_include_unknowns,
+            }
+        }
+    }
+
+    /// Every library named, each once.
+    pub fn libraries(&self) -> Vec<String> {
+        let mut all: Vec<String> = self
+            .adult_libraries
+            .iter()
+            .chain(&self.minor_libraries)
+            .cloned()
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !(0..=MAX_AGE_RATING).contains(&self.minor_age_rating) {
+            return Err(format!(
+                "readers.minor_age_rating must be one of Kavita's ratings, 0 to {MAX_AGE_RATING}"
+            ));
+        }
+        for (list, names) in [
+            ("adult_libraries", &self.adult_libraries),
+            ("minor_libraries", &self.minor_libraries),
+        ] {
+            let mut seen = std::collections::BTreeSet::new();
+            for name in names {
+                if name.trim().is_empty() {
+                    return Err(format!("readers.{list} has an empty name"));
+                }
+                if !seen.insert(name) {
+                    return Err(format!("readers.{list} names {name:?} twice"));
+                }
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for name in &self.adults {
+            Person::new(name.as_str())
+                .map_err(|e| format!("readers.adults: {name:?} is not a name: {e}"))?;
+            if !seen.insert(name) {
+                return Err(format!("readers.adults names {name:?} twice"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn default_cache() -> u64 {
@@ -81,6 +190,9 @@ impl Config {
         }
         if !(1..=MAX_PAGE_WIDTH).contains(&config.page_width) {
             return Err(format!("page_width must be 1 to {MAX_PAGE_WIDTH}"));
+        }
+        if let Some(readers) = &config.readers {
+            readers.check()?;
         }
         Ok(config)
     }
@@ -230,12 +342,11 @@ pub fn parse_persons(text: &str) -> Result<Persons, String> {
         let n = n + 1;
         let mut words = line.split_whitespace();
         let (Some(name), Some(key), None) = (words.next(), words.next(), words.next()) else {
-            return Err(format!("line {n}: a person's name and their key"));
+            return Err(format!("line {n}: not a person's name and their key"));
         };
-        let person =
-            Person::new(name).map_err(|e| format!("line {n}: {name:?} is not a name: {e}"))?;
+        let person = Person::new(name).map_err(|_| format!("line {n}: not a person's name"))?;
         if persons.insert(person, ApiKey::new(key)).is_some() {
-            return Err(format!("line {n}: {name} is listed twice"));
+            return Err(format!("line {n}: a person listed before"));
         }
     }
     Ok(persons)
@@ -309,6 +420,53 @@ mod tests {
         ] {
             let e = parse_persons(text).unwrap_err();
             assert!(secret.is_empty() || !e.contains(secret), "{e}");
+            // Only the line is named: not the name, not the key.
+            assert!(!e.to_lowercase().contains("ana"), "{e}");
+            assert!(e.starts_with("line "), "{e}");
+        }
+    }
+
+    const READERS: &str = "kavita = \"k\"\nstate = \"/s\"\n[readers]\n\
+        adult_libraries = [\"Comics\", \"Books\"]\n\
+        minor_libraries = [\"Children\"]\n\
+        adults = [\"ana\"]\n\
+        minor_age_rating = 2\n\
+        minor_include_unknowns = true\n";
+
+    #[test]
+    fn an_adult_is_given_the_adult_libraries_and_anyone_else_a_minors() {
+        let readers = Config::parse(READERS).unwrap().readers.unwrap();
+        let ana = readers.access(&Person::new("ana").unwrap());
+        assert_eq!(ana.libraries, ["Comics", "Books"]);
+        assert_eq!(ana.age_rating, None);
+        let bo = readers.access(&Person::new("bo").unwrap());
+        assert_eq!(bo.libraries, ["Children"]);
+        assert_eq!(bo.age_rating, Some(2));
+        assert!(bo.include_unknowns);
+        assert_eq!(readers.libraries(), ["Books", "Children", "Comics"]);
+        assert_eq!(
+            Config::parse("kavita = \"k\"\nstate = \"/s\"\n")
+                .unwrap()
+                .readers,
+            None
+        );
+    }
+
+    #[test]
+    fn a_readers_table_that_cannot_be_meant_is_refused() {
+        for (from, to) in [
+            ("minor_age_rating = 2", "minor_age_rating = 15"),
+            ("minor_age_rating = 2", "minor_age_rating = -1"),
+            ("adults = [\"ana\"]", "adults = [\"ana\", \"ana\"]"),
+            ("adults = [\"ana\"]", "adults = [\"Ana\"]"),
+            ("[\"Children\"]", "[\"Children\", \"Children\"]"),
+            ("[\"Children\"]", "[\" \"]"),
+            ("minor_include_unknowns = true\n", ""),
+            ("adults", "grownups"),
+        ] {
+            let text = READERS.replace(from, to);
+            assert_ne!(text, READERS);
+            assert!(Config::parse(&text).is_err(), "{to}");
         }
     }
 

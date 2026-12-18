@@ -57,10 +57,46 @@ user's.
 **Made by the bridge.** Give the bridge one admin's Kavita API key, in
 `admin` in its state, on a line of its own (`chmod 600`, as `persons`). Then
 the first time a device paired for a person the bridge does not know asks
-anything, the bridge makes that person a Kavita user, who may read every
-library the admin may, gives them a key, adds them to `persons`, and answers.
-Adding a reader is then only pairing their device: `pair phone --person
-NAME`. To narrow what someone reads, change their user in Kavita's admin.
+anything, the bridge makes that person a Kavita user, gives them a key,
+adds them to `persons`, and answers. Adding a reader is then only pairing
+their device: `pair phone --person NAME`.
+
+What a person made may read is said in `library.toml`, and the bridge
+starts with an admin key only if it is:
+
+```toml
+[readers]
+# The libraries, by their names in Kavita, an adult's user may read.
+adult_libraries = ["Comics", "Books"]
+# The libraries a minor's user may read.
+minor_libraries = ["Children"]
+# The persons made as adults. Everyone else is made a minor.
+adults = ["ana"]
+# The highest age rating a minor's user may read, as Kavita numbers them
+# (2 Early Childhood, 3 Everyone, 5 Everyone 10+, 8 Teen, 12 R18+), and
+# whether series with no rating are shown to them.
+minor_age_rating = 2
+minor_include_unknowns = true
+```
+
+- Anyone not named in `adults` is made a minor. Keep the minor libraries
+  among the adult ones, as above, and a name left out gets less, never
+  more; a library only minors are given would go to anyone left out.
+- An adult gets the adult libraries and no age limit. A minor gets the
+  minor libraries and Kavita's own age limit as well, so two gates keep
+  them, not one. The limit holds only where series carry a rating: a
+  series Kavita has no rating for is shown to a minor when
+  `minor_include_unknowns` is true and hidden when it is false. A library
+  whose series are all unrated is therefore kept from minors by the
+  library lists alone, unless unrated series are hidden, which may leave a
+  minor nothing to read.
+- A library named that Kavita has not stops the bridge at start, naming
+  it; one that goes later makes no one until it is back or the list is
+  changed. Nobody is ever given less than the lists say without being told.
+- The bridge reads `[readers]` when it starts: restart it after changing
+  the lists. They are used at the moment a person is made, and only then.
+  What an admin changes for that user in Kavita afterwards stands: the
+  bridge never puts it back.
 
 - Kavita 0.9.1.4 makes a user by invitation, and answers the invitation's
   link whether or not it sends an email; the bridge confirms the user with
@@ -69,7 +105,10 @@ NAME`. To narrow what someone reads, change their user in Kavita's admin.
   that: it is how the bridge knows a user as one it made. Leave addresses
   in that domain to the bridge. Kavita logs the
   link, token and all, at its own level "critical"; the token is spent
-  within the same second.
+  within the same second. The exception: if the bridge cannot take back an
+  invitation after a failed step, that user stays invited, and the token in
+  Kavita's log stays good, until the next try for that person deletes the
+  invitation as left over.
 - The password is random and kept nowhere. The person never signs in to
   Kavita themselves; an admin who wants them to resets it there.
 - A name Kavita already has, as a user or an invitation, is never taken
@@ -101,7 +140,10 @@ ana      0123abcd-…
 bo       4567ef01-…
 ```
 
-`persons` and `admin` are the most valuable secrets the bridge keeps. The
+`persons` and `admin` are the most valuable secrets the bridge keeps, and
+`admin` weighs the most: `persons` lets one read what each person may, but
+the admin key is all of Kavita, every user and every library, so a bridge
+broken into with it gives away the whole library server. The
 bridge starts only if each is its own user's and no one else may open it
 (`chmod 600`), and only if it names someone or it has `admin`. It never
 writes a key to a log, an error or a reply, and no device ever holds a Kavita
