@@ -70,10 +70,18 @@ class FakeStream implements LinkStream {
     this.chunk = 1 << 20,
     this.holds = false,
     this.breaksOnFinish = false,
+    this.breaksAfter,
   });
 
   /// Whether ending this side fails, as on a stream already broken.
   final bool breaksOnFinish;
+
+  /// When set, reading fails as on a reset stream once this many bytes
+  /// came.
+  final int? breaksAfter;
+
+  /// How many times its handle was freed: once, when it is done with.
+  int disposed = 0;
 
   /// Whether, once `incoming` is read, the back end keeps its side open
   /// until this side is finished, as a builder does while it works.
@@ -88,6 +96,10 @@ class FakeStream implements LinkStream {
 
   @override
   Future<Uint8List> read({required int max}) async {
+    if (disposed > 0) throw StateError('read after dispose');
+    if (breaksAfter case final at? when _at >= at) {
+      throw const LinkError(message: 'the stream was reset');
+    }
     if (holds && _at == incoming.length) {
       await _finishedHere.future;
       return Uint8List(0);
@@ -96,6 +108,7 @@ class FakeStream implements LinkStream {
       chunk,
       max,
       incoming.length - _at,
+      if (breaksAfter case final at?) at - _at,
     ].reduce((a, b) => a < b ? a : b);
     final out = incoming.sublist(_at, _at + n);
     _at += n;
@@ -103,8 +116,16 @@ class FakeStream implements LinkStream {
   }
 
   @override
-  Future<void> write({required List<int> data}) async =>
-      written.add(Uint8List.fromList(data));
+  Future<void> write({required List<int> data}) async {
+    if (disposed > 0) throw StateError('write after dispose');
+    written.add(Uint8List.fromList(data));
+  }
+
+  @override
+  void dispose() => disposed++;
+
+  @override
+  bool get isDisposed => disposed > 0;
 
   @override
   Future<void> finish() async {

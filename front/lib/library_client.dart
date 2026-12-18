@@ -344,16 +344,21 @@ class LibraryClient {
       if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);
       rethrow;
     }
-    // Nothing goes the other way: this side is done at once. The page comes
-    // whether or not the end of this side reaches the bridge.
-    try {
-      await s.finish();
-    } catch (_) {}
     final image = BytesBuilder(copy: false);
-    while (true) {
-      final part = await s.read(max: 1 << 18);
-      if (part.isEmpty) break;
-      image.add(part);
+    try {
+      // Nothing goes the other way: this side is done at once. The page
+      // comes whether or not the end of this side reaches the bridge.
+      try {
+        await s.finish();
+      } catch (_) {}
+      while (true) {
+        final part = await s.read(max: 1 << 18);
+        if (part.isEmpty) break;
+        image.add(part);
+      }
+    } finally {
+      // Freed at once, not when the garbage collector finalizes the handle.
+      s.dispose();
     }
     // A refusal is a fault on the open: a stream with nothing on it broke.
     if (image.isEmpty) throw StateError('page $page of $chapter came empty');

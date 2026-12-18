@@ -168,8 +168,27 @@ void main() {
   });
 
   test('a page whose stream ends with nothing is not a page', () async {
-    final empty = FakeClient({}, streams: {'page': FakeStream(Uint8List(0))});
+    final stream = FakeStream(Uint8List(0));
+    final empty = FakeClient({}, streams: {'page': stream});
     await expectLater(LibraryClient(empty).page(1, 0), throwsStateError);
+    expect(stream.disposed, 1, reason: 'the stream is closed');
+  });
+
+  test('a page\'s stream is closed once read to its end', () async {
+    final stream = FakeStream(onePixel, chunk: 16);
+    final client = FakeClient({}, streams: {'page': stream});
+    expect(await LibraryClient(client).page(1, 0), onePixel);
+    expect(stream.disposed, 1);
+  });
+
+  test('a page\'s stream that breaks is closed too', () async {
+    final stream = FakeStream(onePixel, chunk: 16, breaksAfter: 16);
+    final client = FakeClient({}, streams: {'page': stream});
+    await expectLater(
+      LibraryClient(client).page(1, 0),
+      throwsA(isA<LinkError>()),
+    );
+    expect(stream.disposed, 1);
   });
 
   test('a library not reached is reached again at the next request', () async {

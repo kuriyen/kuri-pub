@@ -57,6 +57,13 @@ class MemoryDepot implements LinkClient {
   /// The `get` streams opened and not yet disposed.
   final Set<LinkStream> openGets = {};
 
+  /// When set, each `put` stream breaks: writing and reading fail as on a
+  /// reset stream.
+  bool putBreaks = false;
+
+  /// The `put` streams opened and not yet disposed.
+  final Set<LinkStream> openPuts = {};
+
   static String hexOf(List<int> bytes) => sha256.convert(bytes).toString();
 
   static Map<String, String> digestOf(Map<String, Object?> manifest) => {
@@ -321,8 +328,13 @@ class MemoryDepot implements LinkClient {
 }
 
 /// A `put`: takes the bytes, checks them at end-of-stream, answers once.
+/// The depot counts it open until it is disposed.
 class _Put implements LinkStream {
-  _Put(this.depot, this.hex, this.size);
+  _Put(this.depot, this.hex, this.size) {
+    depot.openPuts.add(this);
+  }
+
+  static const _reset = LinkError(message: 'the stream was reset');
 
   final MemoryDepot depot;
   final String hex;
@@ -331,7 +343,10 @@ class _Put implements LinkStream {
   Uint8List? _reply;
 
   @override
-  Future<void> write({required List<int> data}) async => _bytes.add(data);
+  Future<void> write({required List<int> data}) async {
+    if (depot.putBreaks) throw _reset;
+    _bytes.add(data);
+  }
 
   @override
   Future<void> finish() async {
@@ -354,11 +369,20 @@ class _Put implements LinkStream {
 
   @override
   Future<Uint8List> read({required int max}) async {
+    if (depot.putBreaks) throw _reset;
     final r = _reply;
     if (r == null) throw StateError('read before finish');
     _reply = Uint8List(0);
     return r;
   }
+
+  @override
+  void dispose() {
+    if (!depot.openPuts.remove(this)) throw StateError('disposed twice');
+  }
+
+  @override
+  bool get isDisposed => !depot.openPuts.contains(this);
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

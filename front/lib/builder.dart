@@ -233,6 +233,10 @@ class Chat {
   final _events = StreamController<ChatEvent>();
   bool _finished = false;
 
+  /// Whether the builder ended its side, or the stream broke: the
+  /// conversation is over, and its stream freed.
+  bool _over = false;
+
   /// The builder's events, ending when it ends its side, or with an error
   /// when what it sent breaks the rules.
   Stream<ChatEvent> get events => _events.stream;
@@ -282,17 +286,24 @@ class Chat {
     } catch (e) {
       _events.addError(e);
     } finally {
+      // Nothing more comes, and nothing more is said: the stream's handle
+      // is freed now, not when the garbage collector finalizes it.
+      _over = true;
+      _stream.dispose();
       await _events.close();
     }
   }
 
   /// Says `text` to the builder.
-  Future<void> say(String text) => _stream.write(data: encodeSay(text));
+  Future<void> say(String text) async {
+    if (_over) throw StateError('the conversation has ended');
+    await _stream.write(data: encodeSay(text));
+  }
 
   /// Ends the person's side: the builder works through what it was told,
   /// then ends its own.
   Future<void> finish() async {
-    if (_finished) return;
+    if (_finished || _over) return;
     _finished = true;
     await _stream.finish();
   }

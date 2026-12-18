@@ -335,6 +335,17 @@ class Depot {
       if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);
       rethrow;
     }
+    try {
+      return await _put(s, bytes);
+    } finally {
+      // A stream is a handle on a Rust object that only its `dispose` frees
+      // at once; otherwise it stays open until the garbage collector
+      // finalizes the handle.
+      s.dispose();
+    }
+  }
+
+  static Future<bool> _put(LinkStream s, Uint8List bytes) async {
     Object? writeFailed;
     try {
       const chunk = 256 << 10;

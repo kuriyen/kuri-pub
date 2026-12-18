@@ -104,7 +104,19 @@ void main() {
     final stream = FakeStream(bytes.sublist(0, bytes.length - 3));
     final client = FakeClient({}, streams: {'chat': stream});
     final chat = await Chat.open(client, 'app', 'page', 'stable');
-    expect(chat.events.toList(), throwsFormatException);
+    await expectLater(chat.events.toList(), throwsFormatException);
+    expect(stream.disposed, 1, reason: 'the stream is closed');
+  });
+
+  test('a conversation whose stream breaks is over, and closed', () async {
+    final stream = FakeStream(golden('chat_events'), chunk: 5, breaksAfter: 10);
+    final client = FakeClient({}, streams: {'chat': stream});
+    final chat = await Chat.open(client, 'app', 'page', 'stable');
+    await expectLater(chat.events.toList(), throwsA(isA<LinkError>()));
+    expect(stream.disposed, 1);
+    await expectLater(chat.say('more'), throwsStateError);
+    await chat.finish();
+    expect(stream.finished, 0, reason: 'nothing is left to finish');
   });
 
   test('a conversation, opened, said to, and read to its end', () async {
@@ -125,6 +137,7 @@ void main() {
     checkGoldenEvents([...events.take(3), null, ...events.skip(3)]);
     expect(stream.written, [golden('chat_message')]);
     expect(stream.finished, 1);
+    expect(stream.disposed, 1, reason: 'the stream is closed at its end');
   });
 
   test('the builder\'s refusal is its fault', () async {
