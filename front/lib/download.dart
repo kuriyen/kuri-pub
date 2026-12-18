@@ -16,6 +16,14 @@ import 'front.dart' show size;
 /// to the share instead.
 const maxDownloadBytes = 512 << 20;
 
+/// How long to wait before asking again after a stream broke: the first
+/// wait after a break, then the next if it breaks again without bringing a
+/// byte. One break more than there are waits gives up.
+const downloadBackoff = [
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 600),
+];
+
 /// How many times in a row a stream may break without bringing a byte
 /// before the download gives up.
 const downloadPatience = 3;
@@ -26,8 +34,12 @@ const downloadPatience = 3;
 bool offersDownload(Manifest m) =>
     (m.kind == 'app' || m.kind.startsWith('app.')) && m.files.isNotEmpty;
 
-/// The name a file is saved under: the last segment of its path.
-String fileName(String path) => path.substring(path.lastIndexOf('/') + 1);
+/// The name a file is saved under: the last segment of its path that is
+/// not empty, or `download` for a path with none.
+String fileName(String path) {
+  final segments = path.split('/').where((s) => s.isNotEmpty);
+  return segments.isEmpty ? 'download' : segments.last;
+}
 
 /// The media type a file is saved with. An Android package is named as one,
 /// so that a phone offers to install it.
@@ -121,13 +133,29 @@ class _Last implements Sink<crypto.Digest> {
 /// Fetches `file`'s blob from `depot` over `get`, checked against its size
 /// and digest. A stream that ends or breaks short is asked again from
 /// where it stopped; one that ends bringing nothing more says the depot's
-/// file is whole and shorter than listed, which is a fault. `progress` is
-/// told the bytes that came so far.
+/// file is whole and shorter than listed, which is a fault. A break is
+/// asked again after a wait, [downloadBackoff], that `pause` spends.
+/// `progress` is told the bytes that came so far.
 Future<Uint8List> fetchFile(
   Depot depot,
   FileEntry file, {
   void Function(int got)? progress,
+  Future<void> Function(Duration) pause = _sleep,
 }) async {
+  // What a manifest lists that this page cannot fetch or check is refused
+  // before a byte is asked for.
+  if (file.size < 0) {
+    throw DownloadFault(
+      '${fileName(file.path)}: its manifest lists a size of ${file.size} '
+      'bytes, which no file has. Nothing was fetched.',
+    );
+  }
+  if (file.digest.alg != 'sha256') {
+    throw DownloadFault(
+      '${fileName(file.path)}: its digest is ${file.digest.alg}, which '
+      'this page cannot check. Nothing was fetched.',
+    );
+  }
   if (file.size > maxDownloadBytes) {
     throw DownloadFault(
       '${fileName(file.path)} is ${size(file.size)}; this page downloads '
@@ -144,11 +172,18 @@ Future<Uint8List> fetchFile(
     Object? broke;
     try {
       final s = await depot.openGet(file.digest, offset: from);
-      while (true) {
-        final part = await s.read(max: 1 << 20);
-        if (part.isEmpty) break;
-        a.add(part);
-        progress?.call(a.got);
+      try {
+        while (true) {
+          final part = await s.read(max: 1 << 20);
+          if (part.isEmpty) break;
+          a.add(part);
+          progress?.call(a.got);
+        }
+      } finally {
+        // A stream is a handle on a Rust object that only its `dispose`
+        // frees at once, ending the stream at the depot too; otherwise it
+        // stays open until the garbage collector finalizes the handle.
+        s.dispose();
       }
     } on LinkError catch (e) {
       // A stream that broke, or no way through for now, is asked again;
@@ -159,19 +194,25 @@ Future<Uint8List> fetchFile(
     if (broke == null && a.isWhole) break;
     if (a.got > from) {
       broken = 0;
-      continue;
-    }
-    if (broke == null) {
+    } else if (broke == null) {
       throw DownloadFault(
         '${fileName(file.path)}: the depot sent nothing after byte '
         '${a.got} of ${file.size}; its file is shorter than its manifest '
         'lists. Nothing was saved.',
       );
+    } else if (++broken >= downloadPatience) {
+      throw broke;
     }
-    if (++broken >= downloadPatience) throw broke;
+    // A stream cut short is asked again at once; one that broke, after a
+    // wait that grows while it keeps breaking before a byte.
+    if (broke != null) {
+      await pause(downloadBackoff[broken == 0 ? 0 : broken - 1]);
+    }
   }
   return a.take();
 }
+
+Future<void> _sleep(Duration d) => Future<void>.delayed(d);
 
 /// Where one file's download is.
 class FileDownload {

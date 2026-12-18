@@ -93,6 +93,13 @@ void main() {
       expect(mediaType('hello.APK'), 'application/vnd.android.package-archive');
       expect(mediaType('notes'), 'application/octet-stream');
     });
+
+    test('a path with no last segment is saved under a fallback', () {
+      expect(fileName('android/arm64/'), 'arm64');
+      expect(fileName('a//b//'), 'b');
+      expect(fileName('/'), 'download');
+      expect(fileName(''), 'download');
+    });
   });
 
   group('assembling a file', () {
@@ -156,44 +163,123 @@ void main() {
 
   group('fetching over get', () {
     late MemoryDepot depot;
+    late List<Duration> waits;
     final file = entry('hello.apk', apk);
 
-    setUp(() => depot = home());
+    setUp(() {
+      depot = home();
+      waits = [];
+    });
+
+    /// [fetchFile], its waits kept rather than slept.
+    Future<Uint8List> fetch(FileEntry f, {void Function(int)? progress}) =>
+        fetchFile(
+          Depot(depot),
+          f,
+          progress: progress,
+          pause: (d) async => waits.add(d),
+        );
 
     test('one stream brings the file; no offset is sent', () async {
       final seen = <int>[];
-      final got = await fetchFile(Depot(depot), file, progress: seen.add);
+      final got = await fetch(file, progress: seen.add);
       expect(got, apk);
       expect(depot.gets, [0]);
       expect(seen.last, apk.length);
       expect(seen, orderedEquals([...seen]..sort()));
+      expect(depot.openGets, isEmpty, reason: 'the stream is closed');
     });
 
     test(
       'a stream that ends short is asked again from where it stopped',
       () async {
         depot.getCutsAfter = 100 << 10;
-        final got = await fetchFile(Depot(depot), file);
+        final got = await fetch(file);
         expect(got, apk);
         expect(depot.gets, [0, 100 << 10, 200 << 10]);
+        expect(waits, isEmpty, reason: 'a stream cut short is not broken');
+        expect(depot.openGets, isEmpty, reason: 'each stream is closed');
       },
     );
 
     test('a stream that breaks is asked again from where it broke', () async {
       depot.getBreaksAfter = 128 << 10;
-      final got = await fetchFile(Depot(depot), file);
+      final got = await fetch(file);
       expect(got, apk);
       expect(depot.gets, [0, 128 << 10, 256 << 10]);
+      expect(waits, [downloadBackoff[0], downloadBackoff[0]]);
+      expect(depot.openGets, isEmpty, reason: 'each stream is closed');
     });
 
     test('a stream that keeps breaking before a byte gives up', () async {
       depot.getBreaksAfter = 0;
-      await expectLater(
-        fetchFile(Depot(depot), file),
-        throwsA(isA<LinkError>()),
-      );
+      await expectLater(fetch(file), throwsA(isA<LinkError>()));
       expect(depot.gets, [0, 0, 0]);
+      expect(waits, const [
+        Duration(milliseconds: 200),
+        Duration(milliseconds: 600),
+      ]);
+      expect(depot.openGets, isEmpty, reason: 'each stream is closed');
     });
+
+    test('a refusal in the middle of a stream closes it', () async {
+      depot
+        ..getBreaksAfter = 64 << 10
+        ..getBreak = const LinkError(
+          fault: FaultCode.app,
+          message: 'storage: the disk failed',
+        );
+      await expectLater(
+        fetch(file),
+        throwsA(isA<LinkError>().having((e) => e.fault, 'fault', isNotNull)),
+      );
+      expect(depot.gets, [0], reason: 'a refusal is not asked again');
+      expect(waits, isEmpty);
+      expect(depot.openGets, isEmpty, reason: 'the stream is closed');
+    });
+
+    test('a depot that sends too much has its stream closed', () async {
+      final short = FileEntry('hello.apk', 1000, file.digest);
+      await expectLater(fetch(short), throwsA(isA<DownloadFault>()));
+      expect(depot.openGets, isEmpty, reason: 'the stream is closed');
+    });
+
+    test('a negative size is refused before anything is fetched', () async {
+      final bad = FileEntry('hello.apk', -1, file.digest);
+      await expectLater(
+        fetch(bad),
+        throwsA(
+          isA<DownloadFault>().having(
+            (f) => f.message,
+            'message',
+            contains('a size of -1 bytes'),
+          ),
+        ),
+      );
+      expect(depot.gets, isEmpty);
+    });
+
+    test(
+      'a digest other than sha256 is refused before anything is fetched',
+      () async {
+        final other = FileEntry(
+          'hello.apk',
+          apk.length,
+          Digest('blake3', file.digest.hex),
+        );
+        await expectLater(
+          fetch(other),
+          throwsA(
+            isA<DownloadFault>().having(
+              (f) => f.message,
+              'message',
+              contains('its digest is blake3'),
+            ),
+          ),
+        );
+        expect(depot.gets, isEmpty);
+      },
+    );
 
     test('the depot\'s file shorter than listed is a fault', () async {
       depot.blobs[file.digest.hex] = Uint8List.sublistView(apk, 0, 1000);
@@ -227,11 +313,9 @@ void main() {
 
     test('a refusal is not asked again', () async {
       depot.denied = {'get'};
-      await expectLater(
-        fetchFile(Depot(depot), file),
-        throwsA(isA<LinkError>()),
-      );
+      await expectLater(fetch(file), throwsA(isA<LinkError>()));
       expect(depot.asked.where((m) => m == 'get'), hasLength(1));
+      expect(depot.openGets, isEmpty);
     });
 
     test('an empty file is asked for too, and refused as any other', () async {

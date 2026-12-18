@@ -47,8 +47,15 @@ class MemoryDepot implements LinkClient {
   int? getCutsAfter;
 
   /// When set, each `get` stream breaks after this many bytes: reading on
-  /// fails as a reset stream does.
+  /// fails with [getBreak].
   int? getBreaksAfter;
+
+  /// How a `get` stream breaks: as a reset stream does, unless a test
+  /// makes it a refusal.
+  LinkError getBreak = const LinkError(message: 'the stream was reset');
+
+  /// The `get` streams opened and not yet disposed.
+  final Set<LinkStream> openGets = {};
 
   static String hexOf(List<int> bytes) => sha256.convert(bytes).toString();
 
@@ -299,6 +306,7 @@ class MemoryDepot implements LinkClient {
         final blob = blobs[hex] ?? _fault('not_found', hex);
         if (offset > blob.length) _fault('bad_range', '$offset');
         return _Get(
+          this,
           Uint8List.sublistView(blob, offset),
           cutAfter: getCutsAfter,
           breakAfter: getBreaksAfter,
@@ -358,10 +366,14 @@ class _Put implements LinkStream {
 }
 
 /// A `get`: the blob's bytes from the offset asked, in chunks of 64 KiB,
-/// then end-of-stream; cut short or broken where the depot says.
+/// then end-of-stream; cut short or broken where the depot says. The depot
+/// counts it open until it is disposed.
 class _Get implements LinkStream {
-  _Get(this.bytes, {this.cutAfter, this.breakAfter});
+  _Get(this.depot, this.bytes, {this.cutAfter, this.breakAfter}) {
+    depot.openGets.add(this);
+  }
 
+  final MemoryDepot depot;
   final Uint8List bytes;
   final int? cutAfter;
   final int? breakAfter;
@@ -371,7 +383,7 @@ class _Get implements LinkStream {
   Future<Uint8List> read({required int max}) async {
     final broken = breakAfter;
     if (broken != null && _at >= broken) {
-      throw const LinkError(message: 'the stream was reset');
+      throw depot.getBreak;
     }
     final end = [
       bytes.length,
@@ -386,6 +398,14 @@ class _Get implements LinkStream {
 
   @override
   Future<void> finish() async {}
+
+  @override
+  void dispose() {
+    if (!depot.openGets.remove(this)) throw StateError('disposed twice');
+  }
+
+  @override
+  bool get isDisposed => !depot.openGets.contains(this);
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
