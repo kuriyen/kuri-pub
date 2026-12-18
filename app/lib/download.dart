@@ -25,8 +25,9 @@ const downloadBackoff = [
 ];
 
 /// How many times in a row a stream may break without bringing a byte
-/// before the download gives up.
-const downloadPatience = 3;
+/// before the download gives up: one more than [downloadBackoff] has waits,
+/// so that every wait before giving up is in the table.
+final downloadPatience = downloadBackoff.length + 1;
 
 /// Whether `m` offers its files for download here: a version of an app
 /// (kind `app`, or `app.` and a second segment, as `app.android`) that has
