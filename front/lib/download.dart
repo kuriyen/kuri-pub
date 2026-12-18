@@ -41,11 +41,13 @@ String fileName(String path) {
   return segments.isEmpty ? 'download' : segments.last;
 }
 
-/// The media type a file is saved with. An Android package is named as one,
-/// so that a phone offers to install it.
+/// The media type a file is saved with, by the extension of the name it is
+/// saved under ([fileName]). An Android package is named as one, so that a
+/// phone offers to install it.
 String mediaType(String path) {
-  final dot = path.lastIndexOf('.');
-  final ext = dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
+  final name = fileName(path);
+  final dot = name.lastIndexOf('.');
+  final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
   return switch (ext) {
     'apk' => 'application/vnd.android.package-archive',
     'zip' => 'application/zip',

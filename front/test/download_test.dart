@@ -92,6 +92,12 @@ void main() {
       expect(fileName('android/arm64/hello.apk'), 'hello.apk');
       expect(mediaType('hello.APK'), 'application/vnd.android.package-archive');
       expect(mediaType('notes'), 'application/octet-stream');
+      // By the name it is saved under, as the file is.
+      expect(
+        mediaType('android/hello.apk/'),
+        'application/vnd.android.package-archive',
+      );
+      expect(mediaType('v1.2/notes'), 'application/octet-stream');
     });
 
     test('a path with no last segment is saved under a fallback', () {
