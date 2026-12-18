@@ -67,8 +67,8 @@ starts with an admin key only if it is:
 ```toml
 [readers]
 # The libraries, by their names in Kavita, an adult's user may read.
-adult_libraries = ["Comics", "Books"]
-# The libraries a minor's user may read.
+adult_libraries = ["Comics", "Books", "Children"]
+# The libraries a minor's user may read: each one an adult's too.
 minor_libraries = ["Children"]
 # The persons made as adults. Everyone else is made a minor.
 adults = ["ana"]
@@ -79,9 +79,14 @@ minor_age_rating = 2
 minor_include_unknowns = true
 ```
 
-- Anyone not named in `adults` is made a minor. Keep the minor libraries
-  among the adult ones, as above, and a name left out gets less, never
-  more; a library only minors are given would go to anyone left out.
+- Anyone not named in `adults` is made a minor, and the bridge starts
+  only if every minor library is an adult one too, so a name left out
+  gets less, never more: a library only minors were given would go to
+  anyone left out, and to no adult.
+- Another way to split: give minors the same libraries as adults, hide
+  unrated series from them (`minor_include_unknowns = false`), and in
+  Kavita rate each series meant for children at or under
+  `minor_age_rating`. No file moves; a series is a child's by its rating.
 - An adult gets the adult libraries and no age limit. A minor gets the
   minor libraries and Kavita's own age limit as well, so two gates keep
   them, not one. The limit holds only where series carry a rating: a

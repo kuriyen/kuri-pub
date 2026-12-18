@@ -17,8 +17,8 @@
 //! # with an admin key, unused without one.
 //! [readers]
 //! # The libraries, by their names in Kavita, an adult's user may read.
-//! adult_libraries = ["Comics", "Books"]
-//! # The libraries a minor's user may read.
+//! adult_libraries = ["Comics", "Books", "Children"]
+//! # The libraries a minor's user may read: each one an adult's too.
 //! minor_libraries = ["Children"]
 //! # The persons made as adults. Everyone else is made a minor.
 //! adults = ["ana"]
@@ -53,8 +53,9 @@
 //!
 //! A person made is given what `[readers]` says at that moment: an adult the
 //! adult libraries with no age limit, anyone else the minor libraries and
-//! the minors' age limit. Anyone not named an adult is made a minor, so a
-//! name left out gets less, never more. The bridge never changes a user's
+//! the minors' age limit. Anyone not named an adult is made a minor, and
+//! every minor library must be an adult one too, so a name left out gets
+//! less, never more. The bridge never changes a user's
 //! libraries or limit afterwards: what an admin changes in Kavita stands.
 
 use std::collections::BTreeMap;
@@ -175,6 +176,19 @@ impl Readers {
                     return Err(format!("readers.{list} names {name:?} twice"));
                 }
             }
+        }
+        // A library only minors were given would go to anyone left out of
+        // `adults`, and to no adult: refused, so that leaving a name out
+        // only ever gives less.
+        if let Some(name) = self
+            .minor_libraries
+            .iter()
+            .find(|m| !self.adult_libraries.contains(m))
+        {
+            return Err(format!(
+                "readers.minor_libraries names {name:?}, which adult_libraries does not: \
+                 give adults every library minors are given"
+            ));
         }
         let mut seen = std::collections::BTreeSet::new();
         for name in &self.adults {
@@ -463,7 +477,7 @@ mod tests {
     }
 
     const READERS: &str = "kavita = \"k\"\nstate = \"/s\"\n[readers]\n\
-        adult_libraries = [\"Comics\", \"Books\"]\n\
+        adult_libraries = [\"Comics\", \"Books\", \"Children\"]\n\
         minor_libraries = [\"Children\"]\n\
         adults = [\"ana\"]\n\
         minor_age_rating = 2\n\
@@ -473,7 +487,7 @@ mod tests {
     fn an_adult_is_given_the_adult_libraries_and_anyone_else_a_minors() {
         let readers = Config::parse(READERS).unwrap().readers.unwrap();
         let ana = readers.access(&Person::new("ana").unwrap());
-        assert_eq!(ana.libraries, ["Comics", "Books"]);
+        assert_eq!(ana.libraries, ["Comics", "Books", "Children"]);
         assert_eq!(ana.age_rating, None);
         let bo = readers.access(&Person::new("bo").unwrap());
         assert_eq!(bo.libraries, ["Children"]);
@@ -518,6 +532,11 @@ mod tests {
             ("adults = [\"ana\"]", "adults = [\"Ana\"]"),
             ("[\"Children\"]", "[\"Children\", \"Children\"]"),
             ("[\"Children\"]", "[\" \"]"),
+            // A library only minors are given.
+            (
+                "minor_libraries = [\"Children\"]",
+                "minor_libraries = [\"Attic\"]",
+            ),
             ("minor_include_unknowns = true\n", ""),
             ("adults", "grownups"),
         ] {
