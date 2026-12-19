@@ -10,13 +10,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
-import 'package:kuri_pub_front/home_library.dart';
-import 'package:kuri_pub_front/library.dart';
-import 'package:kuri_pub_front/library_client.dart';
-import 'package:kuri_pub_front/library_view.dart';
-import 'package:kuri_pub_front/reader.dart';
-import 'package:kuri_pub_front/sample_library.dart';
-import 'package:kuri_pub_front/wabisabi/theme/wab_theme.dart';
+import 'package:kuri_pub_app/home_library.dart';
+import 'package:kuri_pub_app/library.dart';
+import 'package:kuri_pub_app/library_client.dart';
+import 'package:kuri_pub_app/library_view.dart';
+import 'package:kuri_pub_app/reader.dart';
+import 'package:kuri_pub_app/sample_library.dart';
+import 'package:kuri_pub_app/wabisabi/theme/wab_theme.dart';
 
 import 'fake_library.dart';
 

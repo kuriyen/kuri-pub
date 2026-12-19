@@ -10,9 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart' show FaultCode, LinkError, PeerAddr;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:kuri_pub_front/front.dart';
-import 'package:kuri_pub_front/home.dart';
-import 'package:kuri_pub_front/main.dart';
+import 'package:kuri_pub_app/front.dart';
+import 'package:kuri_pub_app/home.dart';
+import 'package:kuri_pub_app/main.dart';
 
 final _key = Uint8List.fromList(List.filled(32, 7));
 const _kept = PeerAddr(id: 'kept', addrs: [], relays: ['https://relay.test']);

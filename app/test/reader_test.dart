@@ -5,10 +5,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kuri_pub_front/library.dart';
-import 'package:kuri_pub_front/reader.dart';
-import 'package:kuri_pub_front/sample_library.dart';
-import 'package:kuri_pub_front/wabisabi/theme/wab_theme.dart';
+import 'package:kuri_pub_app/library.dart';
+import 'package:kuri_pub_app/reader.dart';
+import 'package:kuri_pub_app/sample_library.dart';
+import 'package:kuri_pub_app/wabisabi/theme/wab_theme.dart';
 
 /// A screen wide enough for two pages, and a phone's.
 const wide = Size(1400, 1000);

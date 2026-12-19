@@ -11,11 +11,11 @@ import 'package:cbor/cbor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
-import 'package:kuri_pub_front/builder.dart';
-import 'package:kuri_pub_front/depot.dart';
-import 'package:kuri_pub_front/front.dart';
-import 'package:kuri_pub_front/home.dart';
-import 'package:kuri_pub_front/main.dart';
+import 'package:kuri_pub_app/builder.dart';
+import 'package:kuri_pub_app/depot.dart';
+import 'package:kuri_pub_app/front.dart';
+import 'package:kuri_pub_app/home.dart';
+import 'package:kuri_pub_app/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_client.dart';

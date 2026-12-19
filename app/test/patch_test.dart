@@ -11,12 +11,12 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart' show Dialog, Size, TextField;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kuri_pub_front/depot.dart';
-import 'package:kuri_pub_front/front.dart';
-import 'package:kuri_pub_front/main.dart';
-import 'package:kuri_pub_front/nexus.dart';
-import 'package:kuri_pub_front/patch.dart';
-import 'package:kuri_pub_front/shelf.dart';
+import 'package:kuri_pub_app/depot.dart';
+import 'package:kuri_pub_app/front.dart';
+import 'package:kuri_pub_app/main.dart';
+import 'package:kuri_pub_app/nexus.dart';
+import 'package:kuri_pub_app/patch.dart';
+import 'package:kuri_pub_app/shelf.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'memory_depot.dart';

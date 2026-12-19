@@ -6,7 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuri_link/kuri_link.dart';
-import 'package:kuri_pub_front/depot.dart';
+import 'package:kuri_pub_app/depot.dart';
 
 import 'fake_client.dart';
 import 'memory_depot.dart';

@@ -1,4 +1,4 @@
-name: kuri_pub_front
+name: kuri_pub_app
 description: "kuri-pub's front end: browse the home's depot by kind and deliver versions to its share."
 publish_to: 'none'
 version: 0.1.0

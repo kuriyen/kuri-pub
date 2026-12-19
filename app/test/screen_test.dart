@@ -5,9 +5,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kuri_pub_front/depot.dart';
-import 'package:kuri_pub_front/front.dart';
-import 'package:kuri_pub_front/main.dart';
+import 'package:kuri_pub_app/depot.dart';
+import 'package:kuri_pub_app/front.dart';
+import 'package:kuri_pub_app/main.dart';
 
 import 'depot_test.dart' show camera10;
 import 'fake_client.dart';
