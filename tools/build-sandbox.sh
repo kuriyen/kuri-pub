@@ -33,7 +33,7 @@
 #
 # **prepare runs only on a tree a person has reviewed**: a published base
 # version, never a candidate. It is the one place where a tree's own code
-# (build scripts, proc macros, front/build.sh) runs with the network on,
+# (build scripts, proc macros, app/build.sh) runs with the network on,
 # and what it leaves in ENV is under every later build. When a candidate
 # needs a dependency the caches lack, a person decides whether it should
 # have it, adds it to the base, and prepares from that. The builder process

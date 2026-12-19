@@ -75,9 +75,9 @@ async fn it_publishes_a_base_with_its_source() {
 
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("tree");
-        std::fs::create_dir_all(tree.join("front")).unwrap();
+        std::fs::create_dir_all(tree.join("app")).unwrap();
         std::fs::write(tree.join("kuri-pub.build"), "build = \"b\"\n").unwrap();
-        std::fs::write(tree.join("front/page.txt"), "source\n").unwrap();
+        std::fs::write(tree.join("app/page.txt"), "source\n").unwrap();
         let out = dir.path().join("out");
         std::fs::create_dir_all(out.join("assets")).unwrap();
         std::fs::write(out.join("index.html"), "<p>1.0</p>\n").unwrap();

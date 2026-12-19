@@ -55,7 +55,7 @@ CRATES = {
     # The builder's tests use the client too, so they run with it.
     3: (pathlib.Path("crates/kuri-pub-client/src"), cargo("-p", "kuri-pub-client", "-p", "kuri-pub-build")),
     4: (pathlib.Path("crates/kuri-pub-follow/src"), cargo("-p", "kuri-pub-follow")),
-    5: (pathlib.Path("front/lib"), (["flutter", "test"], "front")),
+    5: (pathlib.Path("app/lib"), (["flutter", "test"], "app")),
 }
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),

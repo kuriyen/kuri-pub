@@ -19,15 +19,15 @@ fn pair() -> (tempfile::TempDir, tempfile::TempDir) {
     let lines: String = (1..=20).map(|i| format!("line {i}\n")).collect();
     for root in [a.path(), b.path()] {
         put(root, "same.txt", b"unchanged\n");
-        put(root, "front/main.dart", lines.as_bytes());
+        put(root, "app/main.dart", lines.as_bytes());
         put(root, "run.sh", b"#!/bin/sh\necho hi\n");
         put(root, "img.png", &[0x89, b'P', b'N', b'G', 0, 1]);
     }
     put(a.path(), "gone.txt", b"bye\n");
-    put(b.path(), "front/new.dart", b"new\n");
+    put(b.path(), "app/new.dart", b"new\n");
     put(
         b.path(),
-        "front/main.dart",
+        "app/main.dart",
         lines.replace("line 10\n", "line ten\n").as_bytes(),
     );
     put(b.path(), "noeol.txt", b"no newline");
@@ -44,14 +44,14 @@ fn the_sections_say_what_changed() {
     assert_eq!(
         heads,
         [
-            "diff --git a/front/main.dart b/front/main.dart",
-            "diff --git a/front/new.dart b/front/new.dart",
+            "diff --git a/app/main.dart b/app/main.dart",
+            "diff --git a/app/new.dart b/app/new.dart",
             "diff --git a/gone.txt b/gone.txt",
             "diff --git a/noeol.txt b/noeol.txt",
             "diff --git a/run.sh b/run.sh",
         ]
     );
-    assert!(d.contains("new file mode 100644\n--- /dev/null\n+++ b/front/new.dart\n"));
+    assert!(d.contains("new file mode 100644\n--- /dev/null\n+++ b/app/new.dart\n"));
     assert!(d.contains("deleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n"));
     assert!(d.contains("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"));
     assert!(d.contains("-line 10\n+line ten\n"));

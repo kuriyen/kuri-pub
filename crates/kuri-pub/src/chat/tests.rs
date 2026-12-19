@@ -228,7 +228,7 @@ fn the_args_name_a_version_or_a_channel() {
 #[test]
 fn each_app_has_its_own_builder_name_and_it_reads_one_way() {
     let app = |k: &str, n: &str| app_for(&Kind::new(k).unwrap(), &Name::new(n).unwrap());
-    // The page's own name, which front/lib/builder.dart writes the same way.
+    // The page's own name, which app/lib/builder.dart writes the same way.
     assert_eq!(
         app("app", "kuri-pub").as_deref(),
         Some("pub-build:app:kuri-pub")

@@ -149,12 +149,12 @@ per person there. Elsewhere it shows a sample made up in the page
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129   # once: the version in Cargo.lock
-front/build.sh
+app/build.sh
 ```
 
 `build.sh` builds `kuri-pub-ffi` for `wasm32-unknown-unknown`, writes its glue
 with `wasm-bindgen --target web` into `web/pkg`, and runs
-`flutter build web --no-web-resources-cdn --csp`. Serve `front/build/web` from
+`flutter build web --no-web-resources-cdn --csp`. Serve `app/build/web` from
 an origin of its own, with a policy like the harness's:
 
 ```
@@ -194,7 +194,7 @@ cargo build -p kuri-pub-depot --bins --examples
 CHROME=/path/to/chrome-headless-shell \
 KURI_LINK_BIN=/path/to/kuri-link/target/debug \
 IROH_RELAY=$(command -v iroh-relay) \
-  node front/harness.mjs
+  node app/harness.mjs
 ```
 
 `KURI_LINK_BIN` holds `kuri-link-gateway`. Node 22 or later. `SHOT=file.png`

@@ -218,9 +218,9 @@ it could not already move by asking for a change.
 `kuri-pub.build`, at the root of a source tree, in TOML:
 
 ```toml
-build = "bash front/build.sh"                  # run at the root of the tree
-test = "cd front && flutter test --no-pub"     # the acceptance test; exit 0 passes
-out = "front/build/web"                        # its files become the version's files
+build = "bash app/build.sh"                  # run at the root of the tree
+test = "cd app && flutter test --no-pub"     # the acceptance test; exit 0 passes
+out = "app/build/web"                        # its files become the version's files
 ```
 
 This repository's own, for its page.

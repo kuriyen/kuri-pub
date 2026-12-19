@@ -1,6 +1,6 @@
 [package]
 name = "kuri-pub-ffi"
-description = "The front end's one native library: Kuri Link's Dart bindings, for the Flutter app in front/ on every platform it builds for, the web included."
+description = "The front end's one native library: Kuri Link's Dart bindings, for the Flutter app in app/ on every platform it builds for, the web included."
 version = "0.1.0"
 edition.workspace = true
 authors.workspace = true

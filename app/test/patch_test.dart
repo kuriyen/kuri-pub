@@ -861,7 +861,7 @@ void main() {
 
     test('a read-only pairing that holds has still cannot publish', () async {
       SharedPreferences.setMockInitialValues({});
-      // front/README.md's read-only pairing: has, but no put or publish.
+      // app/README.md's read-only pairing: has, but no put or publish.
       final depot = home()..denied = {'put', 'publish', 'set_channel'};
       final shelf = Shelf(
         Depot(depot),

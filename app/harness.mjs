@@ -7,7 +7,7 @@
 // kind, selects, and delivers; the harness then reads the share.
 //
 //   CHROME=/path/to/chrome KURI_LINK_BIN=/path/to/kuri-link/target/debug \
-//     IROH_RELAY=/path/to/iroh-relay node front/harness.mjs
+//     IROH_RELAY=/path/to/iroh-relay node app/harness.mjs
 //
 // KURI_LINK_BIN names the directory holding kuri-link-gateway.
 
@@ -29,7 +29,7 @@ const relayBin = need("IROH_RELAY");
 function need(name) {
   const v = process.env[name];
   if (!v) {
-    console.error(`set ${name}; see front/README.md`);
+    console.error(`set ${name}; see app/README.md`);
     process.exit(2);
   }
   return v;
@@ -37,12 +37,12 @@ function need(name) {
 
 for (const f of [join(www, "pkg", "kuri_pub_ffi.js"), join(linkBin, "kuri-link-gateway"), join(bin, "kuri-pub-depot"), join(bin, "examples", "publish")]) {
   if (!existsSync(f)) {
-    console.error(`missing ${f}; see front/README.md`);
+    console.error(`missing ${f}; see app/README.md`);
     process.exit(2);
   }
 }
 
-const dir = mkdtempSync(join(tmpdir(), "kuri-pub-front-"));
+const dir = mkdtempSync(join(tmpdir(), "kuri-pub-app-"));
 const children = [];
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 

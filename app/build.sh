@@ -2,7 +2,7 @@
 # Builds the front end for the web: its native library (crates/kuri-pub-ffi)
 # for wasm32-unknown-unknown on the repository's toolchain, the library's glue
 # as an ES module, then the Flutter app, with nothing fetched from a CDN at run
-# time. The page ends up in front/build/web; serve that directory.
+# time. The page ends up in app/build/web; serve that directory.
 #
 # Flutter draws its own text. For a character its bundled fonts lack it loads
 # a fallback font, which by default comes from Google's font CDN; the page

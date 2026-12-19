@@ -1,5 +1,5 @@
 //! Replies as this crate's types encode them, kept as files for the front
-//! end's decoder tests (`front/test/golden/`, read by `front/test/depot_test.dart`).
+//! end's decoder tests (`app/test/golden/`, read by `app/test/depot_test.dart`).
 //! The front end speaks the contract in Dart, a second implementation; these
 //! files are what keeps the two in step.
 //!
@@ -28,7 +28,7 @@ fn golden(name: &str, reply: &impl Serialize) {
 /// `bytes` as they are, for what is not one reply: a stream's items.
 fn golden_bytes(name: &str, bytes: &[u8]) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../front/test/golden")
+        .join("../../app/test/golden")
         .join(format!("{name}.cbor"));
     if std::env::var_os("KURI_PUB_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -12,8 +12,8 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 > `kuri-pub-depot`, a library and a binary, which also delivers versions into
 > a share (`--share DIR`). The crate `kuri-pub-facade` serves the same
 > contract from a host that keeps no files, by passing every request on to a
-> depot. The front end is a Flutter app in `front/`, built for the web first
-> ([its README](front/README.md)).
+> depot. The front end is a Flutter app in `app/`, built for the web first
+> ([its README](app/README.md)).
 
 ## Running a depot
 
@@ -165,9 +165,9 @@ names its files without a digest (`main.dart.js` in every version), so a
 browser left to guess would mix an old file into a new version; with
 `no-cache` it asks each time, and an unchanged file costs a 304. The CSP
 header is the policy of
-`front/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
+`app/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
 home's relay and Nexus's two hosts (the patch tab's API and covers;
-front/README.md, "Build"): a browser applies both, so the agent's changes
+app/README.md, "Build"): a browser applies both, so the agent's changes
 to the `<meta>` can only narrow it further. With Caddy, for example, where
 `RELAY` is the relay's host name and `STYLE` the two `sha256-` sources of
 the `<meta>`'s `style-src`:
@@ -180,7 +180,7 @@ the `<meta>`'s `style-src`:
 }
 page.example {
 	# Outside the version's files, so no version can change them: what app
-	# the page is, and what the follower serves now (front/README.md).
+	# the page is, and what the follower serves now (app/README.md).
 	handle /.kuri/app.json {
 		header Content-Type application/json
 		respond `{"kind":"app","name":"kuri-pub","channel":"stable"}`
