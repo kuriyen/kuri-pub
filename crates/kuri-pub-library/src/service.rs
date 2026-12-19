@@ -335,26 +335,32 @@ impl Bridge {
                 format!("search for 1 to {} characters", library::MAX_QUERY),
             ));
         }
-        let found: KSearch = self
-            .kavita
-            .get(
+        // Not Kavita's Search/search, which looks only in the libraries
+        // marked to be searched and answers 400 when the person may read
+        // none of those: the list of series, filtered on the name, holds
+        // every library the person may read.
+        let statements = vec![Statement {
+            comparison: MATCHES,
+            field: SERIES_NAME_FIELD,
+            value: query.to_owned(),
+        }];
+        let found = self
+            .series_page(
                 s,
-                "Search/search",
-                &[
-                    ("queryString", query.to_owned()),
-                    ("includeChapterAndFiles", "false".to_owned()),
-                ],
+                "Series/all-v2",
+                statements,
+                Some(1),
+                Some(library::DEFAULT_PER_PAGE),
             )
-            .await
-            .map_err(fault)?;
+            .await?;
         Ok(found
-            .series
+            .items
             .into_iter()
             .map(|f| Found {
-                id: f.series_id,
+                id: f.id,
                 name: f.name,
-                library: f.library_id,
-                format: format_of(f.format),
+                library: f.library,
+                format: f.format,
             })
             .collect())
     }
@@ -897,6 +903,10 @@ impl Drop for Held<'_> {
 const LIBRARIES_FIELD: i32 = 19;
 /// Kavita's filter field for "in this collection".
 const COLLECTIONS_FIELD: i32 = 7;
+/// Kavita's filter field for a series' names.
+const SERIES_NAME_FIELD: i32 = 1;
+/// Kavita's comparison "holds this text": the only one it takes on a name.
+const MATCHES: i32 = 7;
 
 /// A request's page and page size, made sane.
 fn paging(page: Option<u32>, per_page: Option<u32>) -> (u32, u32) {
@@ -1213,22 +1223,6 @@ impl KChapterInfo {
         });
         format!("{hash:016x}")
     }
-}
-
-#[derive(Deserialize)]
-struct KSearch {
-    #[serde(default, deserialize_with = "or_empty")]
-    series: Vec<KFound>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct KFound {
-    series_id: i64,
-    name: String,
-    library_id: i64,
-    #[serde(default)]
-    format: i32,
 }
 
 #[derive(Deserialize)]

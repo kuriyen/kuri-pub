@@ -238,12 +238,25 @@ fn answer(
             json(serde_json::json!([{ "id": 1, "name": "Scans", "type": 2 }]))
         }
         ("POST", "/api/Series/all-v2") => {
-            fake.filters
-                .push(serde_json::from_slice(body).unwrap_or_default());
-            json(serde_json::json!([{
-                "id": 3, "name": "樣書", "libraryId": 1, "pages": 2, "format": 4,
-                "folderPath": "/media/scans/樣書"
-            }]))
+            let filter: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            // A name asked for is matched as Kavita does, on any part of it,
+            // and only in what the user may read: here, ana alone.
+            let name = filter["statements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["field"] == 1 && s["comparison"] == 7)
+                .map(|s| s["value"].as_str().unwrap_or_default().to_owned());
+            fake.filters.push(filter);
+            match name {
+                Some(n) if user != "ana" || !"樣書".contains(n.as_str()) => {
+                    json(serde_json::json!([]))
+                }
+                _ => json(serde_json::json!([{
+                    "id": 3, "name": "樣書", "libraryId": 1, "pages": 2, "format": 4,
+                    "folderPath": "/media/scans/樣書"
+                }])),
+            }
         }
         ("GET", "/api/Series/3") if fake.series_3.is_some() => {
             let (status, body) = fake.series_3.clone().unwrap();
@@ -252,18 +265,14 @@ fn answer(
         ("GET", "/api/Series/3") if user == "ana" || user == "di" => {
             json(serde_json::json!({ "id": 3, "libraryId": 1, "name": "樣書", "format": 4 }))
         }
-        ("GET", "/api/Search/search") => {
-            let series = if user == "ana" {
-                serde_json::json!([{ "seriesId": 3, "name": "樣書", "libraryId": 1,
-                    "libraryName": "Scans", "format": 4 }])
-            } else {
-                serde_json::json!([])
-            };
-            json(
-                serde_json::json!({ "series": series, "collections": [], "readingLists": [],
-                "files": [{ "id": 2, "filePath": "/media/scans/樣書/樣書.pdf" }] }),
-            )
-        }
+        // Kavita's search looks only in libraries marked to be searched;
+        // the bridge never asks it.
+        ("GET", "/api/Search/search") => (
+            "400 Bad Request",
+            "text/plain",
+            b"no library to search".to_vec(),
+            false,
+        ),
         ("POST", "/api/want-to-read/add-series" | "/api/want-to-read/remove-series") => {
             let ids: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             for id in ids["seriesIds"].as_array().into_iter().flatten() {
@@ -1086,6 +1095,8 @@ async fn search_finds_what_the_person_may_read_and_nothing_of_the_server() {
             format: Format::Pdf
         }]
     );
+    assert_eq!(search("ana", "書").await.unwrap().len(), 1, "any part");
+    assert!(search("ana", "無").await.unwrap().is_empty());
     assert!(search("bo", "樣書").await.unwrap().is_empty());
     for query in ["", "   ", &"字".repeat(library::MAX_QUERY + 1)] {
         let e = search("ana", query).await.unwrap_err();
