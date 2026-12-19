@@ -290,10 +290,15 @@ impl Bridge {
     }
 
     /// Whether Kavita shows the session's user a series: not_found if not.
+    async fn shown(&self, s: &Session, series: i64) -> Result<(), Fault> {
+        self.series_shown(s, series).await.map(drop)
+    }
+
+    /// A series, if Kavita shows it to the session's user: not_found if not.
     /// Kavita 0.9.1.4 answers 404 for a series its user may not see, but no
     /// version promises that, so only an answer that is this very series
     /// counts as shown: an empty body, `null`, or another series is not.
-    async fn shown(&self, s: &Session, series: i64) -> Result<(), Fault> {
+    async fn series_shown(&self, s: &Session, series: i64) -> Result<KShown, Fault> {
         let body = self
             .kavita
             .get_body(s, &format!("Series/{series}"), &[])
@@ -304,11 +309,6 @@ impl Bridge {
         // with another id or none is not shown; what is not JSON at all is
         // Kavita failing, as is an object naming its id twice, which a struct
         // refuses rather than read either way.
-        #[derive(Deserialize)]
-        struct Shown {
-            #[serde(default)]
-            id: Option<i64>,
-        }
         if body.iter().all(u8::is_ascii_whitespace) {
             return Err(fault(kavita::Error::NotFound));
         }
@@ -317,9 +317,9 @@ impl Bridge {
         if !value.is_object() {
             return Err(fault(kavita::Error::NotFound));
         }
-        let got: Shown = serde_json::from_slice(&body).map_err(what)?;
+        let got: KShown = serde_json::from_slice(&body).map_err(what)?;
         if got.id == Some(series) {
-            Ok(())
+            Ok(got)
         } else {
             Err(fault(kavita::Error::NotFound))
         }
@@ -574,7 +574,7 @@ impl Bridge {
             return Err(past_the_end(args.page, info.pages));
         }
         match format_of(info.series_format) {
-            Format::Pdf => self.pdf_page(s, args, &info.file()).await,
+            Format::Pdf => self.pdf_page(s, args, &info).await,
             Format::Images => {
                 let bytes = self
                     .kavita
@@ -601,7 +601,13 @@ impl Bridge {
     /// A page of a PDF chapter: from the cache, or drawn from the PDF,
     /// fetched first if need be. The caller is already known to Kavita to
     /// be allowed the chapter.
-    async fn pdf_page(&self, s: &Session, args: PageArgs, file: &str) -> Result<Image, Fault> {
+    async fn pdf_page(
+        &self,
+        s: &Session,
+        args: PageArgs,
+        info: &KChapterInfo,
+    ) -> Result<Image, Fault> {
+        let file = &info.file();
         let name = format!("page-{}-{file}-{}-{}", args.chapter, args.page, self.width);
         if let Some(file) = self.cache.get(&name) {
             let mut bytes = Vec::new();
@@ -622,7 +628,7 @@ impl Bridge {
             .is_none()
         {
             if let Some(disk) = self.disk.clone()
-                && let Some(image) = self.page_from_disk(disk, s, &args).await?
+                && let Some(image) = self.page_from_disk(disk, &info.answer, &args).await?
             {
                 if let Err(e) = self.cache.put_bytes(&name, image.bytes()) {
                     eprintln!("kuri-pub-library: keeping a page: {e}");
@@ -658,24 +664,16 @@ impl Bridge {
     }
 
     /// Page `args.page` of a PDF chapter, read from the library's mount, if
-    /// Kavita, asked as `s` now, gives the chapter's file and it can be read
-    /// there whole and unchanged; `None` if not, and the caller reads
-    /// through Kavita. Kavita refusing `s` the chapter is the error it is.
+    /// Kavita's answer for the chapter, just asked as the caller, gives its
+    /// file and it can be read there whole and unchanged; `None` if not, and
+    /// the caller reads through Kavita.
     async fn page_from_disk(
         &self,
         disk: Arc<Disk>,
-        s: &Session,
+        chapter: &serde_json::Value,
         args: &PageArgs,
     ) -> Result<Option<Image>, Fault> {
-        let chapter: serde_json::Value = self
-            .kavita
-            .get(
-                s,
-                "Series/chapter",
-                &[("chapterId", args.chapter.to_string())],
-            )
-            .await
-            .map_err(fault)?;
+        let chapter = chapter.clone();
         let skip = |why: &dyn std::fmt::Display| {
             eprintln!(
                 "kuri-pub-library: chapter {} not read from disk, {why}: through Kavita",
@@ -802,15 +800,46 @@ impl Bridge {
         Ok(version)
     }
 
+    /// What the bridge needs of a chapter, asked as the session's user:
+    /// not_found for a chapter of a series it may not see.
+    ///
+    /// Not Kavita's `Reader/chapter-info`, which for a PDF first copies the
+    /// whole file into Kavita's cache: minutes for a scan of gigabytes, on
+    /// every chapter's first page, with the page itself read from disk in
+    /// under a second. The chapter, its volume and its series are asked
+    /// instead, each one lookup; the series as [`Self::shown`] asks it.
     async fn chapter_info(&self, s: &Session, chapter: i64) -> Result<KChapterInfo, Fault> {
-        self.kavita
-            .get(
-                s,
-                "Reader/chapter-info",
-                &[("chapterId", chapter.to_string())],
-            )
+        let answer: serde_json::Value = self
+            .kavita
+            .get(s, "Series/chapter", &[("chapterId", chapter.to_string())])
             .await
-            .map_err(fault)
+            .map_err(fault)?;
+        let c: KChapterOf = serde_json::from_value(answer.clone())
+            .map_err(|e| storage(format!("a chapter: {e}")))?;
+        let v: KVolumeOf = self
+            .kavita
+            .get(s, "Series/volume", &[("volumeId", c.volume_id.to_string())])
+            .await
+            .map_err(fault)?;
+        let series = self.series_shown(s, v.series_id).await?;
+        let file_name = c
+            .files
+            .first()
+            .and_then(|f| f.file_path.rsplit(['/', '\\']).next())
+            .unwrap_or_default()
+            .to_owned();
+        Ok(KChapterInfo {
+            volume_id: c.volume_id,
+            series_id: v.series_id,
+            library_id: series.library_id,
+            pages: c.pages,
+            series_format: series.format,
+            series_name: series.name,
+            file_name,
+            volume_number: v.name,
+            chapter_number: c.range,
+            answer,
+        })
     }
 }
 
@@ -1101,24 +1130,62 @@ struct KFile {
     format: i32,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A chapter as the bridge knows it, from [`Bridge::chapter_info`].
 struct KChapterInfo {
     volume_id: i64,
     series_id: i64,
     library_id: i64,
+    pages: i64,
+    series_format: i32,
+    series_name: String,
+    file_name: String,
+    volume_number: String,
+    chapter_number: String,
+    /// Kavita's whole answer for the chapter, which names its file.
+    answer: serde_json::Value,
+}
+
+/// What Kavita's `Series/chapter` gives that the bridge reads.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KChapterOf {
+    volume_id: i64,
     #[serde(default)]
     pages: i64,
+    #[serde(default, deserialize_with = "or_empty")]
+    range: String,
+    #[serde(default, deserialize_with = "or_empty")]
+    files: Vec<KFileOf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KFileOf {
+    #[serde(default, deserialize_with = "or_empty")]
+    file_path: String,
+}
+
+/// What Kavita's `Series/volume` gives that the bridge reads.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KVolumeOf {
+    series_id: i64,
+    #[serde(default, deserialize_with = "or_empty")]
+    name: String,
+}
+
+/// A series as [`Bridge::series_shown`] reads it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KShown {
     #[serde(default)]
-    series_format: i32,
+    id: Option<i64>,
+    #[serde(default)]
+    library_id: i64,
+    #[serde(default)]
+    format: i32,
     #[serde(default, deserialize_with = "or_empty")]
-    series_name: String,
-    #[serde(default, deserialize_with = "or_empty")]
-    file_name: String,
-    #[serde(default, deserialize_with = "or_empty")]
-    volume_number: String,
-    #[serde(default, deserialize_with = "or_empty")]
-    chapter_number: String,
+    name: String,
 }
 
 impl KChapterInfo {

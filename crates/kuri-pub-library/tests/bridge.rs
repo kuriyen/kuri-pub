@@ -82,6 +82,9 @@ struct Fake {
     file_format: Option<i32>,
     /// Whether it says no to anyone asking where chapter 7's file is.
     path_refused: bool,
+    /// Whether it answers for a chapter and its volume to anyone, as a
+    /// Kavita might that checks the person only on the series.
+    lookups_open: bool,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -220,6 +223,8 @@ fn answer(
     let missing = ("404 Not Found", "application/json", b"{}".to_vec(), false);
     let chapter: i64 = q.get("chapterId").and_then(|c| c.parse().ok()).unwrap_or(0);
     let ana_may = user == "ana" && (chapter == PDF_CHAPTER || chapter == ARCHIVE_CHAPTER);
+    let looks_up =
+        ana_may || (fake.lookups_open && (chapter == PDF_CHAPTER || chapter == ARCHIVE_CHAPTER));
     match (method, path) {
         ("POST", "/api/Plugin/authenticate") => match by_key(q.get("apiKey")) {
             "-" => ("401 Unauthorized", "text/plain", b"no".to_vec(), false),
@@ -245,7 +250,7 @@ fn answer(
             (status, "application/json", body, false)
         }
         ("GET", "/api/Series/3") if user == "ana" || user == "di" => {
-            json(serde_json::json!({ "id": 3 }))
+            json(serde_json::json!({ "id": 3, "libraryId": 1, "name": "樣書", "format": 4 }))
         }
         ("GET", "/api/Search/search") => {
             let series = if user == "ana" {
@@ -313,37 +318,51 @@ fn answer(
                   "title": "樣書 第一冊", "pagesTotal": 2, "seriesFormat": 4 }
             ]))
         }
-        ("GET", "/api/Reader/chapter-info") if ana_may => {
-            let (pages, format) = if chapter == PDF_CHAPTER {
-                (2, 4)
-            } else {
-                (1, 1)
-            };
-            let (series, file) = if fake.rebuilt.is_some() {
-                // Only the file is another: the rest may well be the same.
-                (3, "另一本.pdf")
-            } else {
-                (3, "樣書.pdf")
-            };
-            json(serde_json::json!({
-                "volumeId": 5, "seriesId": series, "libraryId": 1,
-                "pages": pages, "seriesFormat": format, "fileName": file,
-                "seriesName": null, "chapterNumber": "-100000", "volumeNumber": "-100000"
-            }))
-        }
+        // Kavita's Reader/chapter-info copies a PDF whole into its cache
+        // before it answers: the bridge never asks it.
+        ("GET", "/api/Reader/chapter-info") => (
+            "500 Internal Server Error",
+            "text/plain",
+            b"asked".to_vec(),
+            false,
+        ),
         ("GET", "/api/Series/chapter")
-            if ana_may && chapter == PDF_CHAPTER && !fake.path_refused =>
+            if looks_up && chapter == PDF_CHAPTER && !fake.path_refused =>
         {
             // u64::MAX stands for none given.
             let bytes = match fake.file_bytes.unwrap_or(fake.pdf.len() as u64) {
                 u64::MAX => serde_json::Value::Null,
                 n => n.into(),
             };
+            // Once the database is rebuilt, chapter 7 is another book: only
+            // its file is another, the rest may well be the same.
+            let path = if fake.rebuilt.is_some() {
+                "/media/Scans/另一本.pdf".to_owned()
+            } else {
+                fake.file_path.clone()
+            };
             json(serde_json::json!({
-                "id": PDF_CHAPTER, "pages": 2,
-                "files": [{ "id": 1, "filePath": fake.file_path, "bytes": bytes,
+                "id": PDF_CHAPTER, "pages": 2, "volumeId": 5, "range": null,
+                "files": [{ "id": 1, "filePath": path, "bytes": bytes,
                             "format": fake.file_format.unwrap_or(4), "extension": ".pdf" }]
             }))
+        }
+        ("GET", "/api/Series/chapter") if looks_up && chapter == ARCHIVE_CHAPTER => {
+            json(serde_json::json!({
+                "id": ARCHIVE_CHAPTER, "pages": 1, "volumeId": 6, "range": "",
+                "files": [{ "id": 2, "filePath": "/media/Scans/Sample.cbz", "bytes": 100,
+                            "format": 1, "extension": ".cbz" }]
+            }))
+        }
+        ("GET", "/api/Series/volume") if user == "ana" || user == "di" || fake.lookups_open => {
+            match q.get("volumeId").map(String::as_str) {
+                Some("5") => json(serde_json::json!({ "id": 5, "seriesId": 3, "name": "-100000" })),
+                Some("6") => json(serde_json::json!({ "id": 6, "seriesId": 4, "name": "1" })),
+                _ => missing,
+            }
+        }
+        ("GET", "/api/Series/4") if user == "ana" => {
+            json(serde_json::json!({ "id": 4, "libraryId": 1, "name": "Sample", "format": 1 }))
         }
         ("GET", "/api/Reader/pdf") if fake.redirect => {
             ("302 Found", "text/plain", Vec::new(), false)
@@ -638,17 +657,68 @@ async fn a_page_in_the_cache_is_refused_to_whom_kavita_does_not_show_it() {
     assert_eq!(e.code, Code::NotFound, "{e}");
     let asked: Vec<String> = seen(&s.fake)
         .into_iter()
-        .filter(|r| r.ends_with("/api/Reader/chapter-info"))
+        .filter(|r| r.ends_with("/api/Series/chapter"))
         .collect();
     assert_eq!(
         asked,
         [
-            "ana GET /api/Reader/chapter-info",
-            "ana GET /api/Reader/chapter-info",
-            "bo GET /api/Reader/chapter-info"
+            "ana GET /api/Series/chapter",
+            "ana GET /api/Series/chapter",
+            "bo GET /api/Series/chapter"
         ],
         "asked each time, as each person, the cached page included"
     );
+}
+
+/// Whether the person may read a chapter is the series' to say: a chapter
+/// and its volume that any user is told of still give no page, cached, on
+/// disk or not yet read, and take no progress, unless Kavita shows that very
+/// series to the person.
+#[tokio::test]
+async fn a_chapter_is_read_only_if_kavita_shows_its_series() {
+    let (s, _mount) = on_disk(pdf(&jpeg())).await;
+    s.fake.lock().unwrap().lookups_open = true;
+    let ana = caller(Some("ana"));
+    let page = |page| PageArgs {
+        chapter: PDF_CHAPTER,
+        page,
+    };
+    // Page 0 is kept in the cache; page 1 is on disk, not yet drawn.
+    s.bridge.page(&ana, page(0)).await.unwrap();
+    let bo = caller(Some("bo"));
+    for p in [0, 1] {
+        let e = s.bridge.page(&bo, page(p)).await.unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "page {p}: {e}");
+    }
+    let e = s
+        .bridge
+        .set_progress(
+            &bo,
+            Progress {
+                chapter: PDF_CHAPTER,
+                page: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    assert!(
+        seen(&s.fake).contains(&"bo GET /api/Series/3".to_owned()),
+        "the series asked as bo"
+    );
+    assert!(
+        s.fake.lock().unwrap().progress.is_empty(),
+        "no progress written"
+    );
+    // Nor for ana, when what Kavita answers for the series is not it.
+    for body in [&b"null"[..], b"", br#"{ "id": 4 }"#, b"[3]", b"{}"] {
+        s.fake.lock().unwrap().series_3 = Some(("200 OK", body.to_vec()));
+        for p in [0, 1] {
+            let e = s.bridge.page(&ana, page(p)).await.unwrap_err();
+            let shown = String::from_utf8_lossy(body);
+            assert_eq!(e.code, Code::NotFound, "{shown:?}, page {p}: {e}");
+        }
+    }
 }
 
 #[tokio::test]
