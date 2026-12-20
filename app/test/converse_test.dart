@@ -446,7 +446,8 @@ void main() {
     // on, until Undo, which asks for exactly that.
     front
       ..servingEvery = const Duration(milliseconds: 1)
-      ..servingPatience = const Duration(milliseconds: 30)
+      // Long enough that a slow machine reaches Undo well within it.
+      ..servingPatience = const Duration(milliseconds: 400)
       ..serving = () async => '1.0';
     await front.converse('a');
     await front.conversation!.done;
@@ -455,7 +456,7 @@ void main() {
     }
     expect(await front.undo(), isTrue);
     // Past the change's patience: had it not given up, it would reload too.
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
     expect(reloads, 1, reason: 'Undo\'s reload only');
   });
 
