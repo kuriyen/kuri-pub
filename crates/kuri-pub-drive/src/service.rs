@@ -1,0 +1,436 @@
+//! The drive as the Kuri Link app `pub-drive` (docs/drive.md).
+//!
+//! **Who.** The caller's person is what the gateway says in the claims of
+//! the request, and nothing else: a name in the arguments is never read. A
+//! device paired for no one is refused with [`Code::NoPerson`]. A place the
+//! person may not read is [`Code::NotFound`], as one that does not exist
+//! is; one they may read and not change refuses a change with
+//! [`Code::ReadOnly`].
+//!
+//! Every call on the disk runs off the async threads.
+
+use std::collections::BTreeMap;
+use std::io::SeekFrom;
+use std::sync::{Arc, Mutex};
+
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::drive::{
+    self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place as PlaceInfo, PutArgs,
+    PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
+};
+use kuri_pub::{Code, Fault};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+use crate::config::{Config, Folder, PlaceRule};
+use crate::fs::{self, Place};
+
+/// The size of the chunks a file is sent and taken in.
+pub const CHUNK: usize = 64 * 1024;
+
+/// The drive, serving the places its config names.
+#[derive(Debug)]
+pub struct Drive {
+    config: Config,
+    /// Each place's folder, opened once, in the config's order; none for a
+    /// place with a folder for each person.
+    shared: Vec<Option<Arc<Place>>>,
+    /// The persons' own folders opened so far, by place and person.
+    own: Mutex<BTreeMap<(usize, String), Arc<Place>>>,
+}
+
+/// What a request may do in a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Read,
+    Write,
+}
+
+impl Drive {
+    /// The drive for `config`, its shared places' folders opened and
+    /// checked.
+    pub fn new(config: Config) -> Result<Drive, String> {
+        let shared = config
+            .places
+            .iter()
+            .map(|place| match &place.folder {
+                Folder::Shared(path) => Place::open(path)
+                    .and_then(|mut p| {
+                        p.check_renames()?;
+                        p.clear_unfinished()?;
+                        Ok(Some(Arc::new(p)))
+                    })
+                    .map_err(|e| format!("place {:?}: {e}", place.name)),
+                Folder::PerPerson(_) => Ok(None),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Drive {
+            config,
+            shared,
+            own: Mutex::default(),
+        })
+    }
+
+    fn person(caller: &Caller) -> Result<String, Fault> {
+        caller
+            .person()
+            .map(|p| p.as_str().to_owned())
+            .ok_or_else(|| {
+                Fault::new(
+                    Code::NoPerson,
+                    "this device is no one's: pair it for a person to use the drive",
+                )
+            })
+    }
+
+    /// The place `name`, for the caller, if they may do what `need` says
+    /// in it.
+    async fn place(&self, caller: &Caller, name: &str, need: Need) -> Result<Arc<Place>, Fault> {
+        let person = Drive::person(caller)?;
+        let not_found = || Fault::new(Code::NotFound, format!("no place {name:?} here"));
+        let (i, rule) = self
+            .config
+            .places
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.name == name)
+            .ok_or_else(not_found)?;
+        if !self.config.may_read(rule, &person) {
+            return Err(not_found());
+        }
+        if need == Need::Write && !self.config.may_write(rule, &person) {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                format!("{person} may read {name:?} and not change it"),
+            ));
+        }
+        match (&self.shared[i], &rule.folder) {
+            (Some(place), _) => Ok(place.clone()),
+            (None, Folder::PerPerson(parent)) => {
+                let key = (i, person);
+                if let Some(place) = self.own.lock().expect("not poisoned").get(&key) {
+                    return Ok(place.clone());
+                }
+                let parent = parent.clone();
+                let person = key.1.clone();
+                let place = blocking(move || {
+                    let mut place = Place::open_or_make(&parent, &person)?;
+                    place.check_renames()?;
+                    place.clear_unfinished()?;
+                    Ok(place)
+                })
+                .await
+                .map(Arc::new)?;
+                let mut own = self.own.lock().expect("not poisoned");
+                Ok(own.entry(key).or_insert(place).clone())
+            }
+            (None, Folder::Shared(_)) => unreachable!("a shared place's folder is opened at start"),
+        }
+    }
+
+    /// The places the caller may read.
+    pub fn places(&self, caller: &Caller) -> Result<Vec<PlaceInfo>, Fault> {
+        let person = Drive::person(caller)?;
+        Ok(self
+            .config
+            .places
+            .iter()
+            .filter(|p| self.config.may_read(p, &person))
+            .map(|p: &PlaceRule| PlaceInfo {
+                place: p.name.clone(),
+                name: p.name.clone(),
+                kind: p.kind,
+                write: self.config.may_write(p, &person),
+            })
+            .collect())
+    }
+
+    /// One page of a folder's entries.
+    pub async fn list(&self, caller: &Caller, args: ListArgs) -> Result<EntryPage, Fault> {
+        let place = self.place(caller, &args.place, Need::Read).await?;
+        let limit = drive::limit(args.limit);
+        blocking(move || place.list(&args.dir, args.after.as_deref(), limit)).await
+    }
+
+    /// One entry.
+    pub async fn stat(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
+        let place = self.place(caller, &args.place, Need::Read).await?;
+        blocking(move || place.stat(&args.path)).await
+    }
+
+    /// Makes a folder.
+    pub async fn mkdir(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        blocking(move || place.mkdir(&args.path)).await
+    }
+
+    /// Moves or renames, within a place.
+    pub async fn rename(&self, caller: &Caller, args: MoveArgs) -> Result<Entry, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        blocking(move || place.rename(&args.from, &args.to, &args.tag)).await
+    }
+
+    /// Moves to the trash.
+    pub async fn remove(&self, caller: &Caller, args: RemoveArgs) -> Result<Removed, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        blocking(move || place.remove(&args.path, &args.tag))
+            .await
+            .map(|trashed| Removed { trashed })
+    }
+
+    /// One page of a place's trash. Only those who may change the place
+    /// see what was taken from it.
+    pub async fn trash(&self, caller: &Caller, args: TrashArgs) -> Result<TrashPage, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        let limit = drive::limit(args.limit);
+        blocking(move || place.trash(args.after.as_deref(), limit)).await
+    }
+
+    /// Puts back what was removed.
+    pub async fn restore(&self, caller: &Caller, args: RestoreArgs) -> Result<Entry, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        blocking(move || place.restore(&args.trashed)).await
+    }
+
+    /// Opens a file for [`drive::GET`], from `offset`.
+    pub async fn get(&self, caller: &Caller, args: GetArgs) -> Result<Get, Fault> {
+        let place = self.place(caller, &args.place, Need::Read).await?;
+        let (file, entry) =
+            blocking(move || place.open_file(&args.path, args.tag.as_deref())).await?;
+        let offset = args.offset.unwrap_or(0);
+        if offset > entry.size {
+            return Err(Fault::new(
+                Code::BadRange,
+                format!("offset {offset} is past the end, {}", entry.size),
+            ));
+        }
+        Ok(Get {
+            file,
+            offset,
+            size: entry.size,
+            tag: entry.tag,
+        })
+    }
+
+    /// Starts a [`drive::PUT`]: refused now, before any byte, if it could
+    /// never be kept.
+    pub async fn put(&self, caller: &Caller, args: PutArgs) -> Result<Put, Fault> {
+        let place = self.place(caller, &args.place, Need::Write).await?;
+        if args.size > self.config.max_file {
+            return Err(Fault::new(
+                Code::TooLarge,
+                format!(
+                    "{} bytes; this drive takes files of at most {}",
+                    args.size, self.config.max_file
+                ),
+            ));
+        }
+        let size = args.size;
+        let upload = blocking(move || place.begin_put(&args.path, args.replace.as_deref())).await?;
+        Ok(Put { upload, size })
+    }
+}
+
+/// A file being sent.
+#[derive(Debug)]
+pub struct Get {
+    file: std::fs::File,
+    offset: u64,
+    /// Its size and tag when it was opened.
+    size: u64,
+    tag: String,
+}
+
+impl Get {
+    /// Sends the file from its offset to its size when it was opened, then
+    /// the end. The last chunk is held back until the file is seen to be
+    /// what it was when it was opened: a file changed meanwhile never comes
+    /// whole, so a client that counts the bytes against the size never takes
+    /// two contents for one. Counting matters: a stream cut short, through a
+    /// facade or by a dropped connection, may end as if it were whole.
+    pub async fn run(self, io: &mut Duplex) -> std::io::Result<()> {
+        let check = self.file.try_clone()?;
+        let mut file = tokio::fs::File::from_std(self.file);
+        file.seek(SeekFrom::Start(self.offset)).await?;
+        let mut file = file.take(self.size - self.offset);
+        let mut buf = vec![0u8; CHUNK];
+        let mut held: Vec<u8> = Vec::with_capacity(CHUNK);
+        loop {
+            let n = file.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            if !held.is_empty() {
+                io.send.write_all(&held).await?;
+            }
+            held.clear();
+            held.extend_from_slice(&buf[..n]);
+        }
+        let now = tokio::task::spawn_blocking(move || fs::tag_of(&check))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+        if now != self.tag {
+            return Err(std::io::Error::other("the file changed while it was sent"));
+        }
+        io.send.write_all(&held).await?;
+        io.send.shutdown().await
+    }
+}
+
+/// A file being taken.
+#[derive(Debug)]
+pub struct Put {
+    upload: fs::Upload,
+    size: u64,
+}
+
+impl Put {
+    /// Takes the bytes, keeps them if they are as many as said, and answers
+    /// one [`PutResult`]. However it ends short of that, the upload is
+    /// dropped and leaves nothing.
+    pub async fn run(self, io: &mut Duplex) -> std::io::Result<()> {
+        let result = match self.receive(io).await {
+            Ok(entry) => PutResult::Kept { entry },
+            Err(fault) => fault.into(),
+        };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&result, &mut bytes).map_err(std::io::Error::other)?;
+        io.send.write_all(&bytes).await?;
+        io.send.shutdown().await
+    }
+
+    async fn receive(mut self, io: &mut Duplex) -> Result<Entry, Fault> {
+        let copy = self.upload.file().try_clone().map_err(storage)?;
+        let mut file = tokio::fs::File::from_std(copy);
+        let mut buf = vec![0u8; CHUNK];
+        let mut got = 0u64;
+        loop {
+            let n = io
+                .recv
+                .read(&mut buf)
+                .await
+                .map_err(|e| Fault::new(Code::Storage, format!("reading the upload: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            got += n as u64;
+            if got > self.size {
+                return Err(Fault::new(
+                    Code::SizeMismatch,
+                    format!("more than the {} bytes announced", self.size),
+                ));
+            }
+            file.write_all(&buf[..n]).await.map_err(storage)?;
+        }
+        if got != self.size {
+            return Err(Fault::new(
+                Code::SizeMismatch,
+                format!("{got} bytes, {} announced", self.size),
+            ));
+        }
+        file.flush().await.map_err(storage)?;
+        drop(file);
+        let upload = self.upload;
+        blocking(move || upload.commit()).await
+    }
+}
+
+fn storage(e: impl std::fmt::Display) -> Fault {
+    Fault::new(Code::Storage, e.to_string())
+}
+
+/// The drive's error as the caller is told it.
+fn fault(e: fs::Error) -> Fault {
+    let code = match &e {
+        fs::Error::NotFound => Code::NotFound,
+        fs::Error::BadName(_) => Code::BadName,
+        fs::Error::Conflict(_) => Code::Conflict,
+        fs::Error::SizeMismatch => Code::SizeMismatch,
+        fs::Error::Storage(_) => Code::Storage,
+    };
+    Fault::new(code, e.to_string())
+}
+
+/// Runs `f` off the async threads.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, fs::Error> + Send + 'static,
+) -> Result<T, Fault> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(storage)?
+        .map_err(fault)
+}
+
+fn failed(f: Fault) -> AppError {
+    AppError::Failed(f.to_string())
+}
+
+fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, AppError> {
+    kuri_link::from_value(value)
+}
+
+fn reply<T: Serialize>(value: Result<T, Fault>) -> Result<Value, AppError> {
+    kuri_link::to_value(&value.map_err(failed)?)
+}
+
+impl Service for Drive {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        value: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            match method.as_str() {
+                drive::PLACES => reply(self.places(&caller)),
+                drive::LIST => reply(self.list(&caller, args(value)?).await),
+                drive::STAT => reply(self.stat(&caller, args(value)?).await),
+                drive::MKDIR => reply(self.mkdir(&caller, args(value)?).await),
+                drive::MOVE => reply(self.rename(&caller, args(value)?).await),
+                drive::REMOVE => reply(self.remove(&caller, args(value)?).await),
+                drive::TRASH => reply(self.trash(&caller, args(value)?).await),
+                drive::RESTORE => reply(self.restore(&caller, args(value)?).await),
+                _ => Err(AppError::NoSuchMethod(method)),
+            }
+        })
+    }
+
+    fn accept_open(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        value: Value,
+    ) -> BoxFuture<'static, Result<OpenHandler, AppError>> {
+        Box::pin(async move {
+            let run: OpenHandler = match method.as_str() {
+                drive::GET => {
+                    let get = self.get(&caller, args(value)?).await.map_err(failed)?;
+                    Box::new(move |mut io: Duplex| {
+                        Box::pin(async move {
+                            let _ = get.run(&mut io).await;
+                        })
+                    })
+                }
+                drive::PUT => {
+                    let put = self.put(&caller, args(value)?).await.map_err(failed)?;
+                    Box::new(move |mut io: Duplex| {
+                        Box::pin(async move {
+                            let _ = put.run(&mut io).await;
+                        })
+                    })
+                }
+                _ => return Err(AppError::NoSuchMethod(method)),
+            };
+            Ok(run)
+        })
+    }
+
+    fn method_names(&self) -> Vec<String> {
+        drive::CALLS
+            .iter()
+            .chain(drive::OPENS.iter())
+            .map(|m| (*m).to_owned())
+            .collect()
+    }
+}

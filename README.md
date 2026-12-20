@@ -131,6 +131,20 @@ answering each person, as the gateway pairs devices for them, as their own
 Kavita user. It answers a page of a PDF itself, from the file it fetched
 once, so a reader away from home waits for one page and not for the book.
 
+## Running the drive (proposed)
+
+```text
+kuri-pub-drive CONFIG
+```
+
+pub's drive is the home's files, browsed, fetched and added to from the
+front anywhere a paired device reaches ([docs/drive.md](docs/drive.md)).
+They stay where they are, in the folders a PC at home reads over its share;
+the crate `kuri-pub-drive` serves the folders the config names as places,
+each with who may read and who may change it, behind the gateway as
+`pub-drive`. Nothing is replaced without being seen first, and nothing
+removed or replaced is lost: it goes to the place's trash.
+
 ## Running a follower (proposed)
 
 ```text

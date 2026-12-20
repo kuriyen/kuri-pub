@@ -2169,12 +2169,15 @@ dependencies = [
 name = "kuri-pub-drive"
 version = "0.0.0"
 dependencies = [
+ "ciborium",
  "getrandom 0.4.3",
  "kuri-link",
  "kuri-pub",
+ "kuri-pub-client",
  "rustix",
  "serde",
  "tempfile",
+ "tokio",
  "toml",
 ]
 
