@@ -67,8 +67,8 @@ jobs:
       - name: Build the front end's library for wasm32-unknown-unknown
         run: cargo build --release -p kuri-pub-ffi --offline --locked --target wasm32-unknown-unknown
 
-      # The contract and the depot for 32-bit ARM, where a depot runs on a
-      # small NAS; the front end's library (kuri-pub-ffi) is not for it.
+      # The contract, the depot and the drive for 32-bit ARM, where they run
+      # on a small NAS; the front end's library (kuri-pub-ffi) is not for it.
       # ring's C needs no libc headers, so clang targeting the platform is
       # enough, without a musl toolchain.
       - name: Check for armv7-unknown-linux-musleabihf
@@ -76,7 +76,7 @@ jobs:
           export CC_armv7_unknown_linux_musleabihf=clang
           export CFLAGS_armv7_unknown_linux_musleabihf=--target=armv7-unknown-linux-musleabihf
           export AR_armv7_unknown_linux_musleabihf=ar
-          cargo check -p kuri-pub -p kuri-pub-depot --offline --locked --target armv7-unknown-linux-musleabihf
+          cargo check -p kuri-pub -p kuri-pub-depot -p kuri-pub-drive --all-targets --offline --locked --target armv7-unknown-linux-musleabihf
 
   # The front end's Dart: its analysis, and its tests, which decode the
   # contract crate's golden replies (crates/kuri-pub/tests/front_golden.rs)
