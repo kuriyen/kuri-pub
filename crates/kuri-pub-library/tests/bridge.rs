@@ -30,6 +30,10 @@ use tokio::net::TcpListener;
 const ANA_KEY: &str = "ANA-SECRET-KEY-1234";
 const BO_KEY: &str = "BO-SECRET-KEY-5678";
 const DI_KEY: &str = "DI-SECRET-KEY-9012";
+/// A reader of the same library as ana, whose age rating hides the series
+/// there: Kavita refuses her the series, its volumes and its chapters, and
+/// her search does not find it, as Kavita 0.9.1.4 was seen to do.
+const EL_KEY: &str = "EL-SECRET-KEY-3456";
 const PDF_CHAPTER: i64 = 7;
 const ARCHIVE_CHAPTER: i64 = 8;
 const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
@@ -196,6 +200,7 @@ fn answer(
         Some(ANA_KEY) => "ana",
         Some(BO_KEY) => "bo",
         Some(DI_KEY) => "di",
+        Some(EL_KEY) => "el",
         _ => "-",
     };
     let mut fake = fake.lock().unwrap();
@@ -205,6 +210,7 @@ fn answer(
         Some(t) if t == token("ana") => "ana",
         Some(t) if t == token("bo") => "bo",
         Some(t) if t == token("di") => "di",
+        Some(t) if t == token("el") => "el",
         Some(_) => "-",
         None => by_key(q.get("apiKey")),
     };
@@ -545,6 +551,7 @@ fn persons() -> Persons {
         (Person::new("ana").unwrap(), ApiKey::new(ANA_KEY)),
         (Person::new("bo").unwrap(), ApiKey::new(BO_KEY)),
         (Person::new("di").unwrap(), ApiKey::new(DI_KEY)),
+        (Person::new("el").unwrap(), ApiKey::new(EL_KEY)),
     ]
     .into()
 }
@@ -728,6 +735,68 @@ async fn a_chapter_is_read_only_if_kavita_shows_its_series() {
             assert_eq!(e.code, Code::NotFound, "{shown:?}, page {p}: {e}");
         }
     }
+}
+
+/// A series hidden from a reader by its age rating, not by its library,
+/// is hidden from her everywhere: no page, cached or on disk, no progress,
+/// no want, not found by a search. And so it stays where Kavita would tell
+/// her of its chapter and volume, as the series alone decides.
+#[tokio::test]
+async fn a_series_hidden_by_age_rating_gives_its_reader_nothing() {
+    let (s, _mount) = on_disk(pdf(&jpeg())).await;
+    let page = |page| PageArgs {
+        chapter: PDF_CHAPTER,
+        page,
+    };
+    // Page 0 is kept in the cache; page 1 is on disk, not yet drawn.
+    s.bridge.page(&caller(Some("ana")), page(0)).await.unwrap();
+    let el = caller(Some("el"));
+    for open in [false, true] {
+        s.fake.lock().unwrap().lookups_open = open;
+        for p in [0, 1] {
+            let e = s.bridge.page(&el, page(p)).await.unwrap_err();
+            assert_eq!(e.code, Code::NotFound, "lookups open {open}, page {p}: {e}");
+        }
+        let e = s
+            .bridge
+            .set_progress(
+                &el,
+                Progress {
+                    chapter: PDF_CHAPTER,
+                    page: 0,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "lookups open {open}: {e}");
+    }
+    assert!(
+        s.fake.lock().unwrap().progress.is_empty(),
+        "no progress written"
+    );
+    let e = s
+        .bridge
+        .want(
+            &el,
+            WantArgs {
+                series: 3,
+                want: true,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, Code::NotFound, "{e}");
+    let found = s
+        .bridge
+        .search(
+            &el,
+            SearchArgs {
+                query: "樣書".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(found.is_empty(), "not found by her search");
 }
 
 #[tokio::test]
