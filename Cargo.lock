@@ -2166,6 +2166,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuri-pub-drive"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "kuri-pub",
+ "rustix",
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "kuri-pub-facade"
 version = "0.0.0"
 dependencies = [
