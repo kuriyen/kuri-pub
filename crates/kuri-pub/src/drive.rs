@@ -1,0 +1,490 @@
+//! The methods of app `pub-drive`, pub's drive: their names, arguments and
+//! results (docs/drive.md).
+//!
+//! The drive is a home's files, in the folders the home names as places,
+//! served by a server (`kuri-pub-drive`) on the machine that stores them. It
+//! answers as the caller's person, whom the gateway names: a device paired
+//! for no one is refused with [`Code::NoPerson`](crate::Code::NoPerson). A
+//! place the person may not read, and anything in it, is
+//! [`Code::NotFound`](crate::Code::NotFound), as what does not exist is; one
+//! they may read and not change refuses a change with
+//! [`Code::ReadOnly`](crate::Code::ReadOnly).
+//!
+//! A path is relative to its place, `/`-separated, each segment by the
+//! depot's segment rule ([`check_path`]); the folder at the top of a place
+//! is the empty path. Nothing is replaced unseen: a change names the
+//! [`Entry::tag`] of what it changes, and is
+//! [`Code::Conflict`](crate::Code::Conflict) if that changed since.
+//!
+//! A file's bytes are bulk data, so they come on streams, as the depot's
+//! do: [`GET`] is opened with [`GetArgs`] and the server writes the bytes
+//! and closes; [`PUT`] is opened with [`PutArgs`], the client writes
+//! exactly `size` bytes and closes its side, and the server answers one
+//! [`PutResult`]. A refusal known before any byte moves is a fault on the
+//! open.
+//!
+//! Replies are read as written, as in [`crate::methods`]: a client skips
+//! what it does not know, so a [`PlaceKind`] it has never seen is
+//! [`PlaceKind::Other`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::methods::FaultBody;
+use crate::names::{MAX_PATH, check_segment};
+use crate::{Code, Fault};
+
+/// The Kuri Link app the drive serves.
+pub const APP: &str = "pub-drive";
+
+/// The places the person may read: () → `Vec<Place>`.
+pub const PLACES: &str = "places";
+/// One page of a folder's entries: [`ListArgs`] → [`EntryPage`].
+pub const LIST: &str = "list";
+/// One entry: [`PathArgs`] → [`Entry`].
+pub const STAT: &str = "stat";
+/// Opens a stream that carries a file's bytes: [`GetArgs`].
+pub const GET: &str = "get";
+/// Opens a stream that takes a file's bytes: [`PutArgs`], answered by one
+/// [`PutResult`].
+pub const PUT: &str = "put";
+/// Makes a folder: [`PathArgs`] → [`Entry`].
+pub const MKDIR: &str = "mkdir";
+/// Moves or renames within a place: [`MoveArgs`] → [`Entry`] at `to`.
+pub const MOVE: &str = "move";
+/// Moves a file or folder to its place's trash: [`RemoveArgs`] →
+/// [`Removed`].
+pub const REMOVE: &str = "remove";
+/// One page of a place's trash, newest first: [`TrashArgs`] →
+/// [`TrashPage`].
+pub const TRASH: &str = "trash";
+/// Puts back what was removed, where it was: [`RestoreArgs`] → [`Entry`].
+pub const RESTORE: &str = "restore";
+
+/// The methods that are calls.
+pub const CALLS: [&str; 8] = [PLACES, LIST, STAT, MKDIR, MOVE, REMOVE, TRASH, RESTORE];
+/// The methods that open a stream.
+pub const OPENS: [&str; 2] = [GET, PUT];
+
+/// How many entries a page holds when the request does not say.
+pub const DEFAULT_LIMIT: u32 = 100;
+/// The most entries a page holds, whatever the request says.
+pub const MAX_LIMIT: u32 = 1000;
+
+/// The name of the drive's own folder at the top of every place: its
+/// temporary files and its trash. Never listed, and no path names it.
+pub const OWN_FOLDER: &str = ".kuri-drive";
+
+/// A place the person may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// The id a request names it by: opaque, stable while the server's
+    /// configuration is.
+    pub place: String,
+    /// What the front shows.
+    pub name: String,
+    /// Which app opens what is inside.
+    pub kind: PlaceKind,
+    /// Whether the person may change it.
+    pub write: bool,
+}
+
+/// What a place holds, for the front to choose the app that opens it. The
+/// drive itself treats every place alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    /// Any files.
+    Files,
+    /// Books, read through pub's library.
+    Books,
+    /// Films and other video.
+    Video,
+    /// Music.
+    Music,
+    /// Games.
+    Games,
+    /// A kind this version of the contract does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// A file, folder or link in a place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Its name in its folder, as it is on disk.
+    pub name: String,
+    /// Whether it is a folder.
+    pub dir: bool,
+    /// Its size in bytes; 0 for a folder.
+    pub size: u64,
+    /// When its content last changed, in milliseconds since the Unix epoch.
+    pub modified: u64,
+    /// Which content it holds: a different tag is different content.
+    /// Opaque; passed back to name what a change acts on.
+    pub tag: String,
+    /// A symbolic link: listed, never opened, entered, moved or removed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub link: bool,
+    /// A name on disk that breaks the segment rule, made by something other
+    /// than the drive: it can be fetched and moved by this name, and no new
+    /// name may be like it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bad: bool,
+}
+
+/// One page of a folder's entries, in bytewise order of their names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryPage {
+    /// This page's entries.
+    pub items: Vec<Entry>,
+    /// The name to pass as `after` for the next page; absent on the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// What [`LIST`] lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListArgs {
+    /// The place.
+    pub place: String,
+    /// The folder, from the top of the place; empty for the top.
+    pub dir: String,
+    /// The last name of the previous page, compared bytewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// How many entries; [`DEFAULT_LIMIT`] if absent, at most [`MAX_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// A path in a place, for [`STAT`] and [`MKDIR`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathArgs {
+    /// The place.
+    pub place: String,
+    /// The path, from the top of the place.
+    pub path: String,
+}
+
+/// What [`GET`] sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetArgs {
+    /// The place.
+    pub place: String,
+    /// The file.
+    pub path: String,
+    /// Where to start, for a fetch resumed; the start if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// The tag the caller last saw: given, the open is
+    /// [`Code::Conflict`](crate::Code::Conflict) if the file changed since,
+    /// so a resumed fetch never joins two contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+/// What [`PUT`] takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutArgs {
+    /// The place.
+    pub place: String,
+    /// The file to make, or to replace.
+    pub path: String,
+    /// The bytes the client sends.
+    pub size: u64,
+    /// The tag of the file to replace. Absent, the path must be free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<String>,
+}
+
+/// The one answer a [`PUT`] stream gives after the client's bytes, shaped
+/// as the depot's ([`crate::methods::PutResult`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PutResult {
+    /// Kept: the file, as it now is.
+    Kept {
+        /// Its entry.
+        entry: Entry,
+    },
+    /// Not kept; nothing of it is left in the place.
+    Error {
+        /// Why.
+        error: FaultBody,
+    },
+}
+
+impl From<Fault> for PutResult {
+    fn from(f: Fault) -> PutResult {
+        PutResult::Error {
+            error: FaultBody {
+                code: f.code.as_str().to_owned(),
+                detail: f.detail,
+            },
+        }
+    }
+}
+
+impl PutResult {
+    /// The entry, or the fault.
+    pub fn into_result(self) -> Result<Entry, Fault> {
+        match self {
+            PutResult::Kept { entry } => Ok(entry),
+            PutResult::Error { error } => Err(Fault::new(Code::parse(&error.code), error.detail)),
+        }
+    }
+}
+
+/// What [`MOVE`] moves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveArgs {
+    /// The place; a move never leaves it.
+    pub place: String,
+    /// What to move.
+    pub from: String,
+    /// Where to; must be free.
+    pub to: String,
+    /// The tag of what is at `from`.
+    pub tag: String,
+}
+
+/// What [`REMOVE`] removes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveArgs {
+    /// The place.
+    pub place: String,
+    /// The file or folder.
+    pub path: String,
+    /// Its tag.
+    pub tag: String,
+}
+
+/// What [`REMOVE`] answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    /// Its name in the trash, for [`RESTORE`].
+    pub trashed: String,
+}
+
+/// What [`TRASH`] lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashArgs {
+    /// The place.
+    pub place: String,
+    /// The last trash name of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// How many; [`DEFAULT_LIMIT`] if absent, at most [`MAX_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Something in a place's trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trashed {
+    /// Its name in the trash.
+    pub trashed: String,
+    /// Where it was, from the top of the place.
+    pub path: String,
+    /// When it was removed, in milliseconds since the Unix epoch.
+    pub removed: u64,
+    /// Whether it is a folder.
+    pub dir: bool,
+    /// Its size in bytes; 0 for a folder.
+    pub size: u64,
+}
+
+/// One page of a place's trash, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashPage {
+    /// This page's.
+    pub items: Vec<Trashed>,
+    /// The trash name to pass as `after` for the next page; absent on the
+    /// last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// What [`RESTORE`] puts back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreArgs {
+    /// The place.
+    pub place: String,
+    /// Its name in the trash.
+    pub trashed: String,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Checks a path in a place: `/`-separated, each segment by the depot's
+/// segment rule, at most [`MAX_PATH`] bytes, never naming [`OWN_FOLDER`]
+/// at its top. The empty path, the top of the place, passes only if `top`
+/// says it may.
+///
+/// This is the rule for a name the drive is asked to make or to find by
+/// a name it made. An entry listed `bad` is found by its name as listed,
+/// which the server checks against what is on disk instead.
+pub fn check_path(path: &str, top: bool) -> Result<(), String> {
+    if path.is_empty() {
+        return if top {
+            Ok(())
+        } else {
+            Err("the top of a place is not a file".into())
+        };
+    }
+    if path.len() > MAX_PATH {
+        return Err(format!("path {path:?} is over {MAX_PATH} bytes"));
+    }
+    let mut segments = path.split('/');
+    if segments
+        .clone()
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(OWN_FOLDER))
+    {
+        return Err(format!("{OWN_FOLDER} is the drive's own"));
+    }
+    segments.try_for_each(|segment| {
+        check_segment(segment).map_err(|why| format!("path {path:?}: segment {segment:?} {why}"))
+    })
+}
+
+/// A request's page size, made sane.
+pub fn limit(asked: Option<u32>) -> u32 {
+    asked.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round<T: Serialize + for<'de> Deserialize<'de>>(value: &T) -> T {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(value, &mut bytes).unwrap();
+        ciborium::from_reader(bytes.as_slice()).unwrap()
+    }
+
+    #[test]
+    fn paths_keep_the_segment_rule_and_stay_out_of_the_drives_own_folder() {
+        for good in [
+            "a",
+            "a/b.txt",
+            "照片/2026/海.jpg",
+            ".hidden",
+            "a/.kuri-drive",
+        ] {
+            assert_eq!(check_path(good, false), Ok(()), "{good}");
+        }
+        for bad in [
+            "/a",
+            "a/",
+            "a//b",
+            "../a",
+            "a/..",
+            "a\\b",
+            "con",
+            "a/b.",
+            "a/b ",
+            ".kuri-drive",
+            ".kuri-drive/tmp/x",
+            ".Kuri-Drive",
+            ".KURI-DRIVE/trash",
+            "a\u{0}b",
+        ] {
+            assert!(check_path(bad, true).is_err(), "{bad:?}");
+        }
+        let at_most = format!("{}aaaa", "aaaaaaaaa/".repeat(102));
+        assert_eq!(at_most.len(), MAX_PATH);
+        assert_eq!(check_path(&at_most, false), Ok(()));
+        assert!(
+            check_path(&format!("{at_most}a"), false).is_err(),
+            "too long"
+        );
+    }
+
+    #[test]
+    fn only_a_folder_may_be_the_top_of_a_place() {
+        assert_eq!(check_path("", true), Ok(()));
+        assert!(check_path("", false).is_err());
+    }
+
+    #[test]
+    fn a_page_holds_one_to_the_most() {
+        assert_eq!(limit(None), DEFAULT_LIMIT);
+        assert_eq!(limit(Some(0)), 1);
+        assert_eq!(limit(Some(5)), 5);
+        assert_eq!(limit(Some(1_000_000)), MAX_LIMIT);
+    }
+
+    #[test]
+    fn a_kind_this_contract_does_not_know_reads_as_other() {
+        let read = |text: &str| -> PlaceKind {
+            let mut bytes = Vec::new();
+            ciborium::into_writer(&text, &mut bytes).unwrap();
+            ciborium::from_reader(bytes.as_slice()).unwrap()
+        };
+        assert_eq!(read("books"), PlaceKind::Books);
+        assert_eq!(read("photos"), PlaceKind::Other);
+    }
+
+    #[test]
+    fn an_entry_leaves_out_what_is_not_so() {
+        let plain = Entry {
+            name: "a.txt".into(),
+            dir: false,
+            size: 3,
+            modified: 1,
+            tag: "t".into(),
+            link: false,
+            bad: false,
+        };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&plain, &mut bytes).unwrap();
+        let map: ciborium::Value = ciborium::from_reader(bytes.as_slice()).unwrap();
+        let keys: Vec<String> = map
+            .as_map()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.as_text().unwrap().to_owned())
+            .collect();
+        assert_eq!(keys, ["name", "dir", "size", "modified", "tag"]);
+        assert_eq!(round(&plain), plain);
+        let odd = Entry {
+            link: true,
+            bad: true,
+            ..plain
+        };
+        assert_eq!(round(&odd), odd);
+    }
+
+    #[test]
+    fn a_put_answers_an_entry_or_an_error() {
+        let error = PutResult::from(Fault::new(Code::Conflict, "taken"));
+        assert_eq!(round(&error), error);
+        assert_eq!(
+            round(&error).into_result(),
+            Err(Fault::new(Code::Conflict, "taken"))
+        );
+        let entry = Entry {
+            name: "a.txt".into(),
+            dir: false,
+            size: 3,
+            modified: 1,
+            tag: "t".into(),
+            link: false,
+            bad: false,
+        };
+        let kept = PutResult::Kept {
+            entry: entry.clone(),
+        };
+        assert_eq!(round(&kept).into_result(), Ok(entry));
+        let args = PutArgs {
+            place: "mine".into(),
+            path: "a.txt".into(),
+            size: 3,
+            replace: None,
+        };
+        assert_eq!(round(&args), args);
+    }
+}

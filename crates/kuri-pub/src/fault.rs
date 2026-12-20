@@ -53,13 +53,15 @@ pub enum Code {
     /// From `pub-library`: the calling device is no one's, or its person
     /// has no place in the library.
     NoPerson,
+    /// From `pub-drive`: the person may read the place and not change it.
+    ReadOnly,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 16] = [
+pub const CODES: [Code; 17] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -76,6 +78,7 @@ pub const CODES: [Code; 16] = [
     Code::NotPatchable,
     Code::Busy,
     Code::NoPerson,
+    Code::ReadOnly,
 ];
 
 impl Code {
@@ -98,6 +101,7 @@ impl Code {
             Code::NotPatchable => "not_patchable",
             Code::Busy => "busy",
             Code::NoPerson => "no_person",
+            Code::ReadOnly => "read_only",
             Code::Unknown(code) => code,
         }
     }

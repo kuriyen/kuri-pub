@@ -124,7 +124,7 @@ encoding subset; faults are kuri-pub's `code: detail`.
 | `list` | call | `{place, dir, after?, limit?}` | `{items: [Entry], next?}`, bytewise order by name |
 | `stat` | call | `{place, path}` | `Entry` |
 | `get` | stream | `{place, path, offset?, tag?}` | the file's bytes from `offset`, then the end |
-| `put` | stream | `{place, path, size, replace?: tag}` | client sends `size` bytes; server answers `{entry: Entry}` or `{error}` |
+| `put` | stream | `{place, path, size, replace?: tag}` | client sends `size` bytes; server answers `{entry: Entry}` or `{error: {code, detail}}`, as the depot's `put` |
 | `mkdir` | call | `{place, path}` | `Entry` |
 | `move` | call | `{place, from, to, tag}` | `Entry` at `to` |
 | `remove` | call | `{place, path, tag}` | `{trashed: text}`, the trash name |
