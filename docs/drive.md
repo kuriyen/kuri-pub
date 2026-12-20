@@ -29,6 +29,14 @@ folders.
 
 ## Places
 
+> **Changing:** [setup.md](setup.md#the-drive). Places move out of the config
+> file into the drive's state. An owner's device adds them one at a time,
+> through owner methods, and a fresh drive shares nothing. Who is under age,
+> and whether a device is an owner's, come from the gateway's claims, not
+> from an `adults` list, and a missing claim is the narrowest. No place may
+> meet the library's folders, whoever reads it. What follows describes the
+> config this replaces.
+
 A home does not give the drive its disks. It names **places**: folders on
 the storage host, each with who may see it and who may change it.
 

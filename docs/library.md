@@ -44,6 +44,17 @@ Faults are kuri-pub's (`code: detail`), and two are the library's own:
 
 ## Who reads
 
+> **Changing:** [setup.md](setup.md#the-library). Every step is an owner
+> method of the bridge, in the app, not a file written by hand:
+> - Kavita's admin, `[readers]`, the books' mount and series ratings.
+> - Who is under age comes from the household in the gateway's claims. A
+>   Kavita user is made only for a household person the library was given
+>   to.
+> - The bridge keeps each user in step with the household and the rules,
+>   rather than setting them once.
+> - A person the owner removes is forgotten, their user deleted even if
+>   confirmed.
+
 A person is a name the home's gateway pairs devices for (`kuri-link-gateway
 pair phone --person NAME`, Kuri Link 0.6.0 or later). The gateway tells the
 bridge whose device is calling, in each request's claims, and the bridge
