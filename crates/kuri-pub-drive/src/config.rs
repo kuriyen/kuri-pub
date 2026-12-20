@@ -6,8 +6,8 @@
 //! state = "/var/lib/kuri-pub-drive"
 //! # Who `adults` means. Everyone else is a minor.
 //! adults = ["ana"]
-//! # The folders pub's library serves. No place a minor may read is, holds
-//! # or is inside one of them: only the library keeps a book from a reader
+//! # The folders pub's library serves, `[]` if none: required. No place is,
+//! # holds or is inside one of them: only the library keeps a book from a reader
 //! # by its age rating.
 //! library = ["/volume1/books"]
 //! # The largest file a put takes, in GiB (default 64).
@@ -57,7 +57,8 @@ struct Written {
     state: PathBuf,
     #[serde(default)]
     adults: Vec<String>,
-    #[serde(default)]
+    /// Required, `[]` if there is no library: left out, it would keep
+    /// nothing from anyone without a word.
     library: Vec<PathBuf>,
     #[serde(default = "default_max")]
     max_file_gib: u64,
@@ -213,22 +214,15 @@ impl Config {
         }
     }
 
-    /// Whether some minor may read `place`: anyone may, if it takes in
-    /// everyone or a person not named an adult, or if it is each person's
-    /// own.
-    fn minors_read(&self, place: &PlaceRule) -> bool {
-        let some_minor = |who: &Who| match who {
-            Who::Everyone | Who::Owner => true,
-            Who::Named(names) => names.iter().any(|n| self.minor(n)),
-            Who::Adults | Who::Nobody => false,
-        };
-        some_minor(&place.read) || some_minor(&place.write)
-    }
-
     /// Checks the folders on disk: each place's folder (for a place with
     /// `{person}`, the one that holds them) and the library's are there,
-    /// no place's is, holds or is inside another's, and none a minor may
-    /// read meets the library's.
+    /// and no place's is, holds or is inside another's, or the library's.
+    ///
+    /// No place meets the library's folders, whoever may read it: only the
+    /// library keeps a book from a minor, by its age rating, and a place
+    /// for adults alone would still stand on the drive's own list of who is
+    /// an adult, one more list to get wrong. Adults manage the library's
+    /// files at home, over the share.
     pub fn check_disk(&self) -> Result<(), String> {
         let real = |path: &Path, what: &str| -> Result<PathBuf, String> {
             let real = std::fs::canonicalize(path)
@@ -256,12 +250,10 @@ impl Config {
                     place.name
                 ));
             }
-            if self.minors_read(place)
-                && let Some(books) = library.iter().find(|l| meets(l, &at))
-            {
+            if let Some(books) = library.iter().find(|l| meets(l, &at)) {
                 return Err(format!(
-                    "place {:?} may be read by a minor and meets the library's {}: only \
-                     the library keeps a book from a minor by its age rating",
+                    "place {:?} meets the library's {}: books are read through the \
+                     library, which alone keeps a book from a minor by its age rating",
                     place.name,
                     books.display()
                 ));
@@ -455,7 +447,7 @@ mod tests {
     #[test]
     fn a_place_for_adults_when_none_is_named_is_refused() {
         let e = Config::parse(
-            "state = \"/s\"\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
+            "state = \"/s\"\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
         )
         .unwrap_err();
         assert!(e.contains("names no one"), "{e}");
@@ -557,24 +549,24 @@ mod tests {
     }
 
     #[test]
-    fn the_library_is_never_a_place_a_minor_reads() {
+    fn no_place_meets_the_library_whoever_reads_it() {
         let (_root, r) = disk();
         let place = |path: &str, read: &str| {
             format!("[[place]]\nname = \"B\"\npath = \"{r}{path}\"\nread = {read}\n")
         };
-        assert_eq!(on_disk(&r, &place("/books", "\"adults\"")), Ok(()));
-        assert_eq!(on_disk(&r, &place("/books", "[\"ana\"]")), Ok(()));
         for (path, read) in [
+            // Even for adults alone: the drive's list of adults is not the
+            // library's.
+            ("/books", "\"adults\""),
+            ("/books", "[\"ana\"]"),
             ("/books", "\"everyone\""),
-            ("/books", "[\"ana\", \"bo\"]"),
             ("/books/kids", "\"everyone\""),
             // A place that holds the library holds its books too.
-            ("", "\"everyone\""),
+            ("", "\"adults\""),
         ] {
             let e = on_disk(&r, &place(path, read)).unwrap_err();
             assert!(e.contains("age rating"), "{path} {read}: {e}");
         }
-        // Each person's own folder is a minor's too.
         let e = on_disk(
             &r,
             &format!(
@@ -583,15 +575,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("age rating"), "{e}");
-        // A minor given write is given read.
-        let e = on_disk(
-            &r,
-            &format!(
-                "[[place]]\nname = \"B\"\npath = \"{r}/books\"\nread = \"adults\"\nwrite = [\"bo\"]\n"
-            ),
+        assert_eq!(on_disk(&r, &place("/films", "\"adults\"")), Ok(()));
+    }
+
+    #[test]
+    fn a_config_that_says_nothing_of_the_library_is_refused() {
+        let e = Config::parse(
+            "state = \"/s\"\nadults = [\"ana\"]\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
         )
         .unwrap_err();
-        assert!(e.contains("age rating"), "{e}");
+        assert!(e.contains("library"), "{e}");
+        Config::parse(
+            "state = \"/s\"\nadults = [\"ana\"]\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -619,7 +616,9 @@ mod tests {
         for (a, b) in [
             ("/family", "/family"),
             ("/home", "/home/{person}"),
-            ("", "/films"),
+            // The second holds the first (and the library: the overlap is
+            // found first).
+            ("/films", ""),
         ] {
             let places = two(a, b).replace(
                 &format!("\"{r}/home/{{person}}\"\nread = \"adults\""),

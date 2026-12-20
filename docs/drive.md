@@ -73,11 +73,12 @@ kind = "video"                    # a hint for the front, below
   The drive itself treats every place alike.
 - **Books stay with the library.** A minor's books are kept from them by
   their age rating, which only the library applies. A folder the library
-  serves is therefore never in a place a minor may read: the config's
-  `library` lists those folders, and the drive refuses to start with a
-  place a minor may read (by `read` or `write`, and every place with
-  `{person}`) whose folder is, holds or is inside one of them, links
-  resolved. Adults may be given it. The paths are as the drive sees them:
+  serves is therefore never in a place, whoever may read it: a place for
+  adults alone would still stand on the drive's own list of who is an
+  adult, one more list to get wrong. The config's `library` lists those
+  folders, `[]` if there is none, and the drive refuses to start with a
+  place whose folder is, holds or is inside one of them, links resolved.
+  Adults manage the library's files over the home's share. The paths are as the drive sees them:
   a second mount of a library folder (a bind mount, a share mounted back)
   is not seen as the same folder, so the drive's host, or its container,
   mounts the places and nothing else.
