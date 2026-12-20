@@ -17,7 +17,7 @@ kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.6.0" }
 rustix = { version = "1", features = ["fs"] }
 getrandom = "0.4"
 ciborium = "0.2.2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "signal", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "fs", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 

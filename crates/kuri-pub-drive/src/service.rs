@@ -21,12 +21,16 @@ use kuri_pub::drive::{
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::OnceCell;
 
 use crate::config::{Config, Folder, PlaceRule};
 use crate::fs::{self, Place};
 
 /// The size of the chunks a file is sent and taken in.
 pub const CHUNK: usize = 64 * 1024;
+
+/// A person's own folder, opened by the first request that needs it.
+type Own = Arc<OnceCell<Arc<Place>>>;
 
 /// The drive, serving the places its config names.
 #[derive(Debug)]
@@ -35,8 +39,11 @@ pub struct Drive {
     /// Each place's folder, opened once, in the config's order; none for a
     /// place with a folder for each person.
     shared: Vec<Option<Arc<Place>>>,
-    /// The persons' own folders opened so far, by place and person.
-    own: Mutex<BTreeMap<(usize, String), Arc<Place>>>,
+    /// The persons' own folders, by place and person: each opened, checked
+    /// and cleared once, by the first request that needs it, while any other
+    /// waits for it. A second clearing could take away an upload the first
+    /// request had just begun.
+    own: Mutex<BTreeMap<(usize, String), Own>>,
 }
 
 /// What a request may do in a place.
@@ -107,22 +114,28 @@ impl Drive {
         match (&self.shared[i], &rule.folder) {
             (Some(place), _) => Ok(place.clone()),
             (None, Folder::PerPerson(parent)) => {
-                let key = (i, person);
-                if let Some(place) = self.own.lock().expect("not poisoned").get(&key) {
-                    return Ok(place.clone());
-                }
-                let parent = parent.clone();
-                let person = key.1.clone();
-                let place = blocking(move || {
-                    let mut place = Place::open_or_make(&parent, &person)?;
-                    place.check_renames()?;
-                    place.clear_unfinished()?;
-                    Ok(place)
-                })
-                .await
-                .map(Arc::new)?;
-                let mut own = self.own.lock().expect("not poisoned");
-                Ok(own.entry(key).or_insert(place).clone())
+                let cell = self
+                    .own
+                    .lock()
+                    .expect("not poisoned")
+                    .entry((i, person.clone()))
+                    .or_default()
+                    .clone();
+                // One that fails leaves the cell empty, for the next to try.
+                let place = cell
+                    .get_or_try_init(|| async {
+                        let parent = parent.clone();
+                        let place = blocking(move || {
+                            let mut place = Place::open_or_make(&parent, &person)?;
+                            place.check_renames()?;
+                            place.clear_unfinished()?;
+                            Ok(place)
+                        })
+                        .await?;
+                        Ok::<_, Fault>(Arc::new(place))
+                    })
+                    .await?;
+                Ok(place.clone())
             }
             (None, Folder::Shared(_)) => unreachable!("a shared place's folder is opened at start"),
         }

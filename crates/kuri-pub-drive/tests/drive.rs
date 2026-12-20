@@ -618,3 +618,30 @@ async fn a_file_is_replaced_moved_removed_and_restored_through_the_drive() {
         b"two"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_first_requests_at_once_all_keep_their_files() {
+    let s = Arc::new(setup());
+    let mut set = tokio::task::JoinSet::new();
+    for n in 0..16 {
+        let s = s.clone();
+        set.spawn(async move {
+            put(
+                &s,
+                "dee",
+                "Mine",
+                &format!("f{n}.bin"),
+                &[n as u8; 64 << 10],
+            )
+            .await
+        });
+    }
+    while let Some(done) = set.join_next().await {
+        done.unwrap().expect("every first put is kept");
+    }
+    let names = std::fs::read_dir(s.root.path().join("home/dee"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name() != ".kuri-drive")
+        .count();
+    assert_eq!(names, 16);
+}
