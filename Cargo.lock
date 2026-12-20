@@ -2170,6 +2170,7 @@ name = "kuri-pub-drive"
 version = "0.0.0"
 dependencies = [
  "getrandom 0.4.3",
+ "kuri-link",
  "kuri-pub",
  "rustix",
  "serde",
