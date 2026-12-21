@@ -78,10 +78,10 @@ kind = "video"                    # a hint for the front, below
   adult, one more list to get wrong. The config's `library` lists those
   folders, `[]` if there is none, and the drive refuses to start with a
   place whose folder is, holds or is inside one of them, links resolved.
-  Adults manage the library's files over the home's share. The paths are as the drive sees them:
-  a second mount of a library folder (a bind mount, a share mounted back)
-  is not seen as the same folder, so the drive's host, or its container,
-  mounts the places and nothing else.
+  Adults manage the library's files over the home's share. The paths are as
+  the drive sees them: a second mount of a library folder (a bind mount, a
+  share mounted back) is not seen as the same folder, so the drive's host,
+  or its container, mounts the places and nothing else.
 
 ## Who
 
@@ -194,10 +194,10 @@ true, bad?: true}`.
   two pages.
 
 Faults: the depot's `bad_name`, `bad_range`, `not_found`, `conflict`,
-`size_mismatch`, `too_large`, `storage`, and the library's `no_person`. A place the person may not read,
-and anything in it, is `not_found`, as a series the library does not show;
-one they may read and not change refuses every change, and its trash,
-with `read_only`.
+`size_mismatch`, `too_large`, `storage`, and the library's `no_person`. A
+place the person may not read, and anything in it, is `not_found`, as a
+series the library does not show; one they may read and not change refuses
+every change, and its trash, with `read_only`.
 
 ## Running it
 
