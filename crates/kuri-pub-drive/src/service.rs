@@ -563,9 +563,20 @@ mod tests {
         // opened, and clears nothing: a clearing after it had begun to use
         // the folder would remove what it was writing.
         let next = tokio::spawn(list(drive.clone()));
+        // However long it is given, it is not served before the first's
+        // clearing ends. The wait only gives a fault room to show; a correct
+        // drive passes whatever its length.
+        // The first is let go before the check fails, or the test would hang
+        // on its held thread instead of failing.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let early = next.is_finished();
         tokio::task::spawn_blocking(move || go.wait())
             .await
             .unwrap();
+        assert!(
+            !early,
+            "the next request was served before the clearing ended"
+        );
         next.await.unwrap().expect("the next request is served");
         list(drive.clone()).await.expect("and the one after");
         assert_eq!(MOST.load(Ordering::SeqCst), 1, "two clearings overlapped");
