@@ -35,11 +35,13 @@ type Own = Arc<OwnCell>;
 #[derive(Debug, Default)]
 struct OwnCell {
     place: OnceCell<Arc<Place>>,
-    /// Held, on the blocking thread, while the folder is opened, checked
-    /// and cleared. A request dropped midway leaves its blocking work
-    /// running; the next request's opening waits for it here, so two
-    /// clearings never overlap.
-    opening: Arc<std::sync::Mutex<()>>,
+    /// The folder once opened, checked and cleared, and the lock held while
+    /// that is done. A request waits for the lock before it starts any
+    /// blocking work, and its blocking work holds it to the end, so a
+    /// request dropped midway leaves work that finishes and keeps the place
+    /// here; the next request then takes the place and clears nothing, so
+    /// a folder is cleared once, before any request uses it.
+    opening: Arc<tokio::sync::Mutex<Option<Arc<Place>>>>,
 }
 
 /// The drive, serving the places its config names.
@@ -136,19 +138,22 @@ impl Drive {
                 let place = cell
                     .place
                     .get_or_try_init(|| async {
+                        let mut opened = cell.opening.clone().lock_owned().await;
+                        if let Some(place) = opened.as_ref() {
+                            return Ok(place.clone());
+                        }
                         let parent = parent.clone();
-                        let opening = cell.opening.clone();
-                        let place = blocking(move || {
-                            let _one = opening.lock().unwrap_or_else(|p| p.into_inner());
+                        blocking(move || {
                             let mut place = Place::open_or_make(&parent, &person)?;
                             place.check_renames()?;
                             #[cfg(test)]
                             let _in = tests::Opening::enter();
                             place.clear_unfinished()?;
+                            let place = Arc::new(place);
+                            *opened = Some(place.clone());
                             Ok(place)
                         })
-                        .await?;
-                        Ok::<_, Fault>(Arc::new(place))
+                        .await
                     })
                     .await?;
                 Ok(place.clone())
@@ -468,7 +473,6 @@ impl Service for Drive {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
-    use std::time::Duration;
 
     use kuri_link::{Caller, NodeKey, Origin, Value};
     use kuri_pub::drive::ListArgs;
@@ -476,9 +480,11 @@ mod tests {
     use super::Drive;
     use crate::config::Config;
 
-    /// How many openings are clearing a folder now, and the most at once.
+    /// How many openings are clearing a folder now, the most at once, and
+    /// how many have in all.
     static NOW: AtomicUsize = AtomicUsize::new(0);
     static MOST: AtomicUsize = AtomicUsize::new(0);
+    static ALL: AtomicUsize = AtomicUsize::new(0);
     /// Barriers the next opening waits at before it clears: one to say it
     /// is there, one to be let go.
     static HOLD: Mutex<Option<(Arc<Barrier>, Arc<Barrier>)>> = Mutex::new(None);
@@ -489,6 +495,7 @@ mod tests {
         pub(super) fn enter() -> Opening {
             let now = NOW.fetch_add(1, Ordering::SeqCst) + 1;
             MOST.fetch_max(now, Ordering::SeqCst);
+            ALL.fetch_add(1, Ordering::SeqCst);
             let hold = HOLD.lock().unwrap().take();
             if let Some((there, go)) = hold {
                 there.wait();
@@ -551,14 +558,21 @@ mod tests {
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
 
-        // The next request opens the folder again, while the first's
-        // clearing has not finished.
+        // The next request asks for the folder while the first's clearing
+        // has not finished. It waits for it, then takes the place the first
+        // opened, and clears nothing: a clearing after it had begun to use
+        // the folder would remove what it was writing.
         let next = tokio::spawn(list(drive.clone()));
-        tokio::time::sleep(Duration::from_millis(300)).await;
         tokio::task::spawn_blocking(move || go.wait())
             .await
             .unwrap();
         next.await.unwrap().expect("the next request is served");
+        list(drive.clone()).await.expect("and the one after");
         assert_eq!(MOST.load(Ordering::SeqCst), 1, "two clearings overlapped");
+        assert_eq!(
+            ALL.load(Ordering::SeqCst),
+            1,
+            "the folder was cleared again"
+        );
     }
 }
