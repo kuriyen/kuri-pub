@@ -30,7 +30,17 @@ use crate::fs::{self, Place};
 pub const CHUNK: usize = 64 * 1024;
 
 /// A person's own folder, opened by the first request that needs it.
-type Own = Arc<OnceCell<Arc<Place>>>;
+type Own = Arc<OwnCell>;
+
+#[derive(Debug, Default)]
+struct OwnCell {
+    place: OnceCell<Arc<Place>>,
+    /// Held, on the blocking thread, while the folder is opened, checked
+    /// and cleared. A request dropped midway leaves its blocking work
+    /// running; the next request's opening waits for it here, so two
+    /// clearings never overlap.
+    opening: Arc<std::sync::Mutex<()>>,
+}
 
 /// The drive, serving the places its config names.
 #[derive(Debug)]
@@ -121,13 +131,19 @@ impl Drive {
                     .entry((i, person.clone()))
                     .or_default()
                     .clone();
-                // One that fails leaves the cell empty, for the next to try.
+                // One that fails, or is dropped, leaves the cell empty, for
+                // the next to try.
                 let place = cell
+                    .place
                     .get_or_try_init(|| async {
                         let parent = parent.clone();
+                        let opening = cell.opening.clone();
                         let place = blocking(move || {
+                            let _one = opening.lock().unwrap_or_else(|p| p.into_inner());
                             let mut place = Place::open_or_make(&parent, &person)?;
                             place.check_renames()?;
+                            #[cfg(test)]
+                            let _in = tests::Opening::enter();
                             place.clear_unfinished()?;
                             Ok(place)
                         })
@@ -445,5 +461,104 @@ impl Service for Drive {
             .chain(drive::OPENS.iter())
             .map(|m| (*m).to_owned())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::time::Duration;
+
+    use kuri_link::{Caller, NodeKey, Origin, Value};
+    use kuri_pub::drive::ListArgs;
+
+    use super::Drive;
+    use crate::config::Config;
+
+    /// How many openings are clearing a folder now, and the most at once.
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    /// Barriers the next opening waits at before it clears: one to say it
+    /// is there, one to be let go.
+    static HOLD: Mutex<Option<(Arc<Barrier>, Arc<Barrier>)>> = Mutex::new(None);
+
+    pub(super) struct Opening;
+
+    impl Opening {
+        pub(super) fn enter() -> Opening {
+            let now = NOW.fetch_add(1, Ordering::SeqCst) + 1;
+            MOST.fetch_max(now, Ordering::SeqCst);
+            let hold = HOLD.lock().unwrap().take();
+            if let Some((there, go)) = hold {
+                there.wait();
+                go.wait();
+            }
+            Opening
+        }
+    }
+
+    impl Drop for Opening {
+        fn drop(&mut self) {
+            NOW.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn caller(person: &str) -> Caller {
+        Caller {
+            origin: Origin::Peer(NodeKey::generate().public()),
+            claims: Value::Map(vec![(
+                Value::Text("person".into()),
+                Value::Text(person.into()),
+            )]),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_open_dropped_midway_is_not_cleared_over() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        let r = root.path().display();
+        let config = Config::parse(&format!(
+            "state = \"{r}/state\"\nadults = []\nlibrary = []\n\
+             [[place]]\nname = \"Mine\"\npath = \"{r}/home/{{person}}\"\nwrite = \"self\"\n"
+        ))
+        .unwrap();
+        config.check_disk().unwrap();
+        let drive = Arc::new(Drive::new(config).unwrap());
+        let list = |drive: Arc<Drive>| async move {
+            drive
+                .list(
+                    &caller("dee"),
+                    ListArgs {
+                        place: "Mine".into(),
+                        dir: String::new(),
+                        after: None,
+                        limit: None,
+                    },
+                )
+                .await
+        };
+
+        let (there, go) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        *HOLD.lock().unwrap() = Some((there.clone(), go.clone()));
+        // The first request reaches the clearing and is dropped there; its
+        // blocking work stays, held.
+        let first = tokio::spawn(list(drive.clone()));
+        tokio::task::spawn_blocking(move || there.wait())
+            .await
+            .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+
+        // The next request opens the folder again, while the first's
+        // clearing has not finished.
+        let next = tokio::spawn(list(drive.clone()));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::task::spawn_blocking(move || go.wait())
+            .await
+            .unwrap();
+        next.await.unwrap().expect("the next request is served");
+        assert_eq!(MOST.load(Ordering::SeqCst), 1, "two clearings overlapped");
     }
 }
