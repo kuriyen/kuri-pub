@@ -58,8 +58,8 @@ a fresh install reaches through the app what the hand setup reaches.
   person or carried by a device.
   - The only ticket a person carries is the one that pairs a new device,
     shown as a QR code by a device already paired.
-- **A step is one step.** Adding a service is one choice on the setup page. The
-  installer then:
+- **A step is one step.** Adding a service is one choice on the setup page.
+  Setup then:
   - starts it;
   - gives it the folders it is allowed;
   - pairs it;
@@ -221,8 +221,13 @@ owner's device reaches the same methods with its `app` role.
 Who lives in the home, who among them is under age and who is an owner is
 account data. It lives in the open account layer, kuri-dot, where every
 person, like every other dot, is an account. kuri-dot runs on the install
-machine. Only setup may write to it: kuri-dot takes writes from one
-pairing, setup's, and from nothing else.
+machine. Only setup may write the household: kuri-dot takes writes to the
+household's log from one pairing, setup's, and from nothing else. (kuri-dot
+also carries chat, whose writes come from the members themselves; that is
+not the household.)
+
+kuri-dot comes first: the household is built in it from the start, and the
+gateway's copy is filled from it, never the other way round.
 
 The household in kuri-dot is a numbered log of changes:
 - a person added or removed, `minor`, `owner`;
@@ -306,9 +311,9 @@ Each service's manifest sorts its methods into four kinds:
     which apps it may change.
 - **Service** methods are steps one service takes for another: `forget`,
   each service's `check`, the drive's `meets_place` and
-  `library_folders`, the library's making of a Kavita library, and every
-  method of the file-side program and of kuri-dot. Setup is the service
-  most of them name.
+  `library_folders`, the library's making of a Kavita library, every
+  method of the file-side program, and kuri-dot's methods on the
+  household. Setup is the service most of them name.
 
 Every kind also names the services that may call each of its methods.
 
@@ -322,11 +327,11 @@ A device is paired with a role, never with every app:
 | setup | the setup page, for its person | read only, of every service, if its person is an owner | if its person is an owner | never |
 | page | the app's web page, for its person | of the services the person was given | never | never |
 | preview | the preview page | read only, of the services the person was given | never | never |
+| service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
 
 An owner is given every service the home runs, as long as they are an
 owner, on every device, by role. A service an owner gave a person by name,
 themselves included, is theirs whether or not they are an owner.
-| service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
 
 A setup page whose person is not an owner may use nothing at all.
 
@@ -480,9 +485,9 @@ Added from the services page, then set up on its own page.
    - whether a series with no rating counts as too high. It does by
      default.
 4. **Ratings.** The library page lists the series with no age rating, and
-   the owner rates them there, through an owner method. Each
-   rating is written through Kavita's API. Until a series is rated, minors do not see it. No one needs
-   Kavita's own pages.
+   the owner rates them there, through an owner method. Each rating is
+   written through Kavita's API. Until a series is rated, minors do not
+   see it. No one needs Kavita's own pages.
 5. **Who reads.** The owners, and whoever an owner gives the library to on
    the household page. That grant is the gateway's scope, set by setup:
    a device not given the library never reaches it.
@@ -587,9 +592,10 @@ its page asks for:
     thing: run the sandbox's `prepare` on a base from a release. Setup
     keeps the key and forgets the password.
   - Setup also installs, beside the forced command, the public key
-    releases are signed with. It takes a release's signed manifest and its base on standard
-    input, checks the signature against that key and the base's bytes
-    against the digest the manifest records, and refuses anything else.
+    releases are signed with. The forced command takes a release's signed
+    manifest and its base on standard input, checks the signature against
+    that key and the base's bytes against the digest the manifest
+    records, and refuses anything else.
     So whoever holds the SSH key cannot hand it a base of their own, and
     a later release needs nothing new on the build machine.
   - The forced command has one other verb, `remove`: it stops the
@@ -636,8 +642,8 @@ Its two pairings come from setup:
 
 ## What this changes, by repository
 
-- **kuri-dot:** the household as account data, a numbered log written only
-  by setup: persons, `minor` and `owner`, devices with their roles, and
+- **kuri-dot:** the household as account data, a numbered log only setup
+  writes: persons, `minor` and `owner`, devices with their roles, and
   which services each person has; names never given twice.
 - **Kuri Link:**
   - pairing names what it grants (on a branch);
@@ -685,13 +691,6 @@ Its two pairings come from setup:
 
 ## Open questions
 
-- **What comes first: kuri-dot, or the household in the gateway.** The
-  household's home is kuri-dot (above). kuri-dot is not started yet. Until
-  it is, the household could live in the gateway alone, written by setup
-  through the control socket, and move to kuri-dot later with no change to
-  any claim or any service, since services read only the claims. Or the
-  household waits for kuri-dot. Which one is a product decision, since it
-  decides when kuri-dot starts.
 - **A Kavita already running.** Using one needs, at least:
   - its address, reached only over loopback or HTTPS, as `library.md`
     requires;
