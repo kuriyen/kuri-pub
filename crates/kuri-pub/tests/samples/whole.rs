@@ -208,6 +208,8 @@ fn every_service_names_its_methods_by_the_contract() {
         .flat_map(|app| app.served_by)
         .copied()
         .chain(LEFT_OUT_CRATES)
+        // Its contract is its own yet, and has no samples.
+        .chain(["kuri-pub-setup"])
         .map(str::to_owned)
         .collect();
     assert_eq!(serving, known, "each is served_by of an app, or left out");

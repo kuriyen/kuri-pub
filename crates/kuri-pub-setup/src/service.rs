@@ -1,0 +1,326 @@
+//! Setup's own methods: what an owner asks of it, from the setup page or the
+//! native app, as the Kuri Link app [`contract::APP`].
+//!
+//! **Who** asks is what the gateway's claims say, as in every service: a
+//! person of the household, an owner, on a device paired as `app` or `setup`.
+//! The app's page and a preview are refused though their person is an owner,
+//! since the builder may have written what runs in them. An agent and a
+//! service are no one's device. The gateway's scopes say all this first; it
+//! is checked here again, so a device paired too widely by hand is refused.
+//! Whether the person is an owner is then checked a third time, against the
+//! household itself, as the change is made ([`Handle`]).
+//!
+//! Whoever runs the machine setup is on asks the same through
+//! [`local`](crate::local), as no person at all: the installer has to write
+//! the first owner before there is one.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
+use kuri_pub::{Code, Fault, access};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::catalog::Catalog;
+use crate::contract::{
+    self, AddPersonArgs, DeviceArgs, DeviceItem, GiveArgs, Household, Issued, Made, NOT_OWNER,
+    Pages, PairArgs, PersonArgs, PersonItem, ServiceArgs, ServiceItem, SetMinorArgs, SetOwnerArgs,
+    TicketArgs, TicketItem, WaitingItem, fault,
+};
+use crate::household::{Change, Device, Role};
+use crate::runner::{Handle, View};
+
+/// How long a change's answer waits for it to be done. Most are at once; one
+/// that waits for a service that is off is answered `done: false`.
+const DONE_WAIT: Duration = Duration::from_secs(5);
+
+/// Setup, as those who ask it for something reach it. Cheap to clone.
+#[derive(Clone)]
+pub struct Setup {
+    handle: Handle,
+    catalog: Catalog,
+    pages: Pages,
+}
+
+/// What a method answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Reply {
+    /// To [`HOUSEHOLD`](contract::HOUSEHOLD).
+    Household(Household),
+    /// To a change.
+    Made(Made),
+    /// To [`PAIR`](contract::PAIR).
+    Issued(Issued),
+}
+
+/// A method's arguments, in the form they came in.
+pub trait Args: Send {
+    /// The arguments as a `T`; why they are none.
+    fn read<T: DeserializeOwned>(self) -> Result<T, String>;
+}
+
+impl Args for Value {
+    fn read<T: DeserializeOwned>(self) -> Result<T, String> {
+        self.deserialized().map_err(|e| e.to_string())
+    }
+}
+
+impl Args for serde_json::Value {
+    fn read<T: DeserializeOwned>(self) -> Result<T, String> {
+        serde_json::from_value(self).map_err(|e| e.to_string())
+    }
+}
+
+/// The owner who is calling, as the claims say.
+fn owner(caller: &Caller) -> Result<String, Fault> {
+    let refused = |why: &str| Err(fault(NOT_OWNER, why));
+    let Some(person) = caller.person() else {
+        return refused("only a person's device may ask setup for anything");
+    };
+    if !access::is_owner(&caller.claims) {
+        return refused("only an owner sets the home up");
+    }
+    match caller.role() {
+        Some(kuri_link::Role::App | kuri_link::Role::Setup) => Ok(person.as_str().to_owned()),
+        _ => refused("only the setup page and the native app may ask setup for anything"),
+    }
+}
+
+impl Setup {
+    /// What `handle` reaches, in a home whose services are `catalog`'s and
+    /// whose pages are opened at `pages`.
+    pub fn new(handle: Handle, catalog: Catalog, pages: Pages) -> Setup {
+        Setup {
+            handle,
+            catalog,
+            pages,
+        }
+    }
+
+    /// What `method` answers to the owner `by`, or to whoever runs this
+    /// machine. Who `by` is has been checked.
+    pub async fn answer(
+        &self,
+        by: Option<&str>,
+        method: &str,
+        args: impl Args,
+    ) -> Result<Reply, Fault> {
+        let change = match method {
+            contract::HOUSEHOLD => {
+                return Ok(Reply::Household(self.household(&self.handle.view())));
+            }
+            contract::PAIR => return self.pair(by, read(args)?).await.map(Reply::Issued),
+            contract::ADD_PERSON => {
+                let AddPersonArgs {
+                    person,
+                    minor,
+                    owner,
+                } = read(args)?;
+                Change::AddPerson {
+                    person,
+                    minor,
+                    owner,
+                }
+            }
+            contract::REMOVE_PERSON => {
+                let PersonArgs { person } = read(args)?;
+                Change::RemovePerson { person }
+            }
+            contract::SET_MINOR => {
+                let SetMinorArgs { person, minor } = read(args)?;
+                Change::SetMinor { person, minor }
+            }
+            contract::SET_OWNER => {
+                let SetOwnerArgs { person, owner } = read(args)?;
+                Change::SetOwner { person, owner }
+            }
+            contract::ADD_SERVICE => {
+                let ServiceArgs { service } = read(args)?;
+                Change::AddService { service }
+            }
+            contract::REMOVE_SERVICE => {
+                let ServiceArgs { service } = read(args)?;
+                Change::RemoveService { service }
+            }
+            contract::GIVE => {
+                let GiveArgs { person, service } = read(args)?;
+                Change::Grant { person, service }
+            }
+            contract::TAKE_BACK => {
+                let GiveArgs { person, service } = read(args)?;
+                Change::Revoke { person, service }
+            }
+            contract::WITHDRAW => {
+                let TicketArgs { ticket } = read(args)?;
+                Change::WithdrawTicket { ticket }
+            }
+            contract::UNPAIR => {
+                let DeviceArgs { device } = read(args)?;
+                let key: Result<kuri_link::PeerId, _> = device.parse();
+                let key = key.map_err(|e| {
+                    Fault::new(Code::BadName, format!("{device:?} is no device's key: {e}"))
+                })?;
+                let device = key.to_string();
+                Change::RemoveDevice { device }
+            }
+            _ => {
+                return Err(Fault::new(
+                    Code::NotFound,
+                    format!("setup has no method {method}"),
+                ));
+            }
+        };
+        let number = self.handle.change(by, change).await?;
+        let done = self.handle.done(number, DONE_WAIT).await;
+        Ok(Reply::Made(Made { number, done }))
+    }
+
+    async fn pair(&self, by: Option<&str>, args: PairArgs) -> Result<Issued, Fault> {
+        let PairArgs {
+            person,
+            role,
+            agent,
+            origin,
+        } = args;
+        let origin = self.origin(role, origin)?;
+        let device = Device {
+            person,
+            role,
+            agent,
+        };
+        let at = origin.as_deref().unwrap_or_default();
+        let paired = self.handle.pair(by, device, at).await?;
+        let ticket = paired.ticket.to_string();
+        Ok(Issued {
+            number: paired.number,
+            done: self.handle.done(paired.number, DONE_WAIT).await,
+            // After the `#`, which a browser sends to no server.
+            link: origin.map(|origin| format!("{origin}/#{ticket}")),
+            name: paired.ticket.id(),
+            ticket,
+            expires: millis(paired.expires),
+        })
+    }
+
+    /// Where the page of a device paired as `role` is opened, `asked` if it
+    /// is one of its addresses; nowhere for what is no page.
+    fn origin(&self, role: Role, asked: Option<String>) -> Result<Option<String>, Fault> {
+        let refused = |why: String| Err(Fault::new(Code::BadName, why));
+        let origins = match role {
+            Role::Setup => &self.pages.setup,
+            Role::Page => &self.pages.page,
+            Role::Preview => &self.pages.preview,
+            Role::App | Role::Agent => {
+                return match asked {
+                    None => Ok(None),
+                    Some(_) => refused(format!("a device paired as {role} is no page")),
+                };
+            }
+        };
+        match asked {
+            Some(asked) if origins.contains(&asked) => Ok(Some(asked)),
+            Some(asked) => refused(format!("the {role} page is not at {asked:?}")),
+            None => match origins.first() {
+                Some(first) => Ok(Some(first.clone())),
+                None => refused(format!("this home has no address for the {role} page")),
+            },
+        }
+    }
+
+    /// The household as `view` shows it.
+    fn household(&self, view: &View) -> Household {
+        let persons = view.home.persons.iter().map(|(person, resident)| {
+            let devices = view.home.devices.iter();
+            let devices = devices.filter(|(_, device)| device.person == *person);
+            let tickets = view.home.tickets.iter();
+            let tickets = tickets.filter(|(_, ticket)| ticket.pairs.person == *person);
+            PersonItem {
+                person: person.clone(),
+                minor: resident.minor,
+                owner: resident.owner,
+                services: resident.given.iter().cloned().collect(),
+                devices: devices
+                    .map(|(key, device)| DeviceItem {
+                        device: key.clone(),
+                        role: device.role,
+                        agent: device.agent.clone(),
+                        paired: !view.astray.contains(key),
+                    })
+                    .collect(),
+                tickets: tickets
+                    .map(|(name, ticket)| TicketItem {
+                        ticket: name.clone(),
+                        role: ticket.pairs.role,
+                        agent: ticket.pairs.agent.clone(),
+                        expires: millis(ticket.expires),
+                    })
+                    .collect(),
+            }
+        });
+        let runs = &view.home.services;
+        // One the log has and this setup does not know can still be removed.
+        let mut services: Vec<String> = self.catalog.names().map(str::to_owned).collect();
+        services.extend(runs.iter().filter(|s| !self.catalog.knows(s)).cloned());
+        services.sort_unstable();
+        Household {
+            number: view.number,
+            done: view.done,
+            persons: persons.collect(),
+            services: services
+                .into_iter()
+                .map(|service| ServiceItem {
+                    runs: runs.contains(&service),
+                    service,
+                })
+                .collect(),
+            pages: self.pages.clone(),
+            waiting: view
+                .owed
+                .iter()
+                .map(|(forget, why)| WaitingItem {
+                    number: forget.number,
+                    service: forget.service.clone(),
+                    person: forget.person.clone(),
+                    why: why.clone(),
+                })
+                .collect(),
+            trouble: view.trouble.clone(),
+        }
+    }
+}
+
+fn read<T: DeserializeOwned>(args: impl Args) -> Result<T, Fault> {
+    args.read().map_err(|why| Fault::new(Code::BadName, why))
+}
+
+fn millis(secs: u64) -> u64 {
+    secs.saturating_mul(1000)
+}
+
+impl Service for Setup {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            if !contract::METHODS.iter().any(|m| m.name == method) {
+                return Err(AppError::NoSuchMethod(method));
+            }
+            let answered = match owner(&caller) {
+                Ok(by) => self.answer(Some(&by), &method, args).await,
+                Err(e) => Err(e),
+            };
+            let reply = answered.map_err(|f| AppError::Failed(f.to_string()))?;
+            Value::serialized(&reply).map_err(|e| AppError::Failed(format!("storage: {e}")))
+        })
+    }
+
+    fn method_names(&self) -> Vec<String> {
+        let names = contract::METHODS.iter().map(|m| m.name);
+        names.map(str::to_owned).collect()
+    }
+}

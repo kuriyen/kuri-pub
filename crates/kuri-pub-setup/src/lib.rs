@@ -10,6 +10,8 @@ pub mod forgets;
 pub mod gateway;
 pub mod grants;
 pub mod household;
+pub mod local;
 pub mod log;
 pub mod runner;
+pub mod service;
 pub mod state;
