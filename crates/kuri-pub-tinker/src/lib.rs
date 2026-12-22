@@ -17,3 +17,4 @@ pub mod config;
 pub mod host;
 pub mod links;
 pub mod service;
+mod words;

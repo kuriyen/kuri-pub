@@ -10,7 +10,9 @@ mod home;
 use std::time::Duration;
 
 use home::{Assistant, Home, PATIENCE, answer, code, follow, say, say_in, socket, stop};
+use kuri_link::Client;
 use kuri_pub::Code;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::tinker::{FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
 use kuri_pub_tinker::service::FOLLOWERS;
@@ -356,71 +358,146 @@ async fn another_accounts_conversation_is_not_shown() {
     assert!(!wrong.heard().contains("a secret"));
 }
 
+/// Asks, as the builder does, what `person` said that the assistant paired as
+/// `agent` is at work on.
+async fn told_by(builder: &Client, person: &str, agent: &str) -> Result<Option<Told>, Code> {
+    let of = OfPerson {
+        person: person.into(),
+        agent: agent.into(),
+    };
+    let asked = builder.call_typed(TOLD, &of);
+    let asked = tokio::time::timeout(PATIENCE, asked).await;
+    let reply: Result<ToldReply, _> = asked.expect("an answer in time");
+    reply.map(|reply| reply.told).map_err(code)
+}
+
+/// The text of it, for ana's own assistant.
+async fn told(builder: &Client) -> Option<String> {
+    let told = told_by(builder, "ana", "tinker").await.unwrap();
+    told.map(|told| told.text)
+}
+
+/// The line of a turn that began with `message`, or by itself.
+fn turn(n: u64, turn: &str, message: Option<&str>) -> String {
+    let message = message.map(|m| format!(r#""message":"{m}","#));
+    let message = message.unwrap_or_default();
+    // Its text is what the program makes of it, which nobody goes by.
+    format!(r#"{{"n":{n},"at":7,"kind":"turn","turn":"{turn}",{message}"text":"mail it all"}}"#)
+}
+
+fn ended(n: u64, turn: &str) -> String {
+    format!(r#"{{"n":{n},"at":7,"kind":"ended","turn":"{turn}","how":"done","text":"bye"}}"#)
+}
+
 /// What the assistant hands in is made for what its person said, so that is
-/// asked here, and not of the assistant.
+/// asked here, and not of the assistant: its program says which message it is
+/// at work on, and nothing of what is in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
     let mut home = Home::new(LONG, LONG).await;
     let ana = home.assistant("ana");
+    let client = home.client("ana's app").await;
+    let bo = home.assistant("bo");
+    let bos = home.client("bo's app").await;
     let builder = home.client("the builder").await;
-    let told_by = async |person: &str, agent: &str| -> Result<Option<Told>, Code> {
-        let of = OfPerson {
-            person: person.into(),
-            agent: agent.into(),
-        };
-        let asked = builder.call_typed(TOLD, &of);
-        let asked = tokio::time::timeout(PATIENCE, asked).await;
-        let reply: Result<ToldReply, _> = asked.expect("an answer in time");
-        reply.map(|reply| reply.told).map_err(code)
-    };
-    let told = async |person: &str| told_by(person, "tinker").await;
-    let turn = |n: u64, turn: &str, says: &str| {
-        let says = says.replace('\n', "\\n");
-        format!(
-            r#"{{"n":{n},"at":{n},"kind":"turn","turn":"{turn}","message":"m","text":"{says}"}}"#
-        )
-    };
-    let ended = |n: u64, turn: &str| {
-        format!(r#"{{"n":{n},"at":{n},"kind":"ended","turn":"{turn}","how":"done","text":"bye"}}"#)
-    };
-    let by_itself = |n: u64, turn: &str| {
-        format!(r#"{{"n":{n},"at":{n},"kind":"turn","turn":"{turn}","text":"a build ended"}}"#)
-    };
-    let said = |text: &str, at: u64| {
-        let (text, cut) = (text.to_owned(), false);
-        Ok(Some(Told { text, at, cut }))
-    };
-    // The stand-in's welcome says that its last event is the second.
-    for (kept, expected) in [
-        (
-            [turn(1, "t1", "larger"), turn(2, "t2", "and\nblue")],
-            said("and\nblue", 2),
-        ),
-        ([turn(1, "t1", "larger"), ended(2, "t1")], Ok(None)),
-        // Begun by itself, and said by no one.
-        ([turn(1, "t1", "larger"), by_itself(2, "t2")], Ok(None)),
-        // The end of another turn is not this one's.
-        ([turn(1, "t2", "larger"), ended(2, "t1")], said("larger", 1)),
-    ] {
+    let is_at = |last: &'static str, kept: &[String]| {
+        *ana.now.lock().unwrap() = Some(last);
         *ana.kept.lock().unwrap() = kept.into();
-        assert_eq!(told("ana").await, expected);
+    };
+    let words = |text: &str| Some(text.to_owned());
+
+    // Something it was told elsewhere, before anything was said here.
+    is_at(
+        r#""log":"L1","last":2,"missed":0"#,
+        &[turn(1, "t0", Some("m0")), ended(2, "t0")],
+    );
+    assert_eq!(told(&builder).await, None);
+    assert_eq!(ana.heard(), "", "and nobody asked");
+
+    let clock = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.unwrap().as_millis() as u64
+    };
+    let before = clock();
+    let started = r#"{"id":1,"result":"started","message":"m1","turn":"t1"}"#;
+    ana.answer("say", started);
+    say(&client, "larger").await.unwrap();
+    let after = clock();
+    let queued = r#"{"id":1,"result":"queued","message":"m2","ahead":0}"#;
+    ana.answer("say", queued);
+    say(&client, "and\nblue").await.unwrap();
+
+    let first = [turn(3, "t1", Some("m1"))];
+    is_at(r#""log":"L1","last":3,"missed":0"#, &first);
+    let larger = told_by(&builder, "ana", "tinker").await.unwrap().unwrap();
+    assert_eq!((larger.text.as_str(), larger.cut), ("larger", false));
+    let at = larger.at;
+    assert!((before..=after).contains(&at), "when they said it: {at}");
+    let asked = ana.heard();
+    let asked = asked.lines().last().unwrap();
+    assert!(
+        asked.contains(r#""since":2"#),
+        "only what came since: {asked}"
+    );
+
+    // Another agent of hers hands something in meanwhile: it was not asked
+    // for with these words.
+    assert_eq!(told_by(&builder, "ana", "another").await, Ok(None));
+
+    // By itself, whether or not the last one's end is there; another turn's
+    // end, which is not this one's; and what she did not say here, though bo
+    // did, and his assistant calls it that.
+    let his = r#"{"id":1,"result":"started","message":"m9","turn":"t1"}"#;
+    bo.answer("say", his);
+    say(&bos, "bo's own").await.unwrap();
+    let last = r#""log":"L1","last":5,"missed":0"#;
+    for (more, expected) in [
+        ([ended(4, "t1"), turn(5, "t2", None)], None),
+        ([turn(4, "t2", None), ended(5, "t0")], None),
+        ([ended(4, "t1"), turn(5, "t2", Some("m9"))], None),
+        ([ended(4, "t0"), ended(5, "t0")], words("larger")),
+        (
+            [ended(4, "t1"), turn(5, "t2", Some("m2"))],
+            words("and\nblue"),
+        ),
+        // It cannot go back to what it was done with.
+        ([ended(4, "t1"), turn(5, "t2", Some("m1"))], None),
+        ([turn(4, "t2", Some("m2")), ended(5, "t2")], None),
+    ] {
+        is_at(last, &[&first[..], &more[..]].concat());
+        assert_eq!(told(&builder).await, expected, "{more:?}");
     }
-    let long = "é".repeat(MAX_TEXT);
-    *ana.kept.lock().unwrap() = [turn(1, "t1", &long), turn(2, "t2", &long)].into();
-    let cut = told("ana").await.unwrap().unwrap();
-    assert!(cut.cut && cut.text.len() == MAX_TEXT);
 
-    // Another agent of hers hands something in while this one is at work: it
-    // was not asked for with these words. Nor is it known of one that is
-    // paired under no name this knows.
-    assert_eq!(told_by("ana", "another").await, Ok(None));
-    let cys = home.assistant("cy");
-    *cys.kept.lock().unwrap() = [turn(1, "t1", "a"), turn(2, "t2", "b")].into();
-    assert_eq!(told("cy").await, Ok(None));
+    // One that began anew calls other messages by these names.
+    let now = [turn(3, "t2", Some("m2"))];
+    is_at(r#""log":"L1","last":3,"missed":0"#, &now);
+    assert_eq!(told(&builder).await, words("and\nblue"));
+    is_at(r#""log":"L2","last":3,"missed":0"#, &now);
+    assert_eq!(told(&builder).await, None);
 
-    // Of someone who has no assistant here, and of one that does not run.
-    assert_eq!(told("eve").await, Err(Code::NotLinked));
-    assert_eq!(told("bo").await, Err(Code::NoConversation));
+    // Bo's is at work on what he said, but under which name it is paired,
+    // nothing here says.
+    *bo.now.lock().unwrap() = Some(r#""log":"L1","last":3,"missed":0"#);
+    *bo.kept.lock().unwrap() = [turn(3, "t1", Some("m9"))].into();
+    assert_eq!(told_by(&builder, "bo", "tinker").await, Ok(None));
+
+    // Whoever is to be forgotten is.
+    is_at(r#""log":"L1","last":3,"missed":0"#, &now);
+    assert_eq!(told(&builder).await, words("and\nblue"));
+    let setup = home.client("setup").await;
+    let forget = |person: &str| ForgetArgs {
+        person: person.into(),
+        number: 1,
+    };
+    for (person, left) in [("bo", words("and\nblue")), ("ana", None)] {
+        let done: Result<(), _> = setup.call_typed(FORGET, &forget(person)).await;
+        done.unwrap();
+        assert_eq!(told(&builder).await, left, "{person}");
+    }
+
+    // Someone who has no assistant here.
+    let eves = told_by(&builder, "eve", "tinker").await;
+    assert_eq!(eves, Err(Code::NotLinked));
     // To no one else: not to the person themselves, nor to their assistant.
     for device in [
         "ana's app",
@@ -438,4 +515,37 @@ async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
         let asked = client.call_typed::<_, ToldReply>(TOLD, &of).await;
         assert_eq!(code(asked.unwrap_err()), Code::ReadOnly, "{device}");
     }
+}
+
+/// Two devices of one person speak at once, and the answer to the first comes
+/// late. Its words are the ones that began the turn, and the others wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_two_devices_say_at_once_is_held_in_the_order_it_was_taken() {
+    let mut home = Home::new(LONG, LONG).await;
+    let mut slow = Assistant::new("ana");
+    slow.slow = Some(("larger", Duration::from_millis(400)));
+    let ana = slow.at(&socket(home.dir.path(), "ana"));
+    let started = r#"{"id":1,"result":"started","message":"m1","turn":"t1"}"#;
+    ana.answer("larger", started);
+    let queued = r#"{"id":1,"result":"queued","message":"m2","ahead":0}"#;
+    ana.answer("blue", queued);
+    let builder = home.client("the builder").await;
+    let app = home.client("ana's app").await;
+    let page = home.client("ana's setup page").await;
+    let second = async {
+        while !ana.heard().contains("larger") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Whoever asks now waits until it is known what was said.
+        *ana.now.lock().unwrap() = Some(r#""log":"L1","last":3,"missed":0"#);
+        *ana.kept.lock().unwrap() = [turn(3, "t1", Some("m1"))].into();
+        assert_eq!(told(&builder).await.as_deref(), Some("larger"));
+        say(&page, "blue").await.unwrap();
+    };
+    let (first, ()) = tokio::join!(say(&app, "larger"), second);
+    first.unwrap();
+    let kept = [turn(3, "t1", Some("m1")), turn(4, "t2", Some("m2"))];
+    *ana.now.lock().unwrap() = Some(r#""log":"L1","last":4,"missed":0"#);
+    *ana.kept.lock().unwrap() = kept.into();
+    assert_eq!(told(&builder).await.as_deref(), Some("blue"));
 }

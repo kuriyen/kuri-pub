@@ -45,8 +45,7 @@ pub struct OfVersion {
 pub struct Told {
     /// Their words, at most [`MAX_TEXT`](crate::tinker::MAX_TEXT) bytes.
     pub text: String,
-    /// When the assistant began on them, in milliseconds since 1970-01-01
-    /// UTC.
+    /// When they said it, in milliseconds since 1970-01-01 UTC.
     pub at: u64,
     /// Whether more was said than `text` holds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -56,8 +55,9 @@ pub struct Told {
 /// What was told, if anything was.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToldReply {
-    /// Absent when the assistant was at work on nothing its person said, when
-    /// the change is another agent's, and when the builder could not learn it.
+    /// Absent when the assistant was at work on nothing its person said where
+    /// it is asked, when the change is another agent's, and when the builder
+    /// could not learn it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Told>,
 }

@@ -2,7 +2,7 @@
 
 A home's assistant, Tinker, is a program of its own and no part of this repository. It keeps a conversation with one person, changes apps when they ask (builder.md), and runs on a machine of the home. A phone or a browser cannot reach it there. The bridge, `kuri-pub-tinker`, is the program that lets them: it serves the conversation as the Kuri Link app `pub-tinker`.
 
-**The bridge keeps no word of it.** The conversation is the assistant's, and so is what may be done without asking. The bridge keeps which account's assistant is whose ("Linking"), says whose conversation a device may reach, and carries it.
+**The bridge writes no word of it down.** The conversation is the assistant's, and so is what may be done without asking. The bridge keeps which account's assistant is whose ("Linking"), says whose conversation a device may reach, and carries it. What a person says through it, it remembers until the assistant is done with it ("What the bridge remembers"), in memory and in no file.
 
 ## Who reaches which conversation
 
@@ -25,7 +25,7 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | `call linking` | `{}` | how that question stands |
 | `call stop_linking` | `{}` | takes it back if it waits still, and says how it stands then |
 | `call forget` | `{person, number}` | setup's, and no device's (setup.md): drops the person's link and the question they asked |
-| `call told` | `{person, agent}` | the builder's, and no device's (builder.md, "What the person said"): `{told?: {text, at, cut?}}`, what the person said that the assistant is at work on now. Absent when it is at work on nothing, or began by itself, and when `agent`, which hands a change in, is not the name the assistant is paired under |
+| `call told` | `{person, agent}` | the builder's, and no device's (builder.md, "What the person said"): `{told?: {text, at, cut?}}`, what the person said through the bridge that the assistant is at work on now, and when they said it. Absent when it is at work on nothing, on something said elsewhere or before the bridge started, or on something it began by itself, and when `agent`, which hands a change in, is not the name the assistant is paired under |
 
 `follow` answers with a CBOR sequence (RFC 8742) of maps of one key, at most 64 KiB each:
 
@@ -58,6 +58,14 @@ What comes then, and to a reader without `log` and `since`, is everything that i
 An event with `cut: true` holds only the beginning of a text. **When a question is cut, tell the person that they do not see all of it before they answer.** A reader passes over an item, a `kind` and a field it does not know: the bridge hands on what a newer assistant says as it is.
 
 A text the assistant or anyone else wrote is shown as text. It is never run, and never becomes a link by itself.
+
+## What the bridge remembers
+
+When an assistant hands a change in, whoever decides on it is shown what the person said (builder.md, "What the person said"). The assistant is not the one to say that, and neither is its program, which has the words but also runs the model. The bridge had them first, on their way from the person's own device. So it remembers what it hands over, by the name that the assistant's program gives the message, and when `told` is asked, it asks the program only **which** message it is at work on. The words and the time are the bridge's own.
+
+- **A program that lies can name another message, and no other words.** What it can name is what the same person said through the bridge and the assistant had not finished: one of theirs, waiting or at work.
+- **For as long as the assistant may be at work on it.** It takes messages in the order in which it got them. So a message is let go once the assistant has begun a later one, as the bridge learns with the next message and with the next `told`. The last one stays until then, and at most 64 of a person's are held, 2 MiB. All of a person's go when they are forgotten, and everything goes when the bridge stops.
+- **What it does not know, it does not say.** What was said before the bridge started, in the assistant's own app, or in an assistant that began anew since, is not known here, and `told` has nothing. It never passes on the program's words in place of them.
 
 ## Linking
 
@@ -127,6 +135,6 @@ One conversation is one person's, and one socket one conversation's. Again the p
 - **`answered_at` is where a page may send people to answer.** The assistant's program says where a question opens, and a person takes what a button opens for their account's own app. So an address elsewhere is not passed on, and without `answered_at` none is: a page then says what the app is called and no more.
 - **`agent` is the NAME in the gateway's `pair agent NAME`**, the same for everyone whose assistant this is. A person can have other agents that hand changes in. What they said to this one is given for its changes alone, and without `agent` for none.
 
-**One user is one trust.** The bridge, the assistant's program and the model it runs are the same user here, so a model that set out to could read and write what the other two keep: the bridge's key, which account is whose, and what the program wrote down of a conversation. What the bridge says a person said is therefore as good as that program's record of it, and no better.
+**One user is one trust.** The bridge, the assistant's program and the model it runs are the same user here, so a model that set out to could read and write what the other two have: the bridge's key, which account is whose, and what the bridge remembers. Until the bridge is a user of its own, its word on what a person said stands against an account that was bent, and not against a model that set out to forge one.
 
 The first time, leave a ticket from the gateway's `pair back-end` in `state` as `gateway.ticket`. It calls nothing through the gateway, so it needs no other pairing.

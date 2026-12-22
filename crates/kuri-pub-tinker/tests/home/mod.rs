@@ -78,6 +78,8 @@ pub struct Assistant {
     /// Whom it was linked for, if it says.
     pub person: Arc<Mutex<Option<&'static str>>>,
     pub welcome: &'static str,
+    /// What it says instead from some time on.
+    pub now: Arc<Mutex<Option<&'static str>>>,
     /// What it says instead to one who asks for what came since, when it
     /// no longer keeps all of that: a welcome, and the first line it has.
     pub gone: Option<(&'static str, &'static str)>,
@@ -86,6 +88,8 @@ pub struct Assistant {
     pub kept: Arc<Mutex<Vec<String>>>,
     pub news: broadcast::Sender<String>,
     pub answers: Arc<Mutex<HashMap<&'static str, String>>>,
+    /// What it answers only after a while, and how long that is.
+    pub slow: Option<(&'static str, Duration)>,
     /// Every line a program wrote to it.
     pub heard: Arc<Mutex<Vec<String>>>,
 }
@@ -98,11 +102,13 @@ impl Assistant {
             account_id: None,
             person: Arc::default(),
             welcome: r#""log":"L1","last":2,"missed":0"#,
+            now: Arc::default(),
             gone: None,
             pause: Duration::from_millis(20),
             kept: Arc::default(),
             news: broadcast::channel(64).0,
             answers: Arc::default(),
+            slow: None,
             heard: Arc::default(),
         }
     }
@@ -128,7 +134,7 @@ impl Assistant {
         self.heard.lock().unwrap().push(first.clone());
         let mut news = self.news.subscribe();
         let mut kept = self.kept.lock().unwrap().clone();
-        let mut welcome = self.welcome;
+        let mut welcome = self.now.lock().unwrap().unwrap_or(self.welcome);
         if let Some((gone, line)) = self.gone.filter(|_| first.contains("since")) {
             (welcome, kept) = (gone, vec![line.into()]);
         }
@@ -162,6 +168,9 @@ impl Assistant {
             self.heard.lock().unwrap().push(ask.clone());
             let answers = self.answers.lock().unwrap().clone();
             let answer = answers.iter().find(|(asked, _)| ask.contains(*asked));
+            if let Some((_, long)) = self.slow.filter(|(asked, _)| ask.contains(asked)) {
+                tokio::time::sleep(long).await;
+            }
             match answer {
                 Some((_, answer)) if answer.is_empty() => return,
                 Some((_, answer)) => {
@@ -241,8 +250,8 @@ impl Home {
                 at: socket(dir.path(), person),
                 app: "pub".into(),
                 whose: Whose::Named(person.into()),
-                // Cy's is paired as none.
-                agent: (person != "cy").then(|| "tinker".into()),
+                // It is not said what bo's and cy's are paired as.
+                agent: (person == "ana").then(|| "tinker".into()),
             };
             (person.to_owned(), host)
         });

@@ -9,8 +9,8 @@
 //! one that spoke here would let that code give it orders.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::access::{self, Method};
@@ -19,7 +19,7 @@ use kuri_pub::tinker::{
     self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, LinkArgs, MAX_TEXT, STILL_SECS, SayArgs,
     StopArgs, Welcome,
 };
-use kuri_pub::told::{OfPerson, TOLD, ToldReply};
+use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
 use kuri_pub::{Code, Fault};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 use crate::host::{Events, Host};
 use crate::links::Links;
+use crate::words::Words;
 
 /// How many may follow one conversation at once: a person's devices, with
 /// room for connections that broke and are not known to have.
@@ -53,11 +54,22 @@ pub enum Assistants {
 #[derive(Debug, Clone)]
 pub struct Bridge {
     assistants: Assistants,
-    /// By person, the places to follow their conversation.
-    followers: Arc<Mutex<BTreeMap<String, Arc<Semaphore>>>>,
+    /// By person, what there is of their conversation here.
+    people: Arc<Mutex<BTreeMap<String, Arc<Here>>>>,
     /// How long one `follow` lasts, and how often a quiet one says so.
     lasts: Duration,
     still: Duration,
+}
+
+/// What the bridge has of one person's conversation while it runs.
+#[derive(Debug)]
+struct Here {
+    /// The places to follow it.
+    places: Arc<Semaphore>,
+    /// What they said. Locked while more is handed over, so that it is held in
+    /// the order in which the assistant got it, and nobody asks for it between
+    /// the two.
+    words: tokio::sync::Mutex<Words>,
 }
 
 fn read<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, Fault> {
@@ -92,7 +104,7 @@ impl Bridge {
     pub fn with_times(assistants: Assistants, lasts: Duration, still: Duration) -> Bridge {
         Bridge {
             assistants,
-            followers: Arc::default(),
+            people: Arc::default(),
             lasts,
             still,
         }
@@ -131,6 +143,35 @@ impl Bridge {
         host.ok_or_else(|| Fault::new(Code::NotLinked, format!("{person} has no assistant here")))
     }
 
+    /// What there is here of `person`'s conversation, who has one.
+    fn here(&self, person: &str) -> Arc<Here> {
+        let new = || {
+            Arc::new(Here {
+                places: Arc::new(Semaphore::new(FOLLOWERS)),
+                words: Default::default(),
+            })
+        };
+        let mut people = self.people();
+        people.entry(person.to_owned()).or_insert_with(new).clone()
+    }
+
+    fn people(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Here>>> {
+        self.people.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What `person` said that the assistant at `host` is at work on now. The
+    /// words are the ones that were said here: of the assistant's program it
+    /// is only asked which.
+    async fn told(&self, person: &str, host: &Host) -> Result<Option<Told>, Fault> {
+        let here = self.here(person);
+        let mut words = here.words.lock().await;
+        let Some((log, since)) = words.since() else {
+            return Ok(None);
+        };
+        let message = host.at_work(log, since).await?;
+        Ok(message.and_then(|message| words.told(&message)))
+    }
+
     /// What another service of the home asks, of a person it names: setup,
     /// to keep nothing more of them, and the builder, what they told the
     /// assistant that it is at work on now.
@@ -147,7 +188,7 @@ impl Bridge {
             // Beside another agent's change they would pass for what that
             // one was asked for.
             let told = if host.agent == Some(agent) {
-                host.told().await?
+                self.told(&person, &host).await?
             } else {
                 None
             };
@@ -156,6 +197,10 @@ impl Bridge {
         let ForgetArgs { person, number } = read(method, args)?;
         if let Assistants::Linked(links) = &self.assistants {
             links.forget(&person, number).await?;
+        }
+        let here = self.people().get(&person).cloned();
+        if let Some(here) = here {
+            here.words.lock().await.forget();
         }
         Ok(Value::Null)
     }
@@ -186,7 +231,17 @@ impl Bridge {
                     let why = format!("{} bytes, over {MAX_TEXT}", text.len());
                     return Err(Fault::new(Code::TooLarge, why));
                 }
-                encoded(&host.say(&log, &text).await?)
+                let here = self.here(person.as_str());
+                let mut words = here.words.lock().await;
+                let (said, since) = host.say(&log, &text).await?;
+                let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                let told = Told {
+                    text,
+                    at: now.map_or(0, |now| now.as_millis() as u64),
+                    cut: false,
+                };
+                words.hold(&log, since, told, &said);
+                encoded(&said)
             }
             tinker::ANSWER => {
                 let args: AnswerArgs = read(method, args)?;
@@ -210,16 +265,7 @@ impl Bridge {
         if let Some(log) = &args.log {
             short("log", log)?;
         }
-        let places = {
-            let mut followers = self
-                .followers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let places = followers.entry(person.as_str().to_owned());
-            places
-                .or_insert_with(|| Arc::new(Semaphore::new(FOLLOWERS)))
-                .clone()
-        };
+        let places = self.here(person.as_str()).places.clone();
         let place = places.try_acquire_owned().map_err(|_| {
             let why = format!("{FOLLOWERS} devices follow this conversation already");
             Fault::new(Code::Busy, why)

@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use kuri_link::Value;
 use kuri_pub::tinker::{AnswerArgs, Event, FollowArgs, MAX_TEXT, Said, StopArgs, Welcome};
-use kuri_pub::told::Told;
 use kuri_pub::{Code, Fault};
 use serde_json::{Map, Value as Json, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -414,12 +413,22 @@ impl Host {
         Ok((welcome, Events { lines, _to: to }))
     }
 
-    /// What the person told the assistant that it is at work on now, if it
-    /// is at work on something they said.
-    pub async fn told(&self) -> Result<Option<Told>, Fault> {
-        let (welcome, mut events) = self.follow(&FollowArgs::default()).await?;
+    /// Which message the assistant is at work on now, of those it got after
+    /// the event `since` of `log`. `None` too if it is at work on something it
+    /// began by itself.
+    pub async fn at_work(&self, log: &str, since: u64) -> Result<Option<String>, Fault> {
+        let after = FollowArgs {
+            log: Some(log.to_owned()),
+            since: Some(since),
+        };
+        let (welcome, mut events) = self.follow(&after).await?;
+        // One that began anew calls other messages by these names.
+        if welcome.log != log {
+            return Ok(None);
+        }
+        let mut n = since;
         soon(async {
-            let (mut told, mut n) = (None, 0);
+            let mut now = None;
             while n < welcome.last {
                 let event = events.next().await?;
                 let event = event.ok_or_else(|| broken("less than it has"))?;
@@ -428,30 +437,22 @@ impl Host {
                 match event.kind.as_str() {
                     // One that began by itself, as when a command left
                     // running ends, has no message: no person said it.
-                    "turn" => {
-                        told = event.text("message").map(|_| {
-                            let words = Told {
-                                text: event.text("text").unwrap_or_default().to_owned(),
-                                at: event.at,
-                                cut: event.is_cut(),
-                            };
-                            (turn, words)
-                        });
-                    }
-                    "ended" if told.as_ref().is_some_and(|(at, _)| *at == turn) => told = None,
+                    "turn" => now = event.text("message").map(|m| (turn, m.to_owned())),
+                    "ended" if now.as_ref().is_some_and(|(at, _)| *at == turn) => now = None,
                     _ => {}
                 }
             }
-            Ok(told.map(|(_, words)| words))
+            Ok(now.map(|(_, message)| message))
         })
         .await
     }
 
-    /// Makes one request, and reads its answer. `log` is where the reader
-    /// had the names it uses from: a host that began anew uses them for
-    /// other things. It is held against the welcome on the connection the
-    /// request goes over, so no host can begin anew in between.
-    async fn ask(&self, log: &str, mut what: Json) -> Result<Map<String, Json>, Fault> {
+    /// Makes one request, and reads its answer, beside the number of the log's
+    /// newest event before it. `log` is where the reader had the names it uses
+    /// from: a host that began anew uses them for other things. It is held
+    /// against the welcome on the connection the request goes over, so no host
+    /// can begin anew in between.
+    async fn ask(&self, log: &str, mut what: Json) -> Result<(Map<String, Json>, u64), Fault> {
         what["id"] = json!(1);
         let first = json!({"v": VERSION, "open": "send"});
         let (mut lines, mut to, welcome) = soon(self.open(first)).await?;
@@ -474,19 +475,21 @@ impl Host {
         let line = answer.await.map_err(|_| unsure())?.ok_or_else(unsure)?;
         match text(&line, "result") {
             Some("error") => Err(refusal(&line)),
-            _ => Ok(line),
+            _ => Ok((line, welcome.last)),
         }
     }
 
-    /// Hands the assistant what the person said in the conversation `log`.
-    pub async fn say(&self, log: &str, words: &str) -> Result<Said, Fault> {
-        let line = self.ask(log, json!({"do": "say", "text": words})).await?;
+    /// Hands the assistant what the person said in the conversation `log`, and
+    /// says too which event of it was the newest before that.
+    pub async fn say(&self, log: &str, words: &str) -> Result<(Said, u64), Fault> {
+        let (line, before) = self.ask(log, json!({"do": "say", "text": words})).await?;
         let message = text(&line, "message").ok_or_else(|| broken("no message's name"))?;
-        Ok(Said {
+        let said = Said {
             message: message.to_owned(),
             turn: text(&line, "turn").map(str::to_owned),
             ahead: number(&line, "ahead"),
-        })
+        };
+        Ok((said, before))
     }
 
     /// Says whether the assistant may do what it asked about.
