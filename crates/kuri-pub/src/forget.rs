@@ -15,6 +15,7 @@ pub const FORGET: &str = "forget";
 
 /// Arguments of [`FORGET`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ForgetArgs {
     /// The person's name.
     pub person: String,

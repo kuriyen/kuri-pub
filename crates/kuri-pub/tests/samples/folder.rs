@@ -10,6 +10,7 @@ use std::task::{Context, Poll, Waker};
 use ciborium::Value;
 use kuri_link::{AppError, CallError, Client, FaultCode, Methods};
 use kuri_pub::access::Method;
+use kuri_pub::args::{self, Args};
 use kuri_pub::{Code, Fault, cbor};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,8 +21,6 @@ pub struct App {
     pub name: &'static str,
     /// Its methods.
     pub methods: &'static [Method],
-    /// Those that read no arguments.
-    pub no_args: &'static [&'static str],
     /// Those that answer nothing, which is `null`.
     pub no_reply: &'static [&'static str],
     /// The source of the module that names its methods.
@@ -67,6 +66,40 @@ pub fn read<T: DeserializeOwned + PartialEq + Debug>(name: &str, bytes: &[u8]) -
     });
     assert_eq!(read, on_a_stream, "{name}");
     read
+}
+
+/// `asked` with a field nobody knows, once in each map of it. Not in a
+/// manifest, which a depot keeps with whatever is in it.
+fn with_a_field_more(asked: &Value) -> Vec<Value> {
+    match asked {
+        Value::Map(entries) => {
+            let mut more = entries.clone();
+            more.push(("later".into(), Value::Null));
+            let mut all = vec![Value::Map(more)];
+            for (n, (key, value)) in entries.iter().enumerate() {
+                if key.as_text() == Some("manifest") {
+                    continue;
+                }
+                all.extend(with_a_field_more(value).into_iter().map(|value| {
+                    let mut entries = entries.clone();
+                    entries[n].1 = value;
+                    Value::Map(entries)
+                }));
+            }
+            all
+        }
+        Value::Array(items) => {
+            let each = items.iter().enumerate().flat_map(|(n, item)| {
+                with_a_field_more(item).into_iter().map(move |item| {
+                    let mut items = items.clone();
+                    items[n] = item;
+                    Value::Array(items)
+                })
+            });
+            each.collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// `value` with a field more in every map, as a newer service may answer.
@@ -142,6 +175,16 @@ fn now<T>(what: impl Future<Output = T>) -> T {
     }
 }
 
+/// What is wrong with arguments that have a field `T` does not, as the
+/// service that reads them says it.
+pub fn unknown_field<T: Args>() -> String {
+    let more = Value::Map(vec![("later".into(), true.into())]);
+    match args::read::<T>(more) {
+        Ok(_) => panic!("it is passed over"),
+        Err(e) => e.to_string(),
+    }
+}
+
 /// What a caller gets when a service answers with `error`, as Kuri Link
 /// makes it.
 fn refused(error: AppError) -> kuri_link::Fault {
@@ -190,11 +233,18 @@ impl Folder {
     }
 
     /// What `method` is asked. `case` names one of several, and is empty for
-    /// the plain one, which every method has.
+    /// the plain one, which every method has. A service reads it, and refuses
+    /// it with a field more in any map of it.
     pub fn args<T>(&mut self, method: &str, case: &str, args: &T)
     where
-        T: Serialize + DeserializeOwned + PartialEq + Debug,
+        T: Args + Serialize + PartialEq + Debug,
     {
+        let asked = Value::serialized(args).expect("serializes");
+        assert!(asked.is_map(), "arguments are a map");
+        for more in with_a_field_more(&asked) {
+            args::read::<T>(more).expect_err("a field nobody knows");
+        }
+        assert_eq!(&args::read::<T>(asked).expect("read"), args);
         self.value(&named(&[method, "args", case]), args, wire(args));
     }
 

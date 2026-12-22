@@ -36,7 +36,8 @@ use crate::{Code, Fault};
 /// The Kuri Link app the drive serves.
 pub const APP: &str = "pub-drive";
 
-/// The places the person may read: () → `Vec<Place>`.
+/// The places the person may read: [`Empty`](crate::methods::Empty) →
+/// `Vec<Place>`.
 pub const PLACES: &str = "places";
 /// One page of a folder's entries: [`ListArgs`] → [`EntryPage`].
 pub const LIST: &str = "list";
@@ -144,6 +145,7 @@ pub struct EntryPage {
 
 /// What [`LIST`] lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListArgs {
     /// The place.
     pub place: String,
@@ -159,6 +161,7 @@ pub struct ListArgs {
 
 /// A path in a place, for [`STAT`] and [`MKDIR`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PathArgs {
     /// The place.
     pub place: String,
@@ -168,6 +171,7 @@ pub struct PathArgs {
 
 /// What [`GET`] sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetArgs {
     /// The place.
     pub place: String,
@@ -185,6 +189,7 @@ pub struct GetArgs {
 
 /// What [`PUT`] takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PutArgs {
     /// The place.
     pub place: String,
@@ -237,6 +242,7 @@ impl PutResult {
 
 /// What [`MOVE`] moves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveArgs {
     /// The place; a move never leaves it.
     pub place: String,
@@ -250,6 +256,7 @@ pub struct MoveArgs {
 
 /// What [`REMOVE`] removes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoveArgs {
     /// The place.
     pub place: String,
@@ -268,6 +275,7 @@ pub struct Removed {
 
 /// What [`TRASH`] lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrashArgs {
     /// The place.
     pub place: String,
@@ -307,6 +315,7 @@ pub struct TrashPage {
 
 /// What [`RESTORE`] puts back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RestoreArgs {
     /// The place.
     pub place: String,

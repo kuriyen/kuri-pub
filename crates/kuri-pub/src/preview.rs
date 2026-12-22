@@ -20,6 +20,7 @@ pub const LOOK: &str = "look";
 
 /// What to look at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LookArgs {
     /// The page's kind.
     pub kind: Kind,

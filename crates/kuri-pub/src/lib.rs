@@ -12,12 +12,13 @@
 //! WebAssembly (`wasm32-unknown-unknown`) and 32-bit ARM
 //! (`armv7-unknown-linux-musleabihf`) besides the host.
 //!
-//! Requests are checked as they are read; replies are read as the depot wrote
-//! them, so that loosening a rule later does not break older clients. See
-//! [`methods`].
+//! Requests are checked as they are read, and refused with a field nobody
+//! knows ([`args`]); replies are read as the depot wrote them, so that
+//! loosening a rule later does not break older clients. See [`methods`].
 //!
 //! The tables of methods and of manifest keys only grow once released: a
-//! reader ignores what it does not know, and a depot keeps it.
+//! reader of a reply or a manifest ignores what it does not know, and a depot
+//! keeps it.
 //!
 //! A **list** of versions to fetch together is a manifest with `deps` and no
 //! files; `deliver` copies its members into the depot's share.
@@ -33,6 +34,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod args;
 pub mod build;
 pub mod cbor;
 pub mod chat;

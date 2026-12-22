@@ -4,13 +4,12 @@ use kuri_pub::names::{MAX_LABEL, MAX_NAME, MAX_VERSION};
 use kuri_pub::preview::{self, LOOK, Look, LookArgs};
 use kuri_pub::{Code, Digest, Kind, Name, Version, access};
 
-use crate::folder::{App, Folder};
+use crate::folder::{App, Folder, unknown_field};
 use crate::longest;
 
 pub const APP: App = App {
     name: preview::APP,
     methods: access::PREVIEW,
-    no_args: &[],
     no_reply: &[],
     module: include_str!("../../src/preview.rs"),
     not_methods: &["APP"],
@@ -39,9 +38,10 @@ fn make(f: &mut Folder) {
         secs: 120,
     };
     f.reply(LOOK, "", &look);
+    let unknown = format!("{LOOK}: {}", unknown_field::<LookArgs>());
     f.faults(
         &[
-            (Code::BadName, "look: missing field `version`"),
+            (Code::BadName, &unknown),
             (
                 Code::BadManifest,
                 "1.0+p1 of app/page has no index.html: it is no page",

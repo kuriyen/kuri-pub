@@ -75,6 +75,7 @@ pub const MAX_TEXT: usize = 32 * 1024;
 /// Arguments of [`FOLLOW`]: what the reader has already. Without them, the
 /// bridge sends everything that is still kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FollowArgs {
     /// The log its events are numbered in, from [`Welcome::log`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +87,7 @@ pub struct FollowArgs {
 
 /// Arguments of [`SAY`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SayArgs {
     /// The log of the conversation the person said it in, from
     /// [`Welcome::log`]. What reaches the bridge as one person's device can
@@ -112,6 +114,7 @@ pub struct Said {
 
 /// Arguments of [`ANSWER`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnswerArgs {
     /// The log its event was read in, from [`Welcome::log`]. An assistant
     /// that began anew gives the same names to other questions, and no one
@@ -125,6 +128,7 @@ pub struct AnswerArgs {
 
 /// Arguments of [`STOP`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StopArgs {
     /// The log its event was read in, as in [`AnswerArgs::log`].
     pub log: String,
@@ -135,6 +139,7 @@ pub struct StopArgs {
 
 /// Arguments of [`LINK`], [`LINKING`] and [`STOP_LINKING`]: none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LinkArgs {}
 
 /// How the last question for a person's assistant stands.

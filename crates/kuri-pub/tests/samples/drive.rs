@@ -1,11 +1,13 @@
 //! `pub-drive`, the home's files (docs/drive.md).
 
 use ciborium::Value;
+use kuri_link::AppError;
 use kuri_pub::drive::{
     self, Entry, EntryPage, GetArgs, ListArgs, MAX_LIMIT, MoveArgs, PathArgs, Place, PlaceKind,
     PutArgs, PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage, Trashed,
     check_path,
 };
+use kuri_pub::methods::Empty;
 use kuri_pub::names::{MAX_PATH, check_segment};
 use kuri_pub::{Code, Fault, access};
 
@@ -15,7 +17,6 @@ use crate::{LARGE, WHEN, longest_path};
 pub const APP: App = App {
     name: drive::APP,
     methods: access::DRIVE,
-    no_args: &[drive::PLACES],
     no_reply: &[],
     module: include_str!("../../src/drive.rs"),
     not_methods: &["APP", "OWN_FOLDER"],
@@ -80,7 +81,7 @@ fn make(f: &mut Folder) {
             (Code::ReadOnly, "bo may read \"Films\" and not change it"),
         ],
         // What it says of arguments of another shape.
-        kuri_link::from_value::<PathArgs>(Value::Null).err(),
+        Some(AppError::BadArgs(folder::unknown_field::<PathArgs>())),
     );
 }
 
@@ -99,6 +100,7 @@ fn browsing(f: &mut Folder) {
         place("Music", PlaceKind::Music, false),
         place("Games", PlaceKind::Games, true),
     ];
+    f.args(drive::PLACES, "", &Empty {});
     f.reply(drive::PLACES, "", &places);
     f.reply(drive::PLACES, "empty", &Vec::<Place>::new());
     // A kind of place a later version has and this one does not.

@@ -15,7 +15,6 @@ use crate::folder::{self, App, Folder};
 pub const APP: App = App {
     name: tinker::APP,
     methods: access::TINKER,
-    no_args: &[],
     no_reply: &[tinker::ANSWER, tinker::STOP],
     module: include_str!("../../src/tinker.rs"),
     not_methods: &["APP"],

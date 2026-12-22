@@ -1,12 +1,14 @@
 //! `pub-library`, the home's books (docs/library.md).
 
 use ciborium::Value;
+use kuri_link::AppError;
 use kuri_pub::library::{
     self, Chapter, ChapterArgs, Collection, ContinueArgs, DEFAULT_PER_PAGE, Format, Found, Library,
     ListItem, MAX_PER_PAGE, MAX_QUERY, PageArgs, Paging, Progress, ReadingList, ReadingListArgs,
-    ReadingListPage, SearchArgs, Series, SeriesArgs, SeriesPage, Volume, VolumesArgs, WantArgs,
-    WantedArgs,
+    ReadingListPage, SearchArgs, Series, SeriesArgs, SeriesPage, SetProgressArgs, Volume,
+    VolumesArgs, WantArgs, WantedArgs,
 };
+use kuri_pub::methods::Empty;
 use kuri_pub::{Code, access};
 
 use crate::folder::{self, App, Folder};
@@ -14,7 +16,6 @@ use crate::folder::{self, App, Folder};
 pub const APP: App = App {
     name: library::APP,
     methods: access::LIBRARY,
-    no_args: &[library::LIBRARIES, library::COLLECTIONS],
     no_reply: &[library::SET_PROGRESS, library::WANT],
     module: include_str!("../../src/library.rs"),
     not_methods: &["APP"],
@@ -70,7 +71,7 @@ fn make(f: &mut Folder) {
             ),
         ],
         // What it says of arguments of another shape.
-        kuri_link::from_value::<VolumesArgs>(Value::Null).err(),
+        Some(AppError::BadArgs(folder::unknown_field::<VolumesArgs>())),
     );
 }
 
@@ -79,6 +80,7 @@ fn shelves(f: &mut Folder) {
         id,
         name: name.into(),
     };
+    f.args(library::LIBRARIES, "", &Empty {});
     f.reply(
         library::LIBRARIES,
         "",
@@ -182,13 +184,14 @@ fn reading(f: &mut Folder) {
     f.stream(library::PAGE, PAGE);
 
     let at = |page| Progress { chapter: 700, page };
+    let set = |page| SetProgressArgs { chapter: 700, page };
     f.args(library::PROGRESS, "", &ChapterArgs { chapter: 700 });
     f.reply(library::PROGRESS, "", &at(41));
     f.reply(library::PROGRESS, "unopened", &at(0));
     // One past the last page: read through.
     f.reply(library::PROGRESS, "read", &at(next.pages));
-    f.args(library::SET_PROGRESS, "", &at(41));
-    f.args(library::SET_PROGRESS, "read", &at(next.pages));
+    f.args(library::SET_PROGRESS, "", &set(41));
+    f.args(library::SET_PROGRESS, "read", &set(next.pages));
 }
 
 fn lists(f: &mut Folder) {
@@ -219,6 +222,7 @@ fn lists(f: &mut Folder) {
         title: "正史".into(),
         count: 24,
     };
+    f.args(library::COLLECTIONS, "", &Empty {});
     f.reply(library::COLLECTIONS, "", &vec![collection]);
     f.reply(library::COLLECTIONS, "empty", &Vec::<Collection>::new());
 

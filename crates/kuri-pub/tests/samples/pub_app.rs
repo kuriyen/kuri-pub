@@ -21,7 +21,6 @@ use crate::{LARGE, WHEN, longest, longest_path};
 pub const APP: App = App {
     name: methods::APP,
     methods: access::PUB,
-    no_args: &[],
     no_reply: &[],
     module: include_str!("../../src/methods.rs"),
     // What a facade asks its depot is between the two, and no page's.

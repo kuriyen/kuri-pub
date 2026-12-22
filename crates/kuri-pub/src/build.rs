@@ -43,6 +43,7 @@ pub const MAX_WHY: usize = 16 * 1024;
 
 /// Arguments of [`BASE`] and [`SOURCE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BaseArgs {
     /// The version; without one, the version in use. A candidate only if it
     /// was made for the person the agent acts for.
@@ -63,6 +64,7 @@ pub struct BaseReply {
 
 /// Arguments of [`MAKE`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MakeArgs {
     /// The version whose source was changed.
     pub base: Version,

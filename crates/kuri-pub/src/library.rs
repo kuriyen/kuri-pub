@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize};
 /// The Kuri Link app the bridge serves.
 pub const APP: &str = "pub-library";
 
-/// The libraries the person may read: () → `Vec<Library>`.
+/// The libraries the person may read: [`Empty`](crate::methods::Empty) →
+/// `Vec<Library>`.
 pub const LIBRARIES: &str = "libraries";
 /// One page of the series in a library, or in all of them:
 /// [`SeriesArgs`] → [`SeriesPage`].
@@ -40,7 +41,7 @@ pub const VOLUMES: &str = "volumes";
 pub const PAGE: &str = "page";
 /// Where the person is in a chapter: [`ChapterArgs`] → [`Progress`].
 pub const PROGRESS: &str = "progress";
-/// Records where the person is in a chapter: [`Progress`] → ().
+/// Records where the person is in a chapter: [`SetProgressArgs`] → ().
 pub const SET_PROGRESS: &str = "set_progress";
 /// The chapter of a series the person reads next: [`ContinueArgs`] →
 /// [`Chapter`].
@@ -57,8 +58,9 @@ pub const WANT: &str = "want";
 /// Whether a series is on what the person wants to read: [`WantedArgs`] →
 /// `bool`. A series the person may not read is not found, list or not.
 pub const WANTED: &str = "wanted";
-/// The collections the person may see: () → `Vec<Collection>`. A
-/// collection's series are [`SERIES`] with [`SeriesArgs::collection`].
+/// The collections the person may see: [`Empty`](crate::methods::Empty) →
+/// `Vec<Collection>`. A collection's series are [`SERIES`] with
+/// [`SeriesArgs::collection`].
 pub const COLLECTIONS: &str = "collections";
 /// One page of the person's reading lists: [`Paging`] →
 /// [`ReadingListPage`].
@@ -105,6 +107,7 @@ pub struct Library {
 
 /// Arguments of [`SERIES`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SeriesArgs {
     /// Only this library's series; all the person may read if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +165,7 @@ pub enum Format {
 
 /// Arguments of [`VOLUMES`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VolumesArgs {
     /// Which series.
     pub series: i64,
@@ -193,6 +197,7 @@ pub struct Chapter {
 
 /// Arguments of [`PAGE`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PageArgs {
     /// Which chapter.
     pub chapter: i64,
@@ -203,26 +208,38 @@ pub struct PageArgs {
 
 /// Arguments of [`PROGRESS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChapterArgs {
     /// Which chapter.
     pub chapter: i64,
 }
 
-/// Where the person is in a chapter: the reply of [`PROGRESS`] and the
-/// argument of [`SET_PROGRESS`].
+/// Where the person is in a chapter: the reply of [`PROGRESS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// Which chapter.
     pub chapter: i64,
     /// The page they are on, from 0; 0 for a chapter not yet opened. The
     /// chapter's number of pages, one past its last page, when they have
-    /// read it through: a chapter is read when this is written, and only
-    /// then, so a client writes it once the last page has been read.
+    /// read it through.
+    pub page: u32,
+}
+
+/// Arguments of [`SET_PROGRESS`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetProgressArgs {
+    /// Which chapter.
+    pub chapter: i64,
+    /// The page they are on, as [`Progress::page`] says it. A chapter is
+    /// read through when its number of pages is written, and only then, so a
+    /// client writes that once the last page has been read.
     pub page: u32,
 }
 
 /// Arguments of [`CONTINUE`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContinueArgs {
     /// Which series.
     pub series: i64,
@@ -230,6 +247,7 @@ pub struct ContinueArgs {
 
 /// What [`SEARCH`] looks for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SearchArgs {
     /// Text a series' name holds, at most [`MAX_QUERY`] characters.
     pub query: String,
@@ -250,6 +268,7 @@ pub struct Found {
 
 /// Which page of a list, for the lists that are not of one library.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Paging {
     /// Which page of the list, from 1; the first if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +281,7 @@ pub struct Paging {
 
 /// What [`WANT`] does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WantArgs {
     /// The series.
     pub series: i64,
@@ -271,6 +291,7 @@ pub struct WantArgs {
 
 /// Which series [`WANTED`] asks about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WantedArgs {
     /// The series.
     pub series: i64,
@@ -309,6 +330,7 @@ pub struct ReadingListPage {
 
 /// Which reading list [`READING_LIST`] reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReadingListArgs {
     /// The list's id.
     pub list: i64,

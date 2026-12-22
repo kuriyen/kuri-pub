@@ -69,6 +69,7 @@ pub const MAX_SAY: usize = 16 * 1024;
 /// base is that version, and each result moves the builder's own channel
 /// (`preview`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatArgs {
     /// Its kind.
     pub kind: Kind,
@@ -87,6 +88,7 @@ pub struct ChatArgs {
 /// own last move of it, and the channel still stands at `expect`, where
 /// that move left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UndoArgs {
     /// The app's kind.
     pub kind: Kind,

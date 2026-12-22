@@ -107,8 +107,9 @@ pub fn page_size(limit: Option<u32>) -> usize {
     limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize
 }
 
-/// Arguments that are an empty map, as `kinds` takes.
+/// Arguments of a method that takes none, as `kinds`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Empty {}
 
 /// One kind in the reply to `kinds`, which lists them in bytewise order.
@@ -122,6 +123,7 @@ pub struct KindCount {
 
 /// Arguments of `list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ListArgs {
     /// Which kind.
     pub kind: Kind,
@@ -169,6 +171,7 @@ pub struct ListPage {
 
 /// Arguments of `versions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VersionsArgs {
     /// Which kind.
     pub kind: Kind,
@@ -209,6 +212,7 @@ pub struct VersionsPage {
 
 /// Arguments of `manifest`: a version, or a channel, not both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManifestArgs {
     /// Which kind.
     pub kind: Kind,
@@ -263,6 +267,7 @@ pub struct ManifestReply {
 
 /// Arguments of `has`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HasArgs {
     /// At most [`MAX_HAS`]. The reply is one `bool` for each, in order.
     pub digests: Vec<Digest>,
@@ -284,6 +289,7 @@ impl HasArgs {
 /// Arguments of `publish`. The manifest is checked with
 /// [`crate::Manifest::from_value`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PublishArgs {
     /// The manifest.
     pub manifest: Value,
@@ -314,6 +320,7 @@ pub fn conflict(stored: &Digest) -> Fault {
 /// version like any other, for good. So a channel never points at a
 /// candidate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OfferArgs {
     /// The manifest, checked as `publish` checks one.
     pub manifest: Value,
@@ -322,7 +329,11 @@ pub struct OfferArgs {
     /// What they had told their assistant when it handed this in, as the
     /// builder learned it from the assistant's bridge. Kept beside the
     /// candidate until an owner keeps it, and told to no one but them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::told::asked"
+    )]
     pub told: Option<Told>,
 }
 
@@ -331,6 +342,7 @@ pub struct OfferArgs {
 /// A depot reads `claims` only from a peer it paired as [`FACADE`]. From any
 /// other it answers as for someone it knows nothing of.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OnBehalf {
     /// The claims the facade's gateway vouched for.
     pub claims: Value,
@@ -342,6 +354,7 @@ pub struct OnBehalf {
 
 /// Arguments of `set_channel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetChannelArgs {
     /// Which kind.
     pub kind: Kind,
@@ -383,6 +396,7 @@ pub struct SetChannelReply {
 /// is harmless. A file already there with other content is never replaced:
 /// the delivery is refused with `conflict` before anything is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeliverArgs {
     /// Manifests to deliver, at least one; with the lists they expand to, at
     /// most [`MAX_DELIVER`].
@@ -477,6 +491,7 @@ pub struct DeliverReply {
 
 /// Arguments of `get`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GetArgs {
     /// Which blob.
     pub digest: Digest,
@@ -487,6 +502,7 @@ pub struct GetArgs {
 
 /// Arguments of `put`. The client then sends exactly `size` bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PutArgs {
     /// What the bytes must hash to.
     pub digest: Digest,

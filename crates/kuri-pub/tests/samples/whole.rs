@@ -102,10 +102,9 @@ fn every_method_has_its_samples() {
         let has = |file: String| folder.files().contains_key(&file);
         for method in app.methods.iter().map(|m| m.name) {
             let what = format!("{} {method}", app.name);
-            assert_eq!(
+            assert!(
                 has(format!("{method}.args.cbor")),
-                !app.no_args.contains(&method),
-                "{what}: a sample of what it is asked, or it is in no_args"
+                "{what}: a sample of what it is asked"
             );
             let answers =
                 has(format!("{method}.reply.cbor")) || has(format!("{method}.stream.bin"));
@@ -119,7 +118,7 @@ fn every_method_has_its_samples() {
         for (method, _) in folder.files().keys().filter_map(|f| of_method(f)) {
             assert!(named.contains(method), "{}: no method {method}", app.name);
         }
-        for method in app.no_args.iter().chain(app.no_reply) {
+        for method in app.no_reply {
             assert!(named.contains(method), "{}: no method {method}", app.name);
         }
     }
@@ -299,8 +298,7 @@ fn fields(value: &Value, found: &mut BTreeSet<String>) {
 
 /// A stranger finds every method and every field of a sample in the app's
 /// document or in the note beside the samples, and in the note the methods
-/// that have no arguments or no reply. The note names no sample that is not
-/// there.
+/// that answer nothing. The note names no sample that is not there.
 #[test]
 fn every_name_in_a_sample_is_in_the_documents() {
     for app in APPS {
@@ -337,7 +335,7 @@ fn every_name_in_a_sample_is_in_the_documents() {
                 app.name
             );
         }
-        for method in app.no_args.iter().chain(app.no_reply) {
+        for method in app.no_reply {
             assert!(
                 note.contains(&format!("`{method}`")),
                 "{}: {method}",
