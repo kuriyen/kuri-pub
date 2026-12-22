@@ -1,6 +1,7 @@
 //! Kavita asked for a range: only an answer of exactly that range is taken.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kuri_pub_library::kavita::{ApiKey, Error, Kavita, Session};
 use kuri_pub_library::range::Want;
@@ -55,6 +56,39 @@ async fn ask(
         });
     let seen = seen.lock().unwrap().clone();
     (got, seen)
+}
+
+/// A file is given the time it takes, which is more than a call has: others
+/// may wait for the end of a call.
+#[tokio::test]
+async fn a_file_may_take_longer_than_a_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        // Each is answered half a second after it was read: closing on what
+        // was not read would break off the answer.
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(&mut stream).lines();
+                while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+                drop(lines);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let head = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/2\r\n\
+                            Connection: close\r\n\r\nok";
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let kavita = Kavita::new(&at).unwrap();
+    let kavita = kavita.waiting(Duration::from_millis(50)).unwrap();
+    let session = Session::new(ApiKey::new("KEY"));
+    let part = kavita.range(&session, "Reader/pdf", &[], Want::Bytes(0, 2));
+    assert_eq!(part.await.unwrap().bytes, b"ok");
+    let whole = kavita.bytes(&session, "Reader/image", &[], 10);
+    assert_eq!(whole.await.unwrap(), b"ok");
+    let call = kavita.version(&session).await;
+    assert!(matches!(call, Err(Error::Unreachable(_))), "{call:?}");
 }
 
 fn partial(range: &str, body: &[u8]) -> (&'static str, String, Vec<u8>) {

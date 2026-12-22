@@ -27,8 +27,12 @@ pub const TESTED_VERSION: &str = "0.9.1.4";
 /// How the bridge names itself to `Plugin/authenticate`.
 const PLUGIN: &str = "pub-library";
 
-/// The longest a call to Kavita may take, a whole file included.
-const TIMEOUT: Duration = Duration::from_secs(600);
+/// The longest a call to Kavita may take. Others may wait for the end of it:
+/// one person is made or changed at a time, and so are the rules.
+const CALL: Duration = Duration::from_secs(60);
+
+/// The longest a file may take, or a part of one, for which no one else waits.
+const FILE: Duration = Duration::from_secs(600);
 
 /// A person's Kavita API key. It is never shown: not by `Debug`, and it has
 /// no `Display`.
@@ -167,6 +171,11 @@ pub enum GiveError {
 /// The role of a Kavita admin.
 const ADMIN_ROLE: &str = "Admin";
 
+/// The age ratings Kavita gives a series that no one has rated: none, and
+/// "Rating Pending", which a file may say of itself. Kavita counts the second
+/// as the lowest rating there is, so a minor is shown it whatever their limit.
+pub const UNRATED: [i32; 2] = [0, 1];
+
 /// A user as the admin's list shows them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +188,25 @@ struct Member {
     libraries: Option<Vec<LibraryId>>,
     age_restriction: Option<AgeRestriction>,
     identity_provider: Option<i32>,
+}
+
+/// A library as an admin sees it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shelf {
+    /// Its id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+}
+
+/// An age rating Kavita knows.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Rating {
+    /// Its number.
+    pub value: i32,
+    /// What Kavita calls it.
+    pub title: String,
 }
 
 /// A library, of which only the id matters.
@@ -265,14 +293,16 @@ impl Kavita {
         // does not use.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        // Kavita has no reason to send the bridge elsewhere, and a request
-        // for a file carries a person's key in its address: follow nothing.
-        let http = reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(clean)?;
+        let http = client(CALL)?;
         Ok(Kavita { base, http })
+    }
+
+    /// As [`Kavita::new`] has it, but a call may take `call`: for tests, which
+    /// have less time.
+    #[doc(hidden)]
+    pub fn waiting(mut self, call: Duration) -> Result<Kavita, String> {
+        self.http = client(call)?;
+        Ok(self)
     }
 
     fn url(&self, path: &str) -> String {
@@ -386,6 +416,20 @@ impl Kavita {
         .await
     }
 
+    /// Every library, as `admin` (an admin's session) sees them.
+    pub async fn shelves(&self, admin: &Session) -> Result<Vec<Shelf>, Error> {
+        self.get(admin, "Library/libraries", &[]).await
+    }
+
+    /// The age ratings a series can be given, from the lowest: not the two
+    /// Kavita has for one that no one has rated ([`UNRATED`]).
+    pub async fn ratings(&self, admin: &Session) -> Result<Vec<Rating>, Error> {
+        let mut ratings: Vec<Rating> = self.get(admin, "Metadata/age-ratings", &[]).await?;
+        ratings.retain(|r| !UNRATED.contains(&r.value));
+        ratings.sort_by_key(|r| r.value);
+        Ok(ratings)
+    }
+
     /// The ids of the libraries named, as `admin` (an admin's session)
     /// sees them, in the order named; or the first name Kavita has no
     /// library by.
@@ -394,12 +438,7 @@ impl Kavita {
         admin: &Session,
         names: &[String],
     ) -> Result<Result<Vec<i64>, String>, Error> {
-        #[derive(Deserialize)]
-        struct Lib {
-            id: i64,
-            name: String,
-        }
-        let all: Vec<Lib> = self.get(admin, "Library/libraries", &[]).await?;
+        let all = self.shelves(admin).await?;
         let mut ids = Vec::new();
         for name in names {
             match all.iter().find(|l| &l.name == name) {
@@ -817,6 +856,7 @@ impl Kavita {
             .get(self.url(path))
             .query(query)
             .query(&[("apiKey", session.key.0.as_str())])
+            .timeout(FILE)
             .header(reqwest::header::RANGE, header)
             .send()
             .await
@@ -865,11 +905,23 @@ impl Kavita {
             .get(self.url(path))
             .query(query)
             .query(&[("apiKey", session.key.0.as_str())])
+            .timeout(FILE)
             .send()
             .await
             .map_err(unreachable)?;
         checked(reply)
     }
+}
+
+/// What asks Kavita, and gives up on what takes longer than `call`.
+fn client(call: Duration) -> Result<reqwest::Client, String> {
+    // Kavita has no reason to send the bridge elsewhere, and a request for a
+    // file carries a person's key in its address: follow nothing.
+    reqwest::Client::builder()
+        .timeout(call)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(clean)
 }
 
 /// A reply whose status says it succeeded; the others as [`Error`]s.

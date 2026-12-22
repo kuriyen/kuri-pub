@@ -1,20 +1,24 @@
 //! The bridge making persons in a real Kavita, not the tests' own, and
-//! keeping them in step.
+//! keeping them in step; and what is asked of it for the home.
 //!
 //! Runs only when `KURI_PUB_REAL_KAVITA` names a Kavita made for the test
 //! and `KURI_PUB_REAL_KAVITA_ADMIN` a file holding one of its admins' keys;
 //! otherwise each test passes without asking anything. Never point it at a
 //! Kavita people read from: it makes and deletes users there. It needs two
-//! libraries there, named `One` and `Two`. With a series in `One`, it also
-//! looks that a reader's own lists outlive a change of what they may read.
+//! libraries there, named `One` and `Two`. With a series in `One`, it also looks that a reader's own lists
+//! outlive a change of what they may read.
+
+use std::path::Path;
 
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
-use kuri_pub::library::{SeriesArgs, WantArgs, WantedArgs};
+use kuri_pub::library::{Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs};
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Given, Persons, Readers};
+use kuri_pub_library::config;
 use kuri_pub_library::kavita::{self, Access, ApiKey, Kavita, Session};
+use kuri_pub_library::rules::Rules;
 use kuri_pub_library::service::Bridge;
+use kuri_pub_library::state::{self, Files};
 
 struct Real {
     at: String,
@@ -80,42 +84,29 @@ async fn users(r: &Real) -> Vec<(String, String)> {
 
 /// Adults read `One` and `Two`; anyone else `One` only, at most Early
 /// Childhood, unrated series shown.
-fn readers() -> Readers {
-    Readers {
-        adult_libraries: vec!["One".into(), "Two".into()],
-        minor_libraries: vec!["One".into()],
+fn rules() -> Rules {
+    let readers = [("One", Readers::Everyone), ("Two", Readers::Adults)];
+    Rules {
+        libraries: readers.map(|(name, who)| (name.to_owned(), who)).into(),
         minor_age_rating: 2,
-        minor_include_unknowns: true,
+        minor_unrated: true,
     }
 }
 
-fn bridge(r: &Real, dir: &std::path::Path, persons_at: std::path::PathBuf) -> Bridge {
-    bridge_with(r, dir, persons_at, readers())
+/// The bridge's files in `dir`, with Kavita's admin and [`rules`] in them.
+fn files(r: &Real, dir: &Path) -> Files {
+    let state = dir.join("state");
+    state::open(&state).unwrap();
+    let files = Files::of(&state);
+    config::write_admin(&files.admin, &ApiKey::new(r.admin.clone())).unwrap();
+    state::write(&files.rules, &rules()).unwrap();
+    files
 }
 
-fn bridge_with(
-    r: &Real,
-    dir: &std::path::Path,
-    persons_at: std::path::PathBuf,
-    readers: Readers,
-) -> Bridge {
-    bridge_from(r, dir, Persons::new(), persons_at, readers)
-}
-
-/// A bridge that knows the persons `kept` already.
-fn bridge_from(
-    r: &Real,
-    dir: &std::path::Path,
-    kept: Persons,
-    persons_at: std::path::PathBuf,
-    readers: Readers,
-) -> Bridge {
+/// A bridge started from what is in `files`.
+fn start(at: &str, dir: &Path, files: &Files) -> Bridge {
     let cache = Cache::open(&dir.join("cache"), 1 << 20).unwrap();
-    Bridge::new(Kavita::new(&r.at).unwrap(), kept, cache, 64).making_persons(
-        ApiKey::new(r.admin.clone()),
-        persons_at,
-        readers,
-    )
+    Bridge::open(Kavita::new(at).unwrap(), files.clone(), cache, 64).unwrap()
 }
 
 /// The user `name`, as Kavita tells an admin of them.
@@ -157,19 +148,17 @@ async fn a_real_kavita() {
     a_new_person_is_made_kept_and_served(&r).await;
     a_key_that_cannot_be_kept_takes_the_user_away(&r).await;
     a_name_kavita_has_is_refused(&r).await;
-    an_adult_and_a_minor_are_given_what_the_config_says(&r).await;
-    a_reader_follows_the_household_and_the_lists(&r).await;
-    a_library_kavita_has_not_is_found_at_the_start(&r).await;
+    an_adult_and_a_minor_are_given_what_the_rules_say(&r).await;
+    a_reader_follows_the_household_and_the_rules(&r).await;
 }
 
-async fn an_adult_and_a_minor_are_given_what_the_config_says(r: &Real) {
+async fn an_adult_and_a_minor_are_given_what_the_rules_say(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
-    let persons = dir.path().join("persons");
     let adult = fresh("ad");
     let minor = fresh("mi");
-    let made = bridge(r, dir.path(), persons);
-    let adult_sees = made.libraries(&device(&adult, true)).await.unwrap();
-    let minor_sees = made.libraries(&caller(&minor)).await.unwrap();
+    let b = start(&r.at, dir.path(), &files(r, dir.path()));
+    let adult_sees = b.libraries(&device(&adult, true)).await.unwrap();
+    let minor_sees = b.libraries(&caller(&minor)).await.unwrap();
     assert_eq!(adult_sees.len(), 2, "{adult_sees:?}");
     assert_eq!(minor_sees.len(), 1, "{minor_sees:?}");
     assert_eq!(minor_sees[0].name, "One");
@@ -180,24 +169,24 @@ async fn an_adult_and_a_minor_are_given_what_the_config_says(r: &Real) {
     assert_eq!(access(r, &minor).await, (vec!["One".to_owned()], 2, true));
 }
 
-async fn a_reader_follows_the_household_and_the_lists(r: &Real) {
-    let dir = tempfile::tempdir().unwrap();
-    let (persons, given) = (dir.path().join("persons"), dir.path().join("given"));
-    // Each start reads what the one before it kept.
-    let start = |readers: Readers| {
-        let kept = if persons.exists() {
-            config::read_persons(&persons).unwrap()
-        } else {
-            Persons::new()
-        };
-        bridge_from(r, dir.path(), kept, persons.clone(), readers)
-            .remembering(given.clone(), config::read_given(&given).unwrap())
+/// Changes who reads `name`.
+async fn read_by(b: &Bridge, name: &str, readers: Readers) {
+    let name = name.to_owned();
+    let args = SetRulesArgs {
+        libraries: vec![SetReaders { name, readers }],
+        ..SetRulesArgs::default()
     };
+    b.set_rules(args).await.unwrap();
+}
+
+async fn a_reader_follows_the_household_and_the_rules(r: &Real) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = files(r, dir.path());
     let names = |of: &[&str]| -> Vec<String> { of.iter().map(|n| (*n).to_owned()).collect() };
     let name = fresh("eli");
     let (adult, minor) = (device(&name, true), caller(&name));
 
-    let b = start(readers());
+    let b = start(&r.at, dir.path(), &files);
     let seen = b.libraries(&adult).await.unwrap();
     assert_eq!(seen.len(), 2, "{seen:?}");
     let one = seen.iter().find(|l| l.name == "One").unwrap().id;
@@ -241,39 +230,32 @@ async fn a_reader_follows_the_household_and_the_lists(r: &Real) {
     };
     let kavita = Kavita::new(&r.at).unwrap();
     assert!(kavita.give(&admin, &name, &by_hand).await.unwrap());
-    let b = start(readers());
+    let b = start(&r.at, dir.path(), &files);
     assert_eq!(b.libraries(&minor).await.unwrap().len(), 2);
     assert_eq!(access(r, &name).await, (names(&["One", "Two"]), 5, false));
-    // ...until the lists say something else than they did.
-    let mut narrower = readers();
-    narrower.minor_libraries = names(&["Two"]);
-    narrower.minor_age_rating = 3;
-    let b = start(narrower);
+    // ...until the rules say something else than they did.
+    read_by(&b, "One", Readers::Adults).await;
+    read_by(&b, "Two", Readers::Everyone).await;
     let sees = b.libraries(&minor).await.unwrap();
     assert_eq!((sees.len(), sees[0].name.as_str()), (1, "Two"));
-    assert_eq!(access(r, &name).await, (names(&["Two"]), 3, true));
-}
-
-async fn a_library_kavita_has_not_is_found_at_the_start(r: &Real) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut wrong = readers();
-    wrong.minor_libraries.push("Nowhere".into());
-    let b = bridge_with(r, dir.path(), dir.path().join("persons"), wrong);
-    assert_eq!(b.check_readers().await.unwrap(), Err("Nowhere".to_owned()));
-    let b = bridge(r, dir.path(), dir.path().join("persons"));
-    assert_eq!(b.check_readers().await.unwrap(), Ok(()));
+    assert_eq!(access(r, &name).await, (names(&["Two"]), 2, true));
+    // Down to nothing at all.
+    read_by(&b, "Two", Readers::Nobody).await;
+    assert!(b.libraries(&minor).await.unwrap().is_empty());
+    assert_eq!(access(r, &name).await, (Vec::new(), 2, true));
+    // And one is made with nothing.
+    let none = fresh("no");
+    assert!(b.libraries(&caller(&none)).await.unwrap().is_empty());
 }
 
 async fn a_new_person_is_made_kept_and_served(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
-    let persons = dir.path().join("persons");
-    let given = dir.path().join("given");
+    let files = files(r, dir.path());
     let name = fresh("cy");
-    let made = bridge(r, dir.path(), persons.clone()).remembering(given.clone(), Given::new());
-    let seen = made.libraries(&caller(&name)).await.unwrap();
+    let b = start(&r.at, dir.path(), &files);
+    let seen = b.libraries(&caller(&name)).await.unwrap();
     assert_eq!(seen.len(), 1, "a minor, made with the minors' one library");
-    let kept = config::read_persons(&persons).unwrap();
-    assert_eq!(kept.len(), 1);
+    assert_eq!(config::read_persons(&files.persons).unwrap().len(), 1);
     assert!(
         users(r)
             .await
@@ -282,9 +264,8 @@ async fn a_new_person_is_made_kept_and_served(r: &Real) {
     );
     // A bridge started from the files serves the person with their own key,
     // and needs no admin's to know their user is a minor's.
-    let cache = Cache::open(&dir.path().join("cache2"), 1 << 20).unwrap();
-    let again = Bridge::new(Kavita::new(&r.at).unwrap(), kept, cache, 64)
-        .remembering(given.clone(), config::read_given(&given).unwrap());
+    std::fs::remove_file(&files.admin).unwrap();
+    let again = start(&r.at, dir.path(), &files);
     assert_eq!(
         again.libraries(&caller(&name)).await.unwrap().len(),
         seen.len()
@@ -293,22 +274,29 @@ async fn a_new_person_is_made_kept_and_served(r: &Real) {
 
 async fn a_name_kavita_has_is_refused(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
-    let persons = dir.path().join("persons");
-    let taken = users(r).await[0].0.clone();
+    let files = files(r, dir.path());
     let before = users(r).await;
-    let fault = bridge(r, dir.path(), persons.clone())
-        .libraries(&caller(&taken))
+    // Someone's whose name could be a person's.
+    let taken = (before.iter())
+        .find(|(name, _)| kuri_link::Person::new(name.as_str()).is_ok())
+        .unwrap();
+    let fault = start(&r.at, dir.path(), &files)
+        .libraries(&caller(&taken.0))
         .await
         .unwrap_err();
     assert_eq!(fault.code, Code::NoPerson, "{fault:?}");
-    assert!(!persons.exists(), "nothing written");
+    assert!(!files.persons.exists(), "nothing written");
     assert_eq!(users(r).await, before, "nothing made or taken away");
 }
 
 async fn a_key_that_cannot_be_kept_takes_the_user_away(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
     let name = fresh("dee");
-    let fault = bridge(r, dir.path(), dir.path().join("gone/persons"))
+    let files = Files {
+        persons: dir.path().join("gone/persons"),
+        ..files(r, dir.path())
+    };
+    let fault = start(&r.at, dir.path(), &files)
         .libraries(&caller(&name))
         .await
         .unwrap_err();

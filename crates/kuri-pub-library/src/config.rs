@@ -13,27 +13,19 @@
 //! # The width a drawn page is drawn at, in pixels (default 1600).
 //! page_width = 1600
 //!
-//! # Who sees what, when the bridge makes a person a Kavita user. Needed
-//! # with an admin key, unused without one.
-//! [readers]
-//! # The libraries, by their names in Kavita, an adult's user may read.
-//! adult_libraries = ["Comics", "Books", "Children"]
-//! # The libraries a minor's user may read: each one an adult's too.
-//! minor_libraries = ["Children"]
-//! # The highest age rating a minor's user may read, as Kavita numbers
-//! # them (2 is Early Childhood, 8 Teen, 12 R18+), and whether series with
-//! # no rating are shown to them.
-//! minor_age_rating = 2
-//! minor_include_unknowns = true
-//!
-//! # Optional: the library mounted read-only on the bridge's host, for
-//! # reading a PDF's pages without Kavita copying the file whole first.
+//! # The books share, mounted read-only on the bridge's host: for reading a
+//! # PDF's pages without Kavita copying the file whole first.
 //! [disk]
-//! # Where Kavita has the library, as its paths start.
+//! # Where Kavita has the share, as its paths start.
 //! kavita = "/media"
-//! # Where the bridge has the same library mounted, read-only.
+//! # Where the bridge has the same share mounted, read-only.
 //! mount = "/library"
 //! ```
+//!
+//! Who reads what is not said here: an owner says it in the app, and the
+//! bridge keeps it in its state ([`crate::rules`]). A config from before said
+//! it in a table `[readers]`, which is moved there at the first start and read
+//! no more after that.
 //!
 //! The persons are the file `persons` in the state: one line each, a
 //! person's name (as the gateway pairs devices for them) and their Kavita
@@ -42,23 +34,20 @@
 //! file is its own user's and no one else may read or write it (mode 0600 or
 //! narrower), and never shows a key.
 //!
-//! The file `admin` in the state, if it is there, holds one Kavita admin
-//! user's API key, on a line of its own, kept as `persons` is. With it, the
-//! bridge makes a Kavita user for a person it has no key for, the first
-//! time that person's device asks, and adds them to `persons` itself; then
-//! `persons` may start empty or not be there at all. It weighs more than
-//! `persons`: whoever holds it holds the whole of Kavita.
+//! The file `admin` in the state holds one Kavita admin user's API key, on a
+//! line of its own, kept as `persons` is. With
+//! it, the bridge makes a Kavita user for a person it has no key for, the
+//! first time that person's device asks, and adds them to `persons` itself. It
+//! weighs more than `persons`: whoever holds it holds the whole of Kavita.
 //!
-//! A user the bridge made is given what `[readers]` says: an adult the adult
-//! libraries with no age limit, anyone else the minor libraries and the
-//! minors' age limit. Who is an adult the gateway says on each request
-//! ([`Asker`](crate::asker::Asker)); there is no list of them here. Anyone
-//! it does not say is an adult is a minor, and every minor library must be an
-//! adult one too, so a person of whom nothing is said gets less, never more.
+//! A user the bridge made is given what the rules say: an adult the adults'
+//! libraries with no age limit, anyone else the minors' and their age limit.
+//! Who is an adult the gateway says on each request
+//! ([`Asker`](crate::asker::Asker)); there is no list of them here.
 //!
-//! What each was last given is kept in `given` in `state`. When what
-//! `[readers]` and the household say is something else, the bridge changes the
-//! user before it answers them; until then, what an admin changes for them in
+//! What each was last given is kept in `given` in the state. When what the
+//! rules and the household say is something else, the bridge changes the user
+//! before it answers them; until then, what an admin changes for them in
 //! Kavita stands. Without `given`, or without a person in it, the bridge asks
 //! Kavita what they have, and changes it if need be.
 
@@ -67,6 +56,7 @@ use std::path::{Path, PathBuf};
 
 use kuri_link::Person;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::kavita::{Access, ApiKey};
 
@@ -94,35 +84,29 @@ pub struct Config {
     /// The width a drawn page is drawn at, in pixels.
     #[serde(default = "default_width")]
     pub page_width: u32,
-    /// Who sees what when the bridge makes a person a Kavita user.
+    /// Who reads what, as a config from before says it.
     #[serde(default)]
     pub readers: Option<Readers>,
-    /// The library, mounted read-only for the bridge.
+    /// The books share, mounted read-only for the bridge.
     #[serde(default)]
     pub disk: Option<DiskConfig>,
 }
 
-/// Where the library is mounted for the bridge, and where Kavita has it.
+/// Where the books share is: for the bridge, and for Kavita.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskConfig {
-    /// Where Kavita has the library: the start of the paths it gives.
+    /// Where Kavita has the share: the start of the paths it gives.
     pub kavita: PathBuf,
-    /// Where the bridge has the same library mounted, read-only.
+    /// Where the bridge has the same share mounted, read-only.
     pub mount: PathBuf,
 }
 
 /// The highest age rating Kavita knows (X18+).
 pub const MAX_AGE_RATING: i32 = 14;
 
-/// What a config that still lists the adults is told. It is refused, not
-/// passed over: whoever wrote the list would take it to be in force.
-const ADULTS_MOVED: &str = "readers.adults is no longer read here: who is an adult is said once, \
-    for the whole home, to its gateway. Say it there for each person this lists \
-    (`kuri-link-gateway pair phone --nothing --person NAME --adult`), then take the line out \
-    (docs/library.md, \"Who reads\")";
-
-/// Who reads what, among the persons the bridge makes Kavita users.
+/// Who reads what, as a config from before says it: read once, into the
+/// bridge's own rules ([`crate::rules::move_in`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Readers {
@@ -134,39 +118,18 @@ pub struct Readers {
     pub minor_age_rating: i32,
     /// Whether a minor's user is shown series with no age rating.
     pub minor_include_unknowns: bool,
+    /// Whether it lists the adults too, as one did before the household said
+    /// who they are. Whatever is in the list says nothing any more, and does
+    /// not keep the bridge from starting.
+    #[serde(default, deserialize_with = "is_there")]
+    pub adults: bool,
+}
+
+fn is_there<'de, D: serde::Deserializer<'de>>(list: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(list).map(|_| true)
 }
 
 impl Readers {
-    /// What a person is to read: an adult's, or a minor's.
-    pub fn access(&self, adult: bool) -> Access {
-        if adult {
-            Access {
-                libraries: self.adult_libraries.clone(),
-                age_rating: None,
-                include_unknowns: true,
-            }
-        } else {
-            Access {
-                libraries: self.minor_libraries.clone(),
-                age_rating: Some(self.minor_age_rating),
-                include_unknowns: self.minor_include_unknowns,
-            }
-        }
-    }
-
-    /// Every library named, each once.
-    pub fn libraries(&self) -> Vec<String> {
-        let mut all: Vec<String> = self
-            .adult_libraries
-            .iter()
-            .chain(&self.minor_libraries)
-            .cloned()
-            .collect();
-        all.sort();
-        all.dedup();
-        all
-    }
-
     fn check(&self) -> Result<(), String> {
         if !(0..=MAX_AGE_RATING).contains(&self.minor_age_rating) {
             return Err(format!(
@@ -221,13 +184,6 @@ impl Config {
 
     /// Reads and checks a config's text.
     pub fn parse(text: &str) -> Result<Config, String> {
-        let written: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        if written
-            .get("readers")
-            .is_some_and(|readers| readers.get("adults").is_some())
-        {
-            return Err(ADULTS_MOVED.into());
-        }
         let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
         if config.cache_mib == 0 {
             return Err("cache_mib must be at least 1".into());
@@ -273,9 +229,15 @@ pub type Persons = BTreeMap<Person, ApiKey>;
 /// Reads the persons file at `path`, which must be the running user's and
 /// no one else's.
 pub fn read_persons(path: &Path) -> Result<Persons, String> {
-    check_private(path)?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = read_private(path)?;
     parse_persons(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What a file that holds a secret says. It must be the running user's and no
+/// one else's.
+fn read_private(path: &Path) -> Result<String, String> {
+    check_private(path)?;
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Reads the admin key at `path`, if there is one: `None` when no such
@@ -284,8 +246,7 @@ pub fn read_admin(path: &Path) -> Result<Option<ApiKey>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    check_private(path)?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = read_private(path)?;
     let mut keys = text
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
@@ -296,12 +257,20 @@ pub fn read_admin(path: &Path) -> Result<Option<ApiKey>, String> {
     }
 }
 
+/// Writes `key` as the admin key at `path`, for good once this returns. An
+/// error never shows it.
+pub fn write_admin(path: &Path, key: &ApiKey) -> Result<(), String> {
+    if !key.fits() {
+        return Err(format!("{}: the admin's key is not one", path.display()));
+    }
+    keep(path, &format!("{}\n", key.secret()))
+}
+
 /// Adds `person` with `key` to the persons file at `path`, made if it is
 /// not there. An error never shows the key.
 pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), String> {
     let original = if path.exists() {
-        check_private(path)?;
-        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?
+        read_private(path)?
     } else {
         String::new()
     };
@@ -362,7 +331,13 @@ pub fn write_given(path: &Path, given: &Given) -> Result<(), String> {
     let mut text =
         serde_json::to_string_pretty(&given).map_err(|e| format!("{}: {e}", path.display()))?;
     text.push('\n');
-    replace(path, &text, || Ok(()))?;
+    keep(path, &text)
+}
+
+/// Makes `text` the file at `path`, whole and in one step, and there for good
+/// once this returns.
+pub(crate) fn keep(path: &Path, text: &str) -> Result<(), String> {
+    replace(path, text, || Ok(()))?;
     sync_dir(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -466,17 +441,18 @@ pub fn parse_persons(text: &str) -> Result<Persons, String> {
     Ok(persons)
 }
 
-/// Refuses a file that someone other than its owner may read or write, or
-/// that is not the running user's.
+/// Refuses a file, or a directory, that someone other than its owner may read
+/// or write, or that is not the running user's.
 #[cfg(unix)]
 pub fn check_private(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.mode() & 0o077 != 0 {
         return Err(format!(
-            "{} holds keys: others may open it (mode {:o}); make it 0600",
+            "{} holds keys: others may open it (mode {:o}); make it {}",
             path.display(),
-            meta.mode() & 0o777
+            meta.mode() & 0o777,
+            if meta.is_dir() { "0700" } else { "0600" }
         ));
     }
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -507,6 +483,7 @@ pub fn check_private(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::Rules;
 
     #[test]
     fn a_config_needs_kavita_and_state_and_takes_nothing_unknown() {
@@ -547,26 +524,18 @@ mod tests {
         minor_include_unknowns = true\n";
 
     #[test]
-    fn an_adult_is_given_the_adult_libraries_and_anyone_else_a_minors() {
+    fn the_lists_of_a_config_from_before_are_read() {
         let readers = Config::parse(READERS).unwrap().readers.unwrap();
-        let adult = readers.access(true);
-        assert_eq!(adult.libraries, ["Comics", "Books", "Children"]);
-        assert_eq!(adult.age_rating, None);
-        let minor = readers.access(false);
-        assert_eq!(minor.libraries, ["Children"]);
-        assert_eq!(minor.age_rating, Some(2));
-        assert!(minor.include_unknowns);
-        assert_eq!(readers.libraries(), ["Books", "Children", "Comics"]);
-        assert_eq!(
-            Config::parse("kavita = \"k\"\nstate = \"/s\"\n")
-                .unwrap()
-                .readers,
-            None
-        );
+        assert_eq!(readers.adult_libraries, ["Comics", "Books", "Children"]);
+        assert_eq!(readers.minor_libraries, ["Children"]);
+        assert_eq!(readers.minor_age_rating, 2);
+        assert!(readers.minor_include_unknowns && !readers.adults);
+        let none = Config::parse("kavita = \"k\"\nstate = \"/s\"\n").unwrap();
+        assert_eq!(none.readers, None);
     }
 
     #[test]
-    fn the_disk_table_names_two_absolute_plain_paths() {
+    fn the_disk_table_names_absolute_plain_paths() {
         let base = "kavita = \"k\"\nstate = \"/s\"\n[disk]\n";
         let disk = Config::parse(&format!(
             "{base}kavita = \"/media\"\nmount = \"/library\"\n"
@@ -586,13 +555,13 @@ mod tests {
         }
     }
 
-    /// A list from before says nothing now, so a config that has one is not
-    /// taken: its writer is told where to say it.
+    /// A list of the adults says nothing any more. A home whose config still
+    /// has one goes on running, and is told so.
     #[test]
-    fn a_config_with_a_list_of_adults_of_its_own_is_refused() {
-        for list in ["[\"ana\"]", "[]", "\"ana\""] {
-            let e = Config::parse(&format!("{READERS}adults = {list}\n")).unwrap_err();
-            assert!(e.contains("said once") && e.contains("--adult"), "{e}");
+    fn a_list_of_adults_is_seen_and_not_read() {
+        for list in ["[\"ana\"]", "[]", "\"ana\"", "[{ a = 1 }]"] {
+            let config = Config::parse(&format!("{READERS}adults = {list}\n")).unwrap();
+            assert!(config.readers.unwrap().adults, "{list}");
         }
     }
 
@@ -601,12 +570,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("given");
         assert_eq!(read_given(&at).unwrap(), Given::new(), "none yet");
-        let readers = Config::parse(READERS).unwrap().readers.unwrap();
+        let rules = Rules::from(&Config::parse(READERS).unwrap().readers.unwrap());
         let person = |name: &str| Person::new(name).unwrap();
-        let mut given = Given::from([(person("ana"), readers.access(true))]);
+        let mut given = Given::from([(person("ana"), rules.access(true))]);
         write_given(&at, &given).unwrap();
         assert_eq!(read_given(&at).unwrap(), given);
-        given.insert(person("bo"), readers.access(false));
+        given.insert(person("bo"), rules.access(false));
         write_given(&at, &given).unwrap();
         assert_eq!(read_given(&at).unwrap(), given);
         #[cfg(unix)]

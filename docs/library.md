@@ -80,6 +80,8 @@ show the home's whole library, not what the owner themselves may read:
   does not name stay as they are.
 - `ratings` is `[{rating, title}]`, every age rating there is, from the
   lowest: `minor_age_rating` and `rate`'s `rating` are one of its numbers.
+  Only a `minor_age_rating` from [before](#moving-over-an-installation-from-before)
+  may be lower than all of them, and then a minor reads nothing that is rated.
 - A series that is rated leaves the pages of `unrated`, and those behind it
   move up: ask for the first page again rather than for the next.
 
@@ -132,14 +134,6 @@ Link's own fault `bad_request`.
 
 ## Who reads
 
-> **Changing:** [setup.md](setup.md#the-library). Every step is an owner
-> method of the bridge, in the app, not a file written by hand:
-> - Kavita's admin, `[readers]`, the books' mount and series ratings.
-> - A Kavita user is made only for a household person the library was given
->   to.
-> - A person the owner removes is forgotten, their user deleted even if
->   confirmed.
-
 A person is a name the home's gateway pairs devices for (`kuri-link-gateway
 pair phone --role app --app pub-library --person NAME`, Kuri Link 0.7.0 or
 later; `--app` once more for each other app the device may use). The gateway
@@ -163,53 +157,11 @@ Kavita with that user's API key, so what a person may read is what Kavita
 lets their user read, and their progress, collections and lists are their
 user's.
 
-**Made by the bridge.** Give the bridge one admin's Kavita API key, in
-`admin` in its state, on a line of its own (`chmod 600`, as `persons`). Then
-the first time a device paired for a person the bridge does not know asks
-anything, the bridge makes that person a Kavita user, gives them a key,
-adds them to `persons`, and answers. Adding a reader is then only pairing
+**Made by the bridge.** The first time a device paired for a person the
+bridge does not know asks anything, the bridge makes that person a Kavita
+user, as [Kavita's admin](#kavitas-admin), gives them a key, adds them to
+`persons` in its state, and answers. Adding a reader is then only pairing
 their device, as above.
-
-What a person made may read is said in `library.toml`, and the bridge
-starts with an admin key only if it is:
-
-```toml
-[readers]
-# The libraries, by their names in Kavita, an adult's user may read.
-adult_libraries = ["Comics", "Books", "Children"]
-# The libraries a minor's user may read: each one an adult's too.
-minor_libraries = ["Children"]
-# The highest age rating a minor's user may read, as Kavita numbers them
-# (2 Early Childhood, 3 Everyone, 5 Everyone 10+, 8 Teen, 12 R18+), and
-# whether series with no rating are shown to them.
-minor_age_rating = 2
-minor_include_unknowns = true
-```
-
-- Anyone the household does not say is an adult is made a minor, and the
-  bridge starts only if every minor library is an adult one too, so what is
-  not said gives less, never more: a library only minors were given would go
-  to anyone nothing is said of, and to no adult.
-- A config from before that lists the `adults` itself is refused at start.
-  Say each of them to the gateway, look at `household`, then take the line
-  out.
-- Another way to split: give minors the same libraries as adults, hide
-  unrated series from them (`minor_include_unknowns = false`), and in
-  Kavita rate each series meant for children at or under
-  `minor_age_rating`. No file moves; a series is a child's by its rating.
-- An adult gets the adult libraries and no age limit. A minor gets the
-  minor libraries and Kavita's own age limit as well, so two gates keep
-  them, not one. The limit holds only where series carry a rating: a
-  series Kavita has no rating for is shown to a minor when
-  `minor_include_unknowns` is true and hidden when it is false. A library
-  whose series are all unrated is therefore kept from minors by the
-  library lists alone, unless unrated series are hidden, which may leave a
-  minor nothing to read.
-- A library named that Kavita has not stops the bridge at start, naming
-  it; one that goes later makes no one until it is back or the list is
-  changed. Nobody is ever given less than the lists say without being told.
-- The bridge reads `[readers]` when it starts: restart it after changing
-  the lists.
 
 - Kavita 0.9.1.4 makes a user by invitation, and answers the invitation's
   link whether or not it sends an email; the bridge confirms the user with
@@ -231,7 +183,8 @@ minor_include_unknowns = true
   user again, so the next try starts clean; nothing is written to `persons`
   without a key. A user the bridge invited and never confirmed (it was
   stopped halfway) is deleted and made again the next time. The bridge
-  deletes no user it did not make, and none it confirmed: that one may hold
+  deletes no user it did not make, and to make one it deletes none it
+  confirmed: that one may hold
   the person's progress, or be read through another bridge, so it is taken
   as any other name Kavita has, and so is one an admin renamed. An
   invitation Kavita refuses takes nothing away. One person is made at a
@@ -239,25 +192,53 @@ minor_include_unknowns = true
   bridge per Kavita the admin key: two making persons at once could still
   cross each other.
 
-**Kept in step.** A user the bridge made reads what the household and the
-lists say now, not what they said when the user was made:
+### What each reads
 
-- When someone turns from a minor to an adult or back, or the lists or the
-  age limit change, the bridge changes their user in Kavita, as the admin,
+An owner says it, with `rules` and `set_rules`, and the bridge keeps it in
+`rules` in its state:
+
+- **For each library, who reads it**: no one, adults, or everyone. One that
+  no rule names is no one's. A library everyone reads is an adult's too, so
+  what is not said of a person gives them less, never more.
+- **The highest age rating a minor reads.** Kavita numbers them from 2,
+  Early Childhood, to 14, and 2 is what it is until an owner says otherwise.
+- **Whether a minor is shown a series with no age rating.** Until an owner
+  says so they are not: a series is a child's once it is rated as one.
+
+An adult gets the adults' libraries and no age limit. Anyone else, and
+anyone the household does not say is an adult, gets the libraries everyone
+reads, and Kavita's own age limit as well, so two gates keep them, not one.
+So a home may give minors every library and rate what is meant for them, or
+keep children's books in a library of their own. No file moves for the first.
+
+While Kavita has no library of a name someone is to read, their user is
+neither made nor changed, and they are refused: nobody is ever given less than
+the rules say without being told. The bridge names it in its log when it
+starts, and `rules` shows it with no `id`.
+
+**Kept in step.** A user the bridge made reads what the household and the
+rules say now, not what they said when the user was made:
+
+- When someone turns from a minor to an adult or back, or an owner changes
+  the rules, the bridge changes their user in Kavita, as the admin,
   before it answers their next request, and asks Kavita whether the change
   was kept. Their progress, their lists and their key stay as they are.
-- If that cannot be done the person is refused until it is: with
+- A request that is under way when that happens is not answered with what it
+  had: it begins again. So once `set_rules` has answered, nothing is answered
+  by the rules from before. An image that was on its way already goes on to
+  its end.
+- If the user cannot be changed the person is refused until they are: with
   `no_person` when someone has to act first (Kavita has no library of a
-  name listed, or does not take the admin key), with `storage` when Kavita
-  failed or cannot be reached.
+  name in the rules, or does not take the admin key), with `storage` when
+  Kavita failed or cannot be reached.
 - What each user was last given is kept in `given` in the bridge's state. A
   user is taken out of it before they are changed, and is in it again once
   Kavita has kept the change, so a bridge that stops in between asks Kavita
   when it starts again. While `given` cannot be written, no one in it is
   changed, and who needs a change is refused with `storage`.
   What an admin changes for them in Kavita meanwhile stands, until what the
-  household or the lists give them is something else; then they are given
-  that, and only that. To give everyone what the lists say again, as after
+  household or the rules give them is something else; then they are given
+  that, and only that. To give everyone what the rules say again, as after
   putting back a backup of Kavita, stop the bridge, delete `given` and start
   it.
 - To say yourself what one of these users may read, whatever the household
@@ -266,17 +247,17 @@ lists say now, not what they said when the user was made:
 - An admin of Kavita reads everything whatever they are given, and the
   bridge takes that role from no one. Someone with it is answered as an
   adult, and refused if they are under age.
-- Without `admin` the bridge can change no one. An adult reads what they were
+- Without an admin the bridge can change no one. An adult reads what they were
   last given; a minor is answered only if `given` says it was a minor's.
-  So put the key back before the lists or anyone's age change.
+  So put the key back before the rules or anyone's age change.
 
 **By hand.** The bridge reads `persons` when it starts, so change it by hand
 only while the bridge is stopped. What a user made by hand may read is said
-in Kavita alone: the bridge never changes them, and the household's word on
-their age does not reach them. Without `admin`, put each person in
-`persons` yourself: make
+in Kavita alone: the bridge never changes them, and neither the rules nor the
+household's word on their age reaches them. To add one, make
 their user in Kavita's admin with the libraries they may read and the role
-`Login`, and copy their API key (the user's settings, "API Key").
+`Login`, copy their API key (the user's settings, "API Key"), and put it in
+`persons`.
 
 The keys are in `persons` in the bridge's state, one person a line:
 
@@ -286,19 +267,41 @@ ana      0123abcd-…
 bo       4567ef01-…
 ```
 
-`persons` and `admin` are the most valuable secrets the bridge keeps, and
-`admin` weighs the most: `persons` lets one read what each person may, but
-the admin key is all of Kavita, every user and every library, so a bridge
-broken into with it gives away the whole library server. The
-bridge starts only if each is its own user's and no one else may open it
-(`chmod 600`), and only if it names someone or it has `admin`. It never
-writes a key to a log, an error or a reply, and no device ever holds a Kavita
+### Kavita's admin
+
+The bridge makes users, changes them, rates series and makes libraries as an
+admin of Kavita:
+
+- Give the bridge one admin's Kavita API key, in `admin` in its state, on a
+  line of its own (`chmod 600`, as `persons`).
+
+`persons` and `admin` are the most valuable secrets the
+bridge keeps, and the second weighs the most: `persons` lets one read what
+each person may, but the admin is all of Kavita, every user and every library,
+so a bridge broken into with it gives away the whole library server. The
+bridge closes its state to everyone else (0700), and starts only if each of
+them is its own user's and no one else may open it (0600). It never
+writes one to a log, an error or a reply, and no device ever holds a Kavita
 key, token or password.
 
 ### Moving over an installation from before
 
-One that lists the `adults` in `[readers]` moves over in this order. Until
-the last step everything works as it did.
+One that has `[readers]` in `library.toml` goes on running as it is: at its
+first start the new bridge reads the lists into its rules, once, and says so
+in its log. From then on an owner's word is what counts, and nothing
+`[readers]` says is read any more. Every start says that until it is taken
+out. An `adult_libraries` name becomes a library adults read,
+a `minor_libraries` name one that everyone reads, and `minor_include_unknowns`
+whether a minor is shown what has no rating.
+
+It is moved and not honoured beside the rules, because two places that say who
+reads what would sooner or later say two things, and the one an owner sees in
+the app has to be the one that holds.
+
+A list of `adults` in it says nothing any more, and does not keep the bridge
+from starting. But whoever it named is a minor until the household says
+otherwise, so do these in order; until the last step everything works as it
+did:
 
 1. Bring the gateway to Kuri Link 0.7.0 or later. Copy its directory first:
    an older gateway does not start on what a newer one has written.
@@ -317,11 +320,11 @@ the last step everything works as it did.
    before going on: by hand, someone said to be an adult cannot be made a
    minor again. Someone left out is refused by the library from the last
    step on.
-3. Stop the bridge, take the line `adults` out of `[readers]`, and start the
-   new one, with the admin key in `admin`. It keeps `persons` as it is.
+3. Stop the bridge and start the new one, with the admin key in `admin` where
+   it was. It keeps `persons` as it is.
 
 A user the bridge made before is looked at when their person first asks, and
-given what the lists say if they have anything else. What an admin gave them
+given what the rules say if they have anything else. What an admin gave them
 by hand in Kavita is lost then, so give it again afterwards, or change their
 email first, as above.
 
@@ -334,12 +337,15 @@ no release promises that, so the bridge counts a series as shown only if
 Kavita answers with that very series: an empty answer, `null` or another
 series is `not_found` too.
 
-A reading list someone has promoted is listed to everyone, under its own
-title and with its whole count. Its chapters are not: Kavita 0.9.1.4 gives
-each reader only the chapters of libraries they may read, so a list of
-books someone else may read comes to them empty, though its count says
-how many it holds. A list's title and count are its owner's to choose, so
-promote a list only if its title is fit for everyone in the home.
+A reading list or a collection that someone has promoted, by hand in Kavita,
+is listed to others under its own title and with its whole count. What is in
+it is not: Kavita 0.9.1.4 gives each reader only the chapters and series they
+may read, so a list of books someone else may read comes to them empty,
+though its count says how many it holds. Kavita keeps only some of them from
+a minor, by the ratings of what is in them, and none by its library. The
+title and the count are its owner's to choose, so promote one only if its
+title is fit for everyone in the home. Those Kavita makes of what the files
+say are not promoted.
 
 ## Pages
 
@@ -422,7 +428,8 @@ What it keeps is named by what Kavita says the chapter's file is (its
 library, series, volume, file name and pages), not by the chapter's id
 alone: a rebuilt Kavita gives old ids to other books, and an old entry then
 matches nothing. Still, when Kavita's database is replaced, clear the
-bridge's `cache` too.
+bridge's `cache` too; and when a Kavita that has no one in it takes its place,
+`admin`, `persons` and `given` as well, whose keys it does not know.
 
 ## Running it
 
@@ -438,13 +445,26 @@ state = "/var/lib/kuri-pub-library"
 cache_mib = 4096                   # optional, default 4096
 page_width = 1600                  # optional, default 1600
 
-[disk]                             # optional: the library, read-only
+[disk]                             # optional: the books share, read-only
 kavita = "/media"                  # where Kavita has it
 mount = "/library"                 # where the bridge has it
 ```
 
-The bridge keeps its key, the gateway's address, `admin`, `persons`, `given`
-and the cache in `state`. The first time, leave a back-end ticket from the gateway there as
+Without `[disk]` every PDF is read through Kavita.
+
+What the bridge keeps is in `state`, which it makes if it is not there and
+closes to everyone else:
+
+| Name | What it is |
+|---|---|
+| `backend.key`, `gateway` | its own key, and the gateway's address |
+| `admin` | Kavita's admin ([above](#kavitas-admin)) |
+| `persons` | each person's Kavita key |
+| `rules` | who reads what, as an owner said |
+| `given` | what each user the bridge made was last given |
+| `cache` | PDFs and drawn pages: the only one that may go |
+
+The first time, leave a back-end ticket from the gateway there as
 `gateway.ticket` (`kuri-link-gateway pair back-end`): it pairs once, is
 replaced by the gateway's address, and is removed.
 

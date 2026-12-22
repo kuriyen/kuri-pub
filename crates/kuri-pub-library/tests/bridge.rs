@@ -1090,7 +1090,8 @@ async fn the_same_chapter_id_in_a_rebuilt_kavita_is_not_answered_from_the_cache(
 #[tokio::test]
 async fn kavitas_version_is_asked() {
     let s = setup().await;
-    assert_eq!(s.bridge.check_version().await.unwrap(), "0.9.1.4");
+    let version = s.bridge.check_version().await.unwrap();
+    assert_eq!(version.as_deref(), Some("0.9.1.4"));
 }
 
 #[tokio::test]

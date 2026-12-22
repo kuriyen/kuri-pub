@@ -6,10 +6,11 @@
 //! nothing else ([`Asker`]): never a request's arguments. A device paired for
 //! no one, or for someone who is not of the household, is refused with
 //! [`Code::NoPerson`]. A person with no key here is made a Kavita user first,
-//! when the bridge has an admin's key ([`Bridge::making_persons`]); without
-//! one, or when Kavita already has a user by that name, they are refused with
-//! [`Code::NoPerson`] too. A user the bridge made is changed first when what
-//! the household or the config says of them has.
+//! when the bridge has an admin's key; without one, or when Kavita already has
+//! a user by that name, they are refused with [`Code::NoPerson`] too. A user
+//! the bridge made is changed first when what the household or the rules say
+//! of them has, and a request under way then begins again
+//! ([`crate::people`]).
 //!
 //! **What they may read** is Kavita's to say, for every request: each is
 //! made to Kavita as the person. A page is no exception, though its file may
@@ -24,10 +25,9 @@
 //! caller as a fault, and the stream then carries only the image.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::args::Args;
 use kuri_pub::library::{
     self, Chapter, ChapterArgs, Collection, ContinueArgs, Format, Found, Library, ListItem,
@@ -41,12 +41,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::cache::Cache;
-use crate::config::{Given, Persons, Readers};
+use crate::config::Persons;
 use crate::disk::Disk;
-use crate::kavita::{self, ApiKey, Kavita, Session};
+use crate::kavita::{self, Kavita, Session};
 use crate::pdf::{self, Image};
-use crate::people::People;
+use crate::people::{self, People};
 use crate::range::{self, Got, Want};
+use crate::state::Files;
 
 /// The largest PDF the bridge fetches: past it, a page is refused.
 pub const MAX_PDF: u64 = 2 << 30;
@@ -55,140 +56,172 @@ pub const MAX_IMAGE: u64 = 64 << 20;
 
 /// The bridge.
 pub struct Bridge {
-    kavita: Kavita,
-    people: People,
+    pub(crate) kavita: Kavita,
+    pub(crate) people: People,
     cache: Cache,
     width: u32,
     /// One fetch of a chapter's PDF at a time.
     fetching: FetchLocks,
-    /// The library, mounted read-only, if it is.
-    disk: Option<Arc<Disk>>,
+    /// The books share, mounted read-only, if it is.
+    pub(crate) disk: Option<Arc<Disk>>,
+    /// Held while what an owner said is done, one after another.
+    pub(crate) deciding: Mutex<()>,
 }
 
 impl Bridge {
-    /// A bridge to `kavita` for `persons`, keeping files in `cache` and
-    /// drawing pages `width` pixels wide.
+    /// A bridge to `kavita` for `persons` and no one else, keeping files in
+    /// `cache` and drawing pages `width` pixels wide. It writes nothing down
+    /// of who reads; [`Bridge::open`] does.
     pub fn new(kavita: Kavita, persons: Persons, cache: Cache, width: u32) -> Bridge {
+        Bridge::of(People::new(kavita.clone(), persons), kavita, cache, width)
+    }
+
+    /// A bridge to `kavita` that goes on from what `files` hold: the persons
+    /// it answers, the admin it makes and changes their users as, if there is
+    /// a key of one, and who reads what.
+    pub fn open(kavita: Kavita, files: Files, cache: Cache, width: u32) -> Result<Bridge, String> {
+        let people = People::open(kavita.clone(), files)?;
+        Ok(Bridge::of(people, kavita, cache, width))
+    }
+
+    fn of(people: People, kavita: Kavita, cache: Cache, width: u32) -> Bridge {
         Bridge {
-            people: People::new(kavita.clone(), persons),
             kavita,
+            people,
             cache,
             width,
             fetching: FetchLocks::default(),
             disk: None,
+            deciding: Mutex::default(),
         }
     }
 
-    /// Lets the bridge read a PDF's pages from `disk`, the library mounted
+    /// Lets the bridge read a PDF's pages from `disk`, the books share mounted
     /// read-only, where Kavita gives a person the file's path.
     pub fn reading_disk(mut self, disk: Disk) -> Bridge {
         self.disk = Some(Arc::new(disk));
         self
     }
 
-    /// Lets the bridge make a Kavita user for a person it has no key for,
-    /// as the admin whose key `admin` is, giving them what `readers` says,
-    /// and add them to the persons file at `persons`; and change a user it
-    /// made when that is no longer what they were given.
-    pub fn making_persons(mut self, admin: ApiKey, persons: PathBuf, readers: Readers) -> Bridge {
-        self.people = self.people.making(admin, persons, readers);
-        self
+    /// Who the bridge has a key for.
+    pub fn readers(&self) -> Vec<Person> {
+        self.people.names()
     }
 
-    /// Writes down in the file `at` what the bridge last gave each user it
-    /// made, going on from `given`, which it read there. Without this it
-    /// remembers only while it runs, and asks Kavita again after a start.
-    pub fn remembering(mut self, at: PathBuf, given: Given) -> Bridge {
-        self.people = self.people.remembering(at, given);
-        self
-    }
-
-    /// Checks, as the admin, that Kavita has every library `[readers]`
-    /// names: `Ok(Err(name))` names the first it has not. `Ok(Ok(()))`
-    /// when the bridge makes no one.
-    pub async fn check_readers(&self) -> Result<Result<(), String>, kavita::Error> {
-        self.people.check_readers().await
-    }
-
-    /// The session of the caller's person, whose user is made or changed
-    /// first if need be ([`People`]).
-    async fn session(&self, caller: &Caller) -> Result<Arc<Session>, Fault> {
-        self.people.session(caller).await
+    /// What `run` finds, asked as the caller's Kavita user, who is made or
+    /// changed first if need be. If what they may read changes before it is
+    /// done, whatever it found is dropped and it is run again.
+    async fn answer<T, F>(
+        &self,
+        caller: &Caller,
+        run: impl Fn(Arc<Session>) -> F,
+    ) -> Result<T, Fault>
+    where
+        F: Future<Output = Result<T, Fault>>,
+    {
+        let asked = self.people.asked(caller)?;
+        for _ in 0..people::TRIES {
+            let reading = self.people.reading(&asked).await?;
+            let answer = run(reading.session.clone()).await;
+            if !reading.is_over() {
+                return answer;
+            }
+        }
+        Err(asked.unsettled())
     }
 
     /// The libraries the caller may read.
     pub async fn libraries(&self, caller: &Caller) -> Result<Vec<Library>, Fault> {
-        let s = &*self.session(caller).await?;
-        let found: Vec<KLibrary> = self
-            .kavita
-            .get(s, "Library/libraries", &[])
-            .await
-            .map_err(fault)?;
-        Ok(found
-            .into_iter()
-            .map(|l| Library {
-                id: l.id,
-                name: l.name,
-            })
-            .collect())
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let found: Vec<KLibrary> = self
+                .kavita
+                .get(s, "Library/libraries", &[])
+                .await
+                .map_err(fault)?;
+            Ok(found
+                .into_iter()
+                .map(|l| Library {
+                    id: l.id,
+                    name: l.name,
+                })
+                .collect())
+        })
+        .await
     }
 
     /// A page of the series the caller may read.
     pub async fn series(&self, caller: &Caller, args: SeriesArgs) -> Result<SeriesPage, Fault> {
-        let s = &*self.session(caller).await?;
-        let only = |field, id: Option<i64>| {
-            id.map(|id| Statement {
-                comparison: 0,
-                field,
-                value: id.to_string(),
-            })
-        };
-        let statements = [
-            only(LIBRARIES_FIELD, args.library),
-            only(COLLECTIONS_FIELD, args.collection),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        self.series_page(s, "Series/all-v2", statements, args.page, args.per_page)
-            .await
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let only = |field, id: Option<i64>| {
+                id.map(|id| Statement {
+                    comparison: 0,
+                    field,
+                    value: id.to_string(),
+                })
+            };
+            let statements = [
+                only(LIBRARIES_FIELD, args.library),
+                only(COLLECTIONS_FIELD, args.collection),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            self.series_page(s, "Series/all-v2", statements, args.page, args.per_page)
+                .await
+        })
+        .await
     }
 
     /// One page of the series the caller wants to read.
     pub async fn want_to_read(&self, caller: &Caller, args: Paging) -> Result<SeriesPage, Fault> {
-        let s = &*self.session(caller).await?;
-        self.series_page(s, "want-to-read/v2", Vec::new(), args.page, args.per_page)
-            .await
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            self.series_page(s, "want-to-read/v2", Vec::new(), args.page, args.per_page)
+                .await
+        })
+        .await
     }
 
     /// Puts a series on what the caller wants to read, or takes it off. Kavita
     /// takes a series its user cannot see onto the list without a word, so
     /// the bridge asks for the series as the caller first.
     pub async fn want(&self, caller: &Caller, args: WantArgs) -> Result<(), Fault> {
-        let s = &*self.session(caller).await?;
-        self.shown(s, args.series).await?;
-        let path = if args.want {
-            "want-to-read/add-series"
-        } else {
-            "want-to-read/remove-series"
-        };
-        let body = KSeriesIds {
-            series_ids: vec![args.series],
-        };
-        self.kavita.post(s, path, &[], &body).await.map_err(fault)?;
-        Ok(())
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            self.shown(s, args.series).await?;
+            let path = if args.want {
+                "want-to-read/add-series"
+            } else {
+                "want-to-read/remove-series"
+            };
+            let body = KSeriesIds {
+                series_ids: vec![args.series],
+            };
+            self.kavita.post(s, path, &[], &body).await.map_err(fault)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Whether a series is on what the caller wants to read. Kavita keeps a
     /// series on the list after its user loses sight of it, so the bridge
     /// asks for the series as the caller first, as [`Self::want`] does.
     pub async fn wanted(&self, caller: &Caller, args: WantedArgs) -> Result<bool, Fault> {
-        let s = &*self.session(caller).await?;
-        self.shown(s, args.series).await?;
-        self.kavita
-            .get(s, "want-to-read", &[("seriesId", args.series.to_string())])
-            .await
-            .map_err(fault)
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            self.shown(s, args.series).await?;
+            self.kavita
+                .get(s, "want-to-read", &[("seriesId", args.series.to_string())])
+                .await
+                .map_err(fault)
+        })
+        .await
     }
 
     /// Whether Kavita shows the session's user a series: not_found if not.
@@ -229,56 +262,64 @@ impl Bridge {
 
     /// The series whose names hold a text, as the caller may read them.
     pub async fn search(&self, caller: &Caller, args: SearchArgs) -> Result<Vec<Found>, Fault> {
-        let s = &*self.session(caller).await?;
-        let query = args.query.trim();
-        if query.is_empty() || query.chars().count() > library::MAX_QUERY {
-            return Err(Fault::new(
-                Code::BadRange,
-                format!("search for 1 to {} characters", library::MAX_QUERY),
-            ));
-        }
-        // Not Kavita's Search/search, which looks only in the libraries
-        // marked to be searched and answers 400 when the person may read
-        // none of those: the list of series, filtered on the name, holds
-        // every library the person may read.
-        let statements = vec![Statement {
-            comparison: MATCHES,
-            field: SERIES_NAME_FIELD,
-            value: query.to_owned(),
-        }];
-        let found = self
-            .series_page(
-                s,
-                "Series/all-v2",
-                statements,
-                Some(1),
-                Some(library::DEFAULT_PER_PAGE),
-            )
-            .await?;
-        Ok(found
-            .items
-            .into_iter()
-            .map(|f| Found {
-                id: f.id,
-                name: f.name,
-                library: f.library,
-                format: f.format,
-            })
-            .collect())
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let query = args.query.trim();
+            if query.is_empty() || query.chars().count() > library::MAX_QUERY {
+                return Err(Fault::new(
+                    Code::BadRange,
+                    format!("search for 1 to {} characters", library::MAX_QUERY),
+                ));
+            }
+            // Not Kavita's Search/search, which looks only in the libraries
+            // marked to be searched and answers 400 when the person may read
+            // none of those: the list of series, filtered on the name, holds
+            // every library the person may read.
+            let statements = vec![Statement {
+                comparison: MATCHES,
+                field: SERIES_NAME_FIELD,
+                value: query.to_owned(),
+            }];
+            let found = self
+                .series_page(
+                    s,
+                    "Series/all-v2",
+                    statements,
+                    Some(1),
+                    Some(library::DEFAULT_PER_PAGE),
+                )
+                .await?;
+            Ok(found
+                .items
+                .into_iter()
+                .map(|f| Found {
+                    id: f.id,
+                    name: f.name,
+                    library: f.library,
+                    format: f.format,
+                })
+                .collect())
+        })
+        .await
     }
 
     /// The collections the caller may see.
     pub async fn collections(&self, caller: &Caller) -> Result<Vec<Collection>, Fault> {
-        let s = &*self.session(caller).await?;
-        let found: Vec<KCollection> = self.kavita.get(s, "Collection", &[]).await.map_err(fault)?;
-        Ok(found
-            .into_iter()
-            .map(|c| Collection {
-                id: c.id,
-                title: c.title,
-                count: count(c.item_count),
-            })
-            .collect())
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let found: Vec<KCollection> =
+                self.kavita.get(s, "Collection", &[]).await.map_err(fault)?;
+            Ok(found
+                .into_iter()
+                .map(|c| Collection {
+                    id: c.id,
+                    title: c.title,
+                    count: count(c.item_count),
+                })
+                .collect())
+        })
+        .await
     }
 
     /// One page of the caller's reading lists.
@@ -287,32 +328,36 @@ impl Bridge {
         caller: &Caller,
         args: Paging,
     ) -> Result<ReadingListPage, Fault> {
-        let s = &*self.session(caller).await?;
-        let (page, per_page) = paging(args.page, args.per_page);
-        let query = [
-            ("PageNumber", page.to_string()),
-            ("PageSize", per_page.to_string()),
-            ("includePromoted", "true".to_owned()),
-        ];
-        let reply = self
-            .kavita
-            .post(s, "ReadingList/lists", &query, &serde_json::json!({}))
-            .await
-            .map_err(fault)?;
-        let more = more_pages(&reply);
-        let found: Vec<KReadingList> = reply
-            .json()
-            .await
-            .map_err(|e| storage(format!("a list of reading lists: {}", e.without_url())))?;
-        let items = found
-            .into_iter()
-            .map(|l| ReadingList {
-                id: l.id,
-                title: l.title,
-                count: count(l.item_count),
-            })
-            .collect();
-        Ok(ReadingListPage { items, more })
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let (page, per_page) = paging(args.page, args.per_page);
+            let query = [
+                ("PageNumber", page.to_string()),
+                ("PageSize", per_page.to_string()),
+                ("includePromoted", "true".to_owned()),
+            ];
+            let reply = self
+                .kavita
+                .post(s, "ReadingList/lists", &query, &serde_json::json!({}))
+                .await
+                .map_err(fault)?;
+            let more = more_pages(&reply);
+            let found: Vec<KReadingList> = reply
+                .json()
+                .await
+                .map_err(|e| storage(format!("a list of reading lists: {}", e.without_url())))?;
+            let items = found
+                .into_iter()
+                .map(|l| ReadingList {
+                    id: l.id,
+                    title: l.title,
+                    count: count(l.item_count),
+                })
+                .collect();
+            Ok(ReadingListPage { items, more })
+        })
+        .await
     }
 
     /// A reading list's chapters, in its order.
@@ -321,28 +366,32 @@ impl Bridge {
         caller: &Caller,
         args: ReadingListArgs,
     ) -> Result<Vec<ListItem>, Fault> {
-        let s = &*self.session(caller).await?;
-        let mut found: Vec<KListItem> = self
-            .kavita
-            .get(
-                s,
-                "ReadingList/items",
-                &[("readingListId", args.list.to_string())],
-            )
-            .await
-            .map_err(fault)?;
-        found.sort_by_key(|i| i.order);
-        Ok(found
-            .into_iter()
-            .map(|i| ListItem {
-                chapter: i.chapter_id,
-                series: i.series_id,
-                series_name: i.series_name,
-                title: i.title,
-                pages: count(i.pages_total),
-                format: format_of(i.series_format),
-            })
-            .collect())
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let mut found: Vec<KListItem> = self
+                .kavita
+                .get(
+                    s,
+                    "ReadingList/items",
+                    &[("readingListId", args.list.to_string())],
+                )
+                .await
+                .map_err(fault)?;
+            found.sort_by_key(|i| i.order);
+            Ok(found
+                .into_iter()
+                .map(|i| ListItem {
+                    chapter: i.chapter_id,
+                    series: i.series_id,
+                    series_name: i.series_name,
+                    title: i.title,
+                    pages: count(i.pages_total),
+                    format: format_of(i.series_format),
+                })
+                .collect())
+        })
+        .await
     }
 
     /// One page of a list of series from Kavita's filtered lists.
@@ -393,117 +442,137 @@ impl Bridge {
 
     /// A series' volumes and chapters, as the caller may read them.
     pub async fn volumes(&self, caller: &Caller, args: VolumesArgs) -> Result<Vec<Volume>, Fault> {
-        let s = &*self.session(caller).await?;
-        let found: Vec<KVolume> = self
-            .kavita
-            .get(
-                s,
-                "Series/volumes",
-                &[("seriesId", args.series.to_string())],
-            )
-            .await
-            .map_err(fault)?;
-        Ok(found
-            .into_iter()
-            .map(|v| Volume {
-                id: v.id,
-                name: if is_placeholder_volume(v.min_number) {
-                    String::new()
-                } else {
-                    v.name
-                },
-                chapters: v.chapters.into_iter().map(chapter).collect(),
-            })
-            .collect())
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let found: Vec<KVolume> = self
+                .kavita
+                .get(
+                    s,
+                    "Series/volumes",
+                    &[("seriesId", args.series.to_string())],
+                )
+                .await
+                .map_err(fault)?;
+            Ok(found
+                .into_iter()
+                .map(|v| Volume {
+                    id: v.id,
+                    name: if is_placeholder_volume(v.min_number) {
+                        String::new()
+                    } else {
+                        v.name
+                    },
+                    chapters: v.chapters.into_iter().map(chapter).collect(),
+                })
+                .collect())
+        })
+        .await
     }
 
     /// Where the caller is in a chapter.
     pub async fn progress(&self, caller: &Caller, args: ChapterArgs) -> Result<Progress, Fault> {
-        let s = &*self.session(caller).await?;
-        let found: KProgress = self
-            .kavita
-            .get(
-                s,
-                "Reader/get-progress",
-                &[("chapterId", args.chapter.to_string())],
-            )
-            .await
-            .map_err(fault)?;
-        Ok(Progress {
-            chapter: args.chapter,
-            page: count(found.page_num),
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let found: KProgress = self
+                .kavita
+                .get(
+                    s,
+                    "Reader/get-progress",
+                    &[("chapterId", args.chapter.to_string())],
+                )
+                .await
+                .map_err(fault)?;
+            Ok(Progress {
+                chapter: args.chapter,
+                page: count(found.page_num),
+            })
         })
+        .await
     }
 
     /// Records where the caller is in a chapter.
     pub async fn set_progress(&self, caller: &Caller, args: SetProgressArgs) -> Result<(), Fault> {
-        let s = &*self.session(caller).await?;
-        let info = self.chapter_info(s, args.chapter).await?;
-        // Kavita counts pages read, so the chapter's own count is a place
-        // too: read through.
-        if args.page > count(info.pages) {
-            return Err(past_the_end(args.page, info.pages));
-        }
-        let body = KSetProgress {
-            volume_id: info.volume_id,
-            chapter_id: args.chapter,
-            page_num: args.page,
-            series_id: info.series_id,
-            library_id: info.library_id,
-        };
-        self.kavita
-            .post(s, "Reader/progress", &[], &body)
-            .await
-            .map_err(fault)?;
-        Ok(())
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let info = self.chapter_info(s, args.chapter).await?;
+            // Kavita counts pages read, so the chapter's own count is a place
+            // too: read through.
+            if args.page > count(info.pages) {
+                return Err(past_the_end(args.page, info.pages));
+            }
+            let body = KSetProgress {
+                volume_id: info.volume_id,
+                chapter_id: args.chapter,
+                page_num: args.page,
+                series_id: info.series_id,
+                library_id: info.library_id,
+            };
+            self.kavita
+                .post(s, "Reader/progress", &[], &body)
+                .await
+                .map_err(fault)?;
+            Ok(())
+        })
+        .await
     }
 
     /// The chapter of a series the caller reads next.
     pub async fn continue_at(&self, caller: &Caller, args: ContinueArgs) -> Result<Chapter, Fault> {
-        let s = &*self.session(caller).await?;
-        let found: KChapter = self
-            .kavita
-            .get(
-                s,
-                "Reader/continue-point",
-                &[("seriesId", args.series.to_string())],
-            )
-            .await
-            .map_err(fault)?;
-        Ok(chapter(found))
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let found: KChapter = self
+                .kavita
+                .get(
+                    s,
+                    "Reader/continue-point",
+                    &[("seriesId", args.series.to_string())],
+                )
+                .await
+                .map_err(fault)?;
+            Ok(chapter(found))
+        })
+        .await
     }
 
     /// A page's image, for the caller. Kavita is asked for the chapter as
     /// the caller first, every time, cache or not.
     pub async fn page(&self, caller: &Caller, args: PageArgs) -> Result<Image, Fault> {
-        let s = &*self.session(caller).await?;
-        let info = self.chapter_info(s, args.chapter).await?;
-        if args.page >= count(info.pages) {
-            return Err(past_the_end(args.page, info.pages));
-        }
-        match format_of(info.series_format) {
-            Format::Pdf => self.pdf_page(s, args, &info).await,
-            Format::Images => {
-                let bytes = self
-                    .kavita
-                    .bytes(
-                        s,
-                        "Reader/image",
-                        &[
-                            ("chapterId", args.chapter.to_string()),
-                            ("page", args.page.to_string()),
-                        ],
-                        MAX_IMAGE,
-                    )
-                    .await
-                    .map_err(fault)?;
-                Ok(Image::Archived(bytes))
+        let args = &args;
+        self.answer(caller, |s| async move {
+            let s = &*s;
+            let info = self.chapter_info(s, args.chapter).await?;
+            if args.page >= count(info.pages) {
+                return Err(past_the_end(args.page, info.pages));
             }
-            Format::Epub | Format::Other => Err(Fault::new(
-                Code::BadRange,
-                "this chapter is read as text, not as page images",
-            )),
-        }
+            match format_of(info.series_format) {
+                Format::Pdf => self.pdf_page(s, args.clone(), &info).await,
+                Format::Images => {
+                    let bytes = self
+                        .kavita
+                        .bytes(
+                            s,
+                            "Reader/image",
+                            &[
+                                ("chapterId", args.chapter.to_string()),
+                                ("page", args.page.to_string()),
+                            ],
+                            MAX_IMAGE,
+                        )
+                        .await
+                        .map_err(fault)?;
+                    Ok(Image::Archived(bytes))
+                }
+                Format::Epub | Format::Other => Err(Fault::new(
+                    Code::BadRange,
+                    "this chapter is read as text, not as page images",
+                )),
+            }
+        })
+        .await
     }
 
     /// A page of a PDF chapter: from the cache, or drawn from the PDF,
@@ -687,19 +756,6 @@ impl Bridge {
             eprintln!("kuri-pub-library: keeping a PDF: {e}");
             storage("the bridge could not keep the book's file")
         })
-    }
-
-    /// Kavita's version, asked as any one person; logged if it is not the
-    /// one the bridge is tested with.
-    pub async fn check_version(&self) -> Result<String, Fault> {
-        let version = self.people.version().await?;
-        if version != kavita::TESTED_VERSION {
-            eprintln!(
-                "kuri-pub-library: Kavita is {version}; the bridge is tested with {}",
-                kavita::TESTED_VERSION
-            );
-        }
-        Ok(version)
     }
 
     /// What the bridge needs of a chapter, asked as the session's user:
@@ -889,7 +945,7 @@ pub(crate) fn fault(e: kavita::Error) -> Fault {
     }
 }
 
-fn failed(f: Fault) -> AppError {
+pub(crate) fn failed(f: Fault) -> AppError {
     AppError::Failed(f.to_string())
 }
 
@@ -909,6 +965,7 @@ impl Service for Bridge {
         value: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
+            self.admits(&caller, &method)?;
             match method.as_str() {
                 library::LIBRARIES => {
                     let Empty {} = args(value)?;
@@ -929,6 +986,11 @@ impl Service for Bridge {
                 }
                 library::READING_LISTS => reply(self.reading_lists(&caller, args(value)?).await),
                 library::READING_LIST => reply(self.reading_list(&caller, args(value)?).await),
+                library::RULES => {
+                    let Empty {} = args(value)?;
+                    reply(self.rules().await)
+                }
+                library::SET_RULES => reply(self.set_rules(args(value)?).await),
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })
@@ -944,6 +1006,7 @@ impl Service for Bridge {
             if method != library::PAGE {
                 return Err(AppError::NoSuchMethod(method));
             }
+            self.admits(&caller, &method)?;
             let image = self.page(&caller, args(value)?).await.map_err(failed)?;
             let run: OpenHandler = Box::new(move |mut io: Duplex| {
                 Box::pin(async move {
@@ -1240,5 +1303,42 @@ impl range::Source for Ranged<'_> {
             )
             .await
             .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// What was found is dropped if what the person may read changed while it
+    /// was looked for, however shortly before the end; but not for ever.
+    #[tokio::test]
+    async fn an_answer_that_changed_on_the_way_is_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 1).unwrap();
+        let nowhere = Kavita::new("http://127.0.0.1:1").unwrap();
+        let persons = crate::config::parse_persons("ana ANA-KEY\n").unwrap();
+        let bridge = Bridge::new(nowhere, persons, cache, 1);
+        bridge.people.left_alone("ana");
+        let text = |s: &str| Value::Text(s.into());
+        let ana = Caller {
+            origin: kuri_link::Origin::InProcess,
+            claims: Value::Map(vec![
+                (text("person"), text("ana")),
+                (text("household"), Value::Bool(true)),
+            ]),
+        };
+        for (changes, answer) in [(0, Ok(1)), (2, Ok(3)), (u32::MAX, Err(Code::Storage))] {
+            let runs = Cell::new(0);
+            let found = bridge.answer(&ana, |_| async {
+                runs.set(runs.get() + 1);
+                if runs.get() <= changes {
+                    bridge.people.rules_changed();
+                }
+                Ok(runs.get())
+            });
+            assert_eq!(found.await.map_err(|e| e.code), answer);
+        }
     }
 }
