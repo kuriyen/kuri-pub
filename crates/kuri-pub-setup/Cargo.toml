@@ -17,5 +17,6 @@ kuri-pub = { path = "../kuri-pub" }
 kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.8.0" }
 
 [dev-dependencies]
+kuri-pub-client = { path = "../kuri-pub-client" }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

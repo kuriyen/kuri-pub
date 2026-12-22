@@ -22,55 +22,21 @@ use std::time::Duration;
 
 use kuri_link::{
     AppError, BoxFuture, CallError, Caller, Client, FaultCode, Node, PeerAddr, Relays, Service,
-    Ticket, Value, from_value, to_value,
+    Ticket, Value, from_value,
 };
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub_setup::contract::{self, Apps, Household, Issued, Made};
 use kuri_pub_setup::gateway::{Command, Control, Socket};
 use kuri_pub_setup::household::Role;
-use kuri_pub_setup::log::{ReadArgs, WriteArgs, Written};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use dot::Dot;
+use dot::Served;
 use programs::Program;
 
 /// The builder's app for `app/kuri-pub`.
 const BUILD: &str = "pub-build:app:kuri-pub";
-
-/// The log, served as kuri-dot serves it: to setup alone.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Dot>>);
-
-impl Service for Log {
-    fn call(
-        self: Arc<Self>,
-        caller: Caller,
-        method: String,
-        args: Value,
-    ) -> BoxFuture<'static, Result<Value, AppError>> {
-        Box::pin(async move {
-            if caller.service().is_none_or(|s| s.as_str() != "setup") {
-                return Err(AppError::Failed("not_setup: only setup may".into()));
-            }
-            let mut dot = self.0.lock().unwrap();
-            match method.as_str() {
-                "household.read" => {
-                    let ReadArgs { after } = from_value(args)?;
-                    to_value(&dot.read(after))
-                }
-                "household.write" => {
-                    let WriteArgs { after, change } = from_value(args)?;
-                    let number = dot.write(after, &change);
-                    let number = number.map_err(|f| AppError::Failed(f.to_string()))?;
-                    to_value(&Written { number })
-                }
-                _ => Err(AppError::NoSuchMethod(method)),
-            }
-        })
-    }
-}
 
 /// A service that knows whoever used it until it is asked to forget them.
 #[derive(Clone, Default)]
@@ -365,7 +331,7 @@ async fn a_household() {
     let dir = scratch.path().join("gateway");
     let mut gateway = Some(programs::gateway(&dir));
     let control = Socket::of(&dir);
-    let (log, drive) = (Log::default(), Stand::default());
+    let (log, drive) = (Served::default(), Stand::default());
     let _behind = [
         behind(&control, "dot", log.clone()).await,
         behind(&control, "pub-drive", drive.clone()).await,

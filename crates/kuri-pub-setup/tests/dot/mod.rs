@@ -1,13 +1,16 @@
 //! A stand-in for the household's log: kuri-dot's rules for its two methods,
-//! in memory, with every household it ever said.
+//! in memory, with every household it ever said. [`Served`] is the same as a
+//! service, behind the gateway.
 
 // Each test uses a part of it.
 #![allow(dead_code)]
 
-use kuri_link::Person;
-use kuri_pub::Fault;
+use std::sync::{Arc, Mutex};
+
+use kuri_link::{AppError, BoxFuture, Caller, Person, Service, Value, from_value, to_value};
+use kuri_pub::{Fault, access};
 use kuri_pub_setup::household::{Change, Home};
-use kuri_pub_setup::log::{Entry, MOVED, Page};
+use kuri_pub_setup::log::{Entry, MOVED, Page, READ, ReadArgs, WRITE, WriteArgs, Written};
 
 /// The most entries one read is answered with: few, so that setup has to ask
 /// again.
@@ -78,6 +81,39 @@ impl Dot {
         self.homes.push(home);
         self.changes.push(change.clone());
         Ok(self.newest())
+    }
+}
+
+/// The log, served as kuri-dot serves it: to setup alone.
+#[derive(Clone, Default)]
+pub struct Served(pub Arc<Mutex<Dot>>);
+
+impl Service for Served {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            if caller.service().is_none_or(|s| s.as_str() != access::SETUP) {
+                return Err(AppError::Failed("not_setup: only setup may".into()));
+            }
+            let mut dot = self.0.lock().unwrap();
+            match method.as_str() {
+                READ => {
+                    let ReadArgs { after } = from_value(args)?;
+                    to_value(&dot.read(after))
+                }
+                WRITE => {
+                    let WriteArgs { after, change } = from_value(args)?;
+                    let number = dot.write(after, &change);
+                    let number = number.map_err(|f| AppError::Failed(f.to_string()))?;
+                    to_value(&Written { number })
+                }
+                _ => Err(AppError::NoSuchMethod(method)),
+            }
+        })
     }
 }
 
