@@ -204,13 +204,18 @@ builder may change, holds none of them.
   setup page comes only with a newer release of the installer.
 
 - Setup serves it with a policy of its own, so it can never be framed,
-  it reaches nothing but its own origin and the home's relay, and a newer
-  release is fetched at once: `Content-Security-Policy` with
+  it reaches nothing but its own origin, the home's relay and Nexus (next
+  item), and a newer release is fetched at once: `Content-Security-Policy` with
   `frame-ancestors 'none'`, `default-src 'self'`, `script-src 'self'
   'wasm-unsafe-eval'` for Kuri Link's WebAssembly, `connect-src 'self'`
-  and the relay, and nothing from any other site; and `Cache-Control:
-  no-cache`. It shows folder names and series titles as text, never as
-  markup.
+  and the relay, and nothing from any other site but Nexus's two hosts;
+  and `Cache-Control: no-cache`. It shows folder names, series titles and
+  what comes from Nexus as text, never as markup.
+- An owner looks for mods on it with their own Nexus key, so
+  `connect-src` names `https://api.nexusmods.com` and
+  `https://staticdelivery.nexusmods.com`, and `img-src` the second. The key
+  is not on the everyday page, which a change can reach. Both hosts go from
+  the policy once a service in the home asks Nexus instead of the page.
 - Its key is taken only from its own origin ("Pairing a device", below).
 
 Here an owner reaches the setup steps from a browser. The native app on an
