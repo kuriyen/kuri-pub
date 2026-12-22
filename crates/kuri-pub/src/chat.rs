@@ -1,5 +1,9 @@
-//! The builder's conversation (builder.md, "The conversation"): the Kuri
-//! Link app [`APP`], its one method [`CHAT`], and the items each side sends.
+//! The conversation of "Ask for a change" as the front end speaks it: the
+//! Kuri Link app [`APP`], its one method [`CHAT`], and the items each side
+//! sends. No builder answers it any more: the conversation is the
+//! assistant's, a program of its own (builder.md), and this goes with the
+//! front end's half once the front end speaks to that. [`crate::build`] uses
+//! its framing.
 //!
 //! Each direction of the stream is a CBOR sequence (RFC 8742): items back to
 //! back, each a map inside the manifest's subset, each at most [`MAX_ITEM`]
@@ -307,7 +311,7 @@ fn say_fits(text: &str) -> Result<(), ChatError> {
     Ok(())
 }
 
-fn item(entries: &[(&str, Value)]) -> Result<Vec<u8>, ChatError> {
+pub(crate) fn item(entries: &[(&str, Value)]) -> Result<Vec<u8>, ChatError> {
     let map = Value::Map(
         entries
             .iter()

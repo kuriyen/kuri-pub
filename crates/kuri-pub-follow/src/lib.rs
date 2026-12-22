@@ -1,7 +1,7 @@
 //! A kuri-pub follower: a small resident client of `pub`, run next to a web
 //! server, that keeps what the server serves at the version a channel
-//! points at, so that a page built by the builder can be looked at on
-//! `preview` before it is kept, and is live on `stable` once it is.
+//! points at, so that a page is live once an owner points `stable` at it. A
+//! candidate is on no channel, so no follower serves one.
 //!
 //! For each channel it follows, its `root` is a symbolic link the web
 //! server serves through, into `<root>.versions/<digest>`, one directory
@@ -13,10 +13,8 @@
 //! swap, and removes the rest.
 //!
 //! What the server adds is the server's: the Content Security Policy as a
-//! response header, `Cache-Control: no-cache` on every file (the page's
-//! file names carry no digest), and `preview` on another host name than
-//! `stable` (docs/builder.md, "When the app is a web page"). The README
-//! shows them for Caddy.
+//! response header, and `Cache-Control: no-cache` on every file (the page's
+//! file names carry no digest). The README shows them for Caddy.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

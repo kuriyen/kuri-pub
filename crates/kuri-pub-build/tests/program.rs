@@ -1,35 +1,37 @@
 //! The builder program as a supervisor runs it, on loopback with a home's
 //! gateway and a depot behind it: it pairs its two nodes from the tickets
-//! left in its state once, and a phone paired with the gateway converses
-//! with it and finds the candidate in the depot. The agent and the build
-//! sandbox are stand-in scripts named by the configuration, as the real
-//! ones are; what is real is the program, both nodes, and the gateway.
+//! left in its state once, and a person's agent, paired with the gateway,
+//! fetches a source through it, changes it and hands it in. The build sandbox
+//! and the search for secrets are stand-in scripts named by the
+//! configuration, as the real ones are; what is real is the program, the
+//! nodes, the gateway, and the agent's side.
 //!
-//! The second test is the whole loop on loopback, ending with the way back:
-//! the page is followed at `stable` and `preview`; a change to one version
-//! is asked for and lands on `preview`; it is moved to `stable` and found
-//! broken; and `stable` is moved back from a home machine, outside the page,
-//! from the position it was seen at, as `kuri-pub-channel --from` does, so a
-//! move made meanwhile is not undone.
+//! The second test is the whole loop: a candidate its person looks at and
+//! someone else does not find, kept by an owner, seen by the page's server,
+//! found broken, and taken back.
 
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use kuri_link::{Client, Gateway, Node, Pairing, PeerSet, Relays, Value};
-use kuri_pub::chat::{self, ChatArgs, Event, Items, Message};
-use kuri_pub::methods::{self, ManifestArgs, ManifestReply, PublishArgs, PutArgs, PutResult};
-use kuri_pub::{Channel, Digest, Kind, ManifestBuilder, Name, Origin, Version};
+use kuri_link::{
+    AuthRequest, Authorizer, BoxFuture, Caller, Denied, Gateway, Given, Household, Node, PairedAs,
+    Pairing, PeerSet, Person, Relays, Role, Scope, Value,
+};
+use kuri_pub::build::Event;
+use kuri_pub::{Channel, Code, Digest, Kind, Manifest, ManifestBuilder, Name, Origin, Version};
 use kuri_pub_client::Pub;
+use kuri_pub_client::build::Builder;
+use kuri_pub_client::home::reach;
 use kuri_pub_depot::{Depot, DepotService, Settings};
 use kuri_pub_follow::follow::Follow;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const PATIENCE: Duration = Duration::from_secs(40);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -93,36 +95,32 @@ fn builder(config: &Path) -> Running {
     Running { child, lines }
 }
 
-/// Stands in for `agent-sandbox.sh` with Claude Code in it: writes every
-/// request into the tree's page and answers as Claude Code would.
-const AGENT: &str = r#"tree=$1 io=$2
-sed -n '/^--- request/{n;p}' "$io/prompt" > "$tree/page.txt"
-printf '{"is_error":false,"result":"wrote %s"}\n' "$(tail -1 "$tree/page.txt")" > "$io/answer.json"
-"#;
-
 /// Stands in for `build-sandbox.sh build ENV TREE`: the page becomes the
 /// output.
 const SANDBOX: &str = r#"tree=$3
 mkdir -p "$tree/out" && cp "$tree/page.txt" "$tree/out/index.txt" && echo built
 "#;
 
+/// Stands in for the program that finds the agent's secrets.
+const CHECK: &str = r#"#!/bin/sh
+person=$1; shift
+grep -rl "login of $person" "$@" && exit 1 || exit 0
+"#;
+
 /// A configuration in `dir`, every path in it relative, and the stand-ins.
 fn configure(dir: &Path) {
-    std::fs::write(dir.join("agent.sh"), AGENT).unwrap();
     std::fs::write(dir.join("sandbox.sh"), SANDBOX).unwrap();
+    std::fs::write(dir.join("check.sh"), CHECK).unwrap();
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(dir.join("check.sh"), runs).unwrap();
     std::fs::create_dir_all(dir.join("env")).unwrap();
     std::fs::write(dir.join("env/toolchains"), "").unwrap();
-    std::fs::write(dir.join("program"), "").unwrap();
-    std::fs::write(dir.join("credentials.json"), "{}").unwrap();
     std::fs::write(
         dir.join("build.toml"),
         r#"state = "state"
 apps = ["app/page"]
-[agent]
-script = "agent.sh"
-program = "program"
-credentials = "credentials.json"
-allow = ["model.invalid:443"]
+[check]
+program = "check.sh"
 [sandbox]
 script = "sandbox.sh"
 env = "env"
@@ -131,30 +129,59 @@ env = "env"
     .unwrap();
 }
 
+/// Admits the gateway's paired keys as it does, and says of one paired as the
+/// service `agent-WHO` what a gateway says of an agent paired for WHO, which
+/// the Kuri Link this is built with cannot pair yet.
+struct WithAgents(PeerSet);
+
+impl Authorizer for WithAgents {
+    fn authorize<'a>(&'a self, req: AuthRequest<'a>) -> BoxFuture<'a, Result<Caller, Denied>> {
+        Box::pin(async move {
+            let mut caller = self.0.authorize(req).await?;
+            let service = caller.service().map(|s| s.as_str().to_owned());
+            if let Some(person) = service.as_deref().and_then(|s| s.strip_prefix("agent-")) {
+                let said = [("agent", "tinker"), ("for", person), ("role", "agent")];
+                let said = said.map(|(k, v)| (Value::Text(k.into()), Value::Text(v.into())));
+                caller.claims = Value::Map(said.to_vec());
+            }
+            Ok(caller)
+        })
+    }
+}
+
 /// A home on loopback: a gateway that pairs phones and back ends, and a
-/// depot behind it.
+/// depot behind it. Ana owns it; Bo and Cy live there.
 struct Home {
     gateway: Gateway,
     phones: Pairing,
     gateway_node: Node,
     _depot: Node,
-    _store: tempfile::TempDir,
+    dir: tempfile::TempDir,
+}
+
+fn person(name: &str) -> Person {
+    Person::new(name).unwrap()
 }
 
 impl Home {
     async fn new() -> Home {
+        let household = Household::new();
+        let given = Given::from_words(1, ["ana=owner", "bo=adult", "cy=adult"]).unwrap();
+        household.set(given).unwrap();
+        let peers = PeerSet::default().with_household(household);
         let gateway = Gateway::new(PeerSet::default());
-        let phones = Pairing::new(PeerSet::default());
+        let phones = Pairing::new(peers.clone());
         let gateway_node = Node::builder()
             .relays(Relays::None)
             .bind_addr(loopback())
+            .authorizer(WithAgents(peers))
             .pairing(phones.clone())
             .gateway(gateway.clone())
             .bind()
             .await
             .expect("the gateway binds");
-        let store = tempfile::tempdir().unwrap();
-        let depot = Depot::open(store.path(), Settings::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(&dir.path().join("depot"), Settings::default()).unwrap();
         let depot_node = Node::builder()
             .relays(Relays::None)
             .bind_addr(loopback())
@@ -181,63 +208,52 @@ impl Home {
             phones,
             gateway_node,
             _depot: depot_node,
-            _store: store,
+            dir,
         }
+    }
+
+    /// Leaves a ticket at `file` that pairs its holder as `paired`.
+    fn ticket(&self, file: &Path, scope: Scope, paired: PairedAs) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let at = self.gateway_node.bound_addr();
+        let ticket = self.phones.issue_as(at, MINUTE, scope, paired);
+        std::fs::write(file, format!("{ticket}\n")).unwrap();
     }
 
     /// Leaves both tickets in the builder's state under `dir`.
     fn tickets(&self, dir: &Path) {
         let state = dir.join("state");
-        std::fs::create_dir_all(&state).unwrap();
+        let builder = PairedAs::Service(person("builder"));
+        self.ticket(&state.join("home.ticket"), Scope::all(), builder);
         let at = self.gateway_node.bound_addr();
-        let back_end = self.gateway.pairing().issue(at.clone(), MINUTE);
+        let back_end = self.gateway.pairing().issue(at, MINUTE);
         std::fs::write(state.join("gateway.ticket"), format!("{back_end}\n")).unwrap();
-        let device = self.phones.issue(at, MINUTE);
-        std::fs::write(state.join("home.ticket"), format!("{device}\n")).unwrap();
     }
 
-    /// A phone paired with the gateway, and its clients there of `pub` and
-    /// of the builder under the name of `app/page`.
-    async fn phone(&self) -> (Node, Client, Client) {
-        let phone = Node::builder()
-            .relays(Relays::None)
-            .bind_addr(loopback())
-            .bind()
-            .await
-            .expect("the phone binds");
-        let at = self.gateway_node.bound_addr();
-        phone
-            .pair(&self.phones.issue(at.clone(), MINUTE))
-            .await
-            .expect("the phone pairs");
-        let depot = phone.connect(at.clone(), kuri_pub::APP).await.unwrap();
-        let builder = phone
-            .connect(at, &chat::app_for(&kind(), &name()).unwrap())
-            .await
-            .unwrap();
-        (phone, depot, builder)
+    /// A client of `app` with a pairing of its own, as `paired`.
+    async fn client(&self, app: &str, paired: PairedAs) -> (Node, kuri_link::Client) {
+        let state = tempfile::tempdir_in(self.dir.path()).unwrap().keep();
+        let scope = Scope::only([app]).unwrap();
+        self.ticket(&state.join("home.ticket"), scope, paired);
+        let (node, at) = reach(&state).await.unwrap();
+        let client = node.connect(at, app).await.unwrap();
+        (node, client)
     }
-}
 
-async fn put(client: &Client, bytes: &[u8]) -> Digest {
-    let digest = Digest::sha256(bytes);
-    let args = PutArgs {
-        digest: digest.clone(),
-        size: bytes.len() as u64,
-    };
-    let mut io = client
-        .open(methods::PUT, Value::serialized(&args).unwrap())
-        .await
-        .unwrap();
-    let _ = io.send.write_all(bytes).await;
-    let _ = io.send.shutdown().await;
-    let mut reply = Vec::new();
-    io.recv.read_to_end(&mut reply).await.unwrap();
-    ciborium::from_reader::<PutResult, _>(reply.as_slice())
-        .unwrap()
-        .into_result()
-        .unwrap();
-    digest
+    /// `whose` own phone, as a client of the depot.
+    async fn phone(&self, whose: &str) -> (Node, Pub) {
+        let phone = PairedAs::device(Role::App, Some(person(whose)));
+        let (node, client) = self.client(kuri_pub::APP, phone).await;
+        (node, Pub(client))
+    }
+
+    /// The agent that acts for `whom`, as a client of the builder.
+    async fn agent(&self, whom: &str) -> (Node, Builder) {
+        let app = kuri_pub::build::app_for(&kind(), &name()).unwrap();
+        let agent = PairedAs::Service(person(&format!("agent-{whom}")));
+        let (node, client) = self.client(&app, agent).await;
+        (node, Builder(client))
+    }
 }
 
 fn kind() -> Kind {
@@ -248,90 +264,56 @@ fn name() -> Name {
     Name::new("page").unwrap()
 }
 
-/// Publishes page 1.0, built from a source tree.
-async fn publish_base(depot: &Client) -> kuri_pub::Manifest {
+/// Publishes page 1.0, built from a source tree, and puts it in use.
+async fn publish_base(depot: &Pub) -> Manifest {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("kuri-pub.build"),
-        "build = \"b\"\ntest = \"t\"\nout = \"out\"\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("page.txt"), "base\n").unwrap();
-    let mut tree = Vec::new();
-    kuri_pub::tree::write(dir.path(), &|_, _| false, &mut tree).unwrap();
-    let source = put(depot, &tree).await;
-    let page = put(depot, b"base\n").await;
+    let tree = dir.path().join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let recipe = "build = \"b\"\ntest = \"t\"\nout = \"out\"\n";
+    std::fs::write(tree.join("kuri-pub.build"), recipe).unwrap();
+    std::fs::write(tree.join("page.txt"), "base\n").unwrap();
+    let mut packed = Vec::new();
+    kuri_pub::tree::write(&tree, &|_, _| false, &mut packed).unwrap();
+    let source = Digest::sha256(&packed);
+    let file = dir.path().join("source.tar");
+    std::fs::write(&file, packed).unwrap();
+    depot.put(&source, &file).await.unwrap();
+    let page = Digest::sha256(b"base\n");
+    depot.put(&page, &tree.join("page.txt")).await.unwrap();
     let manifest = ManifestBuilder::new(&kind(), &name(), &Version::new("1.0").unwrap())
         .file("index.txt", &page, 5)
         .origin(&Origin::Build { source })
         .build()
         .unwrap();
-    depot
-        .call(
-            methods::PUBLISH,
-            Value::serialized(&PublishArgs {
-                manifest: manifest.value().clone(),
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    depot.publish(&manifest).await.unwrap();
+    let stable = Channel::new("stable").unwrap();
+    depot.set_channel(&manifest, &stable, None).await.unwrap();
     manifest
 }
 
-/// Opens `chat` on page 1.0, says `words`, and reads every event.
-async fn converse(builder: &Client, words: &[&str]) -> Vec<Event> {
-    let args = ChatArgs {
-        kind: kind(),
-        name: name(),
-        version: Some(Version::new("1.0").unwrap()),
-        channel: None,
-    };
-    let mut io = builder
-        .open(chat::CHAT, Value::serialized(&args).unwrap())
-        .await
-        .unwrap();
-    for w in words {
-        let item = Message { say: (*w).into() }.encode().unwrap();
-        io.send.write_all(&item).await.unwrap();
-    }
-    io.send.shutdown().await.unwrap();
-    let mut items = Items::new();
-    let mut events = Vec::new();
-    let mut buf = vec![0u8; 4096];
-    loop {
-        let n = io.recv.read(&mut buf).await.unwrap();
-        if n == 0 {
-            return events;
-        }
-        items.push(&buf[..n]);
-        while let Some(v) = items.take_item().unwrap() {
-            events.extend(Event::read(&v).unwrap());
-        }
-    }
+/// Fetches the version in use into `tree`, writes `page` as its page, and
+/// hands it in: the last event.
+async fn change(builder: &Builder, tree: &Path, page: &str) -> Event {
+    builder.fetch(None, tree).await.unwrap();
+    std::fs::write(tree.join("page.txt"), page).unwrap();
+    make(builder, tree).await
 }
 
-async fn preview(depot: &Client) -> String {
-    let reply: ManifestReply = depot
-        .call(
-            methods::MANIFEST,
-            Value::serialized(&ManifestArgs {
-                kind: kind(),
-                name: name(),
-                version: None,
-                channel: Some(Channel::new("preview").unwrap()),
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .deserialized()
-        .unwrap();
-    reply.version
+async fn make(builder: &Builder, tree: &Path) -> Event {
+    let asked = vec!["another page".into()];
+    let agent = Some("tinker".into());
+    builder.make(tree, asked, agent, &mut |_| {}).await.unwrap()
+}
+
+fn version_of(event: Event) -> Version {
+    match event {
+        Event::Made(made) => Version::new(&made.version).unwrap(),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tickets_pair_both_nodes_once_and_a_phone_converses_through_the_gateway() {
+async fn tickets_pair_both_nodes_once_and_an_agent_hands_a_change_in() {
     let dir = tempfile::tempdir().unwrap();
     configure(dir.path());
     let config = dir.path().join("build.toml");
@@ -351,47 +333,54 @@ async fn tickets_pair_both_nodes_once_and_a_phone_converses_through_the_gateway(
         assert!(state.join(kept).exists(), "{kept} is kept");
     }
 
-    let (_phone, depot, chat_client) = home.phone().await;
+    let (_ana, depot) = home.phone("ana").await;
     publish_base(&depot).await;
-    let events = converse(&chat_client, &["blue"]).await;
-    assert!(
-        events.contains(&Event::Say("wrote blue".into())),
-        "{events:?}"
-    );
-    assert!(
-        matches!(events.last(), Some(Event::Candidate(c)) if c.version == "1.0+p1"),
-        "{events:?}"
-    );
-    assert_eq!(preview(&depot).await, "1.0+p1");
+    let (_agent, bos) = home.agent("bo").await;
+    let tree = dir.path().join("tree");
+    // A tree not fetched cannot be handed in: of what version would it be?
+    let asked = vec!["x".into()];
+    let made = bos.make(&tree, asked, None, &mut |_| {}).await;
+    assert!(made.unwrap_err().to_string().contains("fetch"));
+    let event = change(&bos, &tree, "his page, and the login of bo\n").await;
+    let Event::Failed(why) = event else {
+        panic!("{event:?}");
+    };
+    assert!(why.contains("secret") && why.contains("page.txt"), "{why}");
+    // Put right in the same directory. Git's own is left out of it.
+    std::fs::write(tree.join("page.txt"), "his page\n").unwrap();
+    std::fs::create_dir(tree.join(".git")).unwrap();
+    std::fs::write(tree.join(".git/HEAD"), "x").unwrap();
+    let version = version_of(make(&bos, &tree).await);
+    assert_eq!(version.as_str(), "1.0+p1");
+    let again = dir.path().join("again");
+    bos.fetch(Some(version), &again).await.unwrap();
+    let page = std::fs::read_to_string(again.join("page.txt")).unwrap();
+    assert!(page == "his page\n" && !again.join(".git").exists());
     drop(first);
 
     // The same command line, with no tickets: it serves again, and the next
     // candidate counts from what the depot holds.
-    let again = builder(&config);
-    again.wait_for(&[REGISTERED, REACHED]);
-    let (_phone, depot, chat_client) = home.phone().await;
-    let events = converse(&chat_client, &["green"]).await;
-    assert!(
-        matches!(events.last(), Some(Event::Candidate(c)) if c.version == "1.0+p2"),
-        "{events:?}"
-    );
-    assert_eq!(preview(&depot).await, "1.0+p2");
+    let second = builder(&config);
+    second.wait_for(&[REGISTERED, REACHED]);
+    let (_agent, cys) = home.agent("cy").await;
+    let event = change(&cys, &dir.path().join("cys"), "her page\n").await;
+    assert_eq!(version_of(event).as_str(), "1.0+p2");
 }
 
-/// What a follower of `channel` under `www` serves now, after one look.
-async fn served(depot: &Pub, www: &Path, channel: &str) -> String {
+/// What a follower of `stable` serves now, after one look.
+async fn served(depot: &Pub, root: &Path) -> String {
     let follow = Follow {
         kind: kind(),
         name: name(),
-        channel: Channel::new(channel).unwrap(),
-        root: www.join(channel),
+        channel: Channel::new("stable").unwrap(),
+        root: root.to_owned(),
     };
     follow.once(depot).await.unwrap();
     std::fs::read_to_string(follow.root.join("index.txt")).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_candidate_looked_at_kept_and_taken_back_from_outside_the_page() {
+async fn a_candidate_is_looked_at_kept_and_taken_back() {
     let dir = tempfile::tempdir().unwrap();
     configure(dir.path());
     let home = Home::new().await;
@@ -399,48 +388,45 @@ async fn a_candidate_looked_at_kept_and_taken_back_from_outside_the_page() {
     let running = builder(&dir.path().join("build.toml"));
     running.wait_for(&[REGISTERED, REACHED]);
 
-    // The page in use, 1.0, on `stable`, as its server serves it.
-    let (_page, depot, chat_client) = home.phone().await;
-    let base = publish_base(&depot).await;
-    let depot = Pub(depot);
+    // The page in use, 1.0, as its server serves it.
+    let (_ana, anas) = home.phone("ana").await;
+    let base = publish_base(&anas).await;
+    let follower = PairedAs::Service(person("follower"));
+    let (_server, server) = home.client(kuri_pub::APP, follower).await;
+    let (server, www) = (Pub(server), dir.path().join("www"));
+    assert_eq!(served(&server, &www).await, "base\n");
+
+    let (_agent, bos) = home.agent("bo").await;
+    let version = version_of(change(&bos, &dir.path().join("tree"), "broken\n").await);
+    // Nothing moved. Bo sees his candidate and Ana, who owns the home, does;
+    // Cy finds none.
+    assert_eq!(served(&server, &www).await, "base\n");
+    let (_bo, bos_phone) = home.phone("bo").await;
+    let (_cy, cys_phone) = home.phone("cy").await;
+    for phone in [&bos_phone, &anas] {
+        let seen = phone.manifest(&kind(), &name(), &version).await.unwrap();
+        assert_eq!(seen.files()[0].digest, Digest::sha256(b"broken\n"));
+    }
+    let e = cys_phone.manifest(&kind(), &name(), &version).await;
+    assert_eq!(e.unwrap_err().code, Code::NotFound);
+
+    // Ana keeps it, from where the channel was just seen, and it is everyone's.
     let stable = Channel::new("stable").unwrap();
-    depot.set_channel(&base, &stable, Some(0)).await.unwrap();
-    let www = dir.path().join("www");
-    std::fs::create_dir(&www).unwrap();
-    assert_eq!(served(&depot, &www, "stable").await, "base\n");
-
-    // Asked for from the page; looked at on `preview`; `stable` untouched.
-    let events = converse(&chat_client, &["broken"]).await;
-    let Some(Event::Candidate(candidate)) = events.last() else {
-        panic!("{events:?}");
-    };
-    assert_eq!(served(&depot, &www, "preview").await, "broken\n");
-    assert_eq!(served(&depot, &www, "stable").await, "base\n");
-
-    // Moved to `stable`, from where it was just seen.
-    let kept = depot
-        .manifest(&kind(), &name(), &Version::new(&candidate.version).unwrap())
+    let kept = anas.manifest(&kind(), &name(), &version).await.unwrap();
+    let seen = anas.on_channel(&kind(), &name(), &stable).await.unwrap();
+    anas.set_channel(&kept, &stable, seen.seq).await.unwrap();
+    assert_eq!(served(&server, &www).await, "broken\n");
+    cys_phone
+        .manifest(&kind(), &name(), &version)
         .await
         .unwrap();
-    let seen = depot.on_channel(&kind(), &name(), &stable).await.unwrap();
-    depot.set_channel(&kept, &stable, seen.seq).await.unwrap();
-    assert_eq!(served(&depot, &www, "stable").await, "broken\n");
 
-    // The page is broken, and its conversation with it. From a home
-    // machine, paired on its own, `stable` goes back to 1.0 from where it is
-    // seen now (`kuri-pub-channel --from`).
-    let (_machine, outside, _) = home.phone().await;
-    let outside = Pub(outside);
-    let seen = outside.on_channel(&kind(), &name(), &stable).await.unwrap();
-    assert_eq!(seen.manifest.version().as_str(), "1.0+p1");
-    outside.set_channel(&base, &stable, seen.seq).await.unwrap();
-    assert_eq!(served(&depot, &www, "stable").await, "base\n");
-    // The candidate and its patch stay in the depot.
-    assert!(
-        depot
-            .versions(&kind(), &name())
-            .await
-            .unwrap()
-            .contains("1.0+p1")
-    );
+    // The page is broken. The version before it is put back from outside the
+    // page, and the candidate stays in the depot.
+    let seen = anas.on_channel(&kind(), &name(), &stable).await.unwrap();
+    assert_eq!(seen.manifest.version(), &version);
+    anas.set_channel(&base, &stable, seen.seq).await.unwrap();
+    assert_eq!(served(&server, &www).await, "base\n");
+    let versions = anas.versions(&kind(), &name()).await.unwrap();
+    assert!(versions.contains(version.as_str()));
 }

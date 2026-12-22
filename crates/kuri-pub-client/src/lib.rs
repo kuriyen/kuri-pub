@@ -5,11 +5,13 @@
 //! [`Fault`] it is; a depot out of reach is `storage`.
 //!
 //! [`home`] is how such a program finds the home's gateway at each start:
-//! by a ticket left for it once, then by the address it kept.
+//! by a ticket left for it once, then by the address it kept. [`build`] is a
+//! person's agent's side of a builder.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod build;
 pub mod home;
 
 use std::collections::BTreeSet;
@@ -17,8 +19,8 @@ use std::path::Path;
 
 use kuri_link::{CallError, Client, FaultCode, Value};
 use kuri_pub::methods::{
-    self, GetArgs, HasArgs, ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs,
-    PutResult, SetChannelArgs, SetChannelReply, VersionsArgs, VersionsPage,
+    self, GetArgs, HasArgs, ManifestArgs, ManifestReply, OfferArgs, PublishArgs, PublishReply,
+    PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
 };
 use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Version};
 use serde::Serialize;
@@ -146,6 +148,13 @@ impl Pub {
 
     /// Every version the name has, in the order they were published.
     pub async fn versions_in_order(&self, kind: &Kind, name: &Name) -> Result<Vec<String>, Fault> {
+        let items = self.version_items(kind, name).await?;
+        Ok(items.into_iter().map(|i| i.version).collect())
+    }
+
+    /// Every version the name has, in the order they were published, as the
+    /// depot lists them.
+    pub async fn version_items(&self, kind: &Kind, name: &Name) -> Result<Vec<VersionItem>, Fault> {
         let mut all = Vec::new();
         let mut after = None;
         loop {
@@ -160,7 +169,7 @@ impl Pub {
                     },
                 )
                 .await?;
-            all.extend(page.items.into_iter().map(|i| i.version));
+            all.extend(page.items);
             match page.next {
                 Some(next) => after = Some(next),
                 None => return Ok(all),
@@ -319,6 +328,18 @@ impl Pub {
             methods::PUBLISH,
             &PublishArgs {
                 manifest: manifest.value().clone(),
+            },
+        )
+        .await
+    }
+
+    /// Offers `manifest` as a candidate for `person`.
+    pub async fn offer(&self, manifest: &Manifest, person: &str) -> Result<PublishReply, Fault> {
+        self.call(
+            methods::OFFER,
+            &OfferArgs {
+                manifest: manifest.value().clone(),
+                person: person.to_owned(),
             },
         )
         .await

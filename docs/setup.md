@@ -44,9 +44,9 @@ a fresh install reaches through the app what the hand setup reaches.
   the setup page, or the same step in the native app. It is reached only
   by an owner, from the native app or the setup page; never from the app's
   own page or a preview page.
-- **Code the builder can change holds no owner method.** "Ask for a
-  change" moves a channel to code a model wrote and no one has read
-  (`builder.md`). So the page, and anything else the builder may change,
+- **Code the builder can change holds no owner method.** A change kept
+  after "Ask for a change" is code a model wrote, which its owner has
+  looked at running and perhaps not read (`builder.md`). So the page, and anything else the builder may change,
   never carries a method that changes who sees what, brings content in or
   moves a channel. Those are reached only from code that ships with a
   release and that the builder cannot patch: the setup page, and the
@@ -315,14 +315,18 @@ Each service's manifest sorts its methods into four kinds:
   - the library's folders, what minors read, and the ratings;
   - everything that puts new content into pub or moves a channel: `put`,
     `publish`, `set_channel`, `deliver`, and the tools that call them;
-  - "Ask for a change": `chat` and `undo`;
-  - the builder's configuration: the build machine, the model's key, and
-    which apps it may change.
+  - "Ask for a change": the assistant's own methods, which are Tinker's to
+    list, and pairing it to act for a person;
+  - the builder's configuration: the build machine, and which apps it may
+    change.
 - **Service** methods are steps one service takes for another: `forget`,
   each service's `check`, the drive's `meets_place` and
   `library_folders`, the library's making of a Kavita library, every
   method of the file-side program, and kuri-dot's methods on the
   household. Setup is the service most of them name.
+- **Agent** methods are what a program that acts for a person does for
+  them, with a pairing of its own: the builder's `base`, `source` and
+  `make`. No device and no service may use them.
 
 Every kind also names the services that may call each of its methods.
 
@@ -337,6 +341,7 @@ A device is paired with a role, never with every app:
 | page | the app's web page, for its person | of the services the person was given | never | never |
 | preview | the preview page | read only, of the services the person was given | never | never |
 | service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
+| agent | the assistant, acting for one person | never | never | never; only the agent methods of the apps it may change |
 
 An owner is given every service the home runs, as long as they are an
 owner, on every device, by role. A service an owner gave a person by name,
@@ -356,12 +361,12 @@ change" rewrites, and a page holding owner methods could:
   app to the gateway and a channel move names its app only in its
   arguments;
 - carry what it reads as its person, a book or a file, into a
-  conversation, which the builder then publishes into a page every
-  household device runs.
+  conversation, and so into a page every household device runs once it is
+  kept.
 
 So "Ask for a change" and the channel moves live on the setup page and in
-the native app. An app's Settings links to them, opened for that app:
-the conversation is the same, held where the builder cannot reach.
+the native app. An app's Settings links to them, opened for that app: the
+conversation is held where no candidate can reach it.
 
 The household page lets an owner:
 - add a person;
@@ -408,9 +413,9 @@ Taking a service back from a person narrows their devices, and setup asks
 the service to `forget` them as well.
 
 What is an owner method is the service's to say. In pub, `put`, `publish`,
-`set_channel` and `deliver` name the builder and the tools as services
-that may call them, except `deliver`, which names only the tools; `chat`
-and `undo` name none. The follower, the builder and the tools are given
+`set_channel` and `deliver` name the tools as a service that may call them,
+and `put` the builder as well. The builder publishes nothing and moves no
+channel: `offer`, a service method, names it alone. The follower, the builder and the tools are given
 `pub`'s read methods by name.
 
 Adding a service widens no member. It is for the owners only until an
@@ -430,7 +435,7 @@ The services page lists those the home can run, and those it runs:
 - the library;
 - the drive;
 - the tools;
-- "Ask for a change" (the builder).
+- "Ask for a change" (the assistant and the builder).
 
 Choosing one asks only what that service must know, then setup:
 
@@ -566,7 +571,7 @@ The owner never writes web server configuration.
 
 The setup page gains channel moves, for every app pub keeps:
 - put back an earlier version;
-- keep a preview.
+- keep a candidate.
 
 The app's Settings keeps only links to these and to "Ask for a change",
 opened for that app on the setup page or in the native app.
@@ -589,9 +594,14 @@ memory, blind to what a kind holds.
 
 ## The builder
 
-"Ask for a change" builds on a machine that can run its sandbox, which a
-standard container cannot. So the builder is added later than the rest, and
-its page asks for:
+"Ask for a change" is two programs. The assistant, Tinker, talks with the
+person and writes the change; it has its own setup, its own login to a
+model, and its own page, none of which is this document's. The builder
+builds what the assistant hands in, and runs no model (`builder.md`).
+
+The builder needs a machine that can run its sandbox, which a standard
+container cannot. So it is added later than the rest, and its page asks
+for:
 - **The build machine**, and an SSH account on it, typed once.
   - Before the password is typed, setup shows the build machine's host
     key fingerprint for the owner to confirm, and keeps it, as the
@@ -611,16 +621,13 @@ its page asks for:
     So whoever holds the SSH key cannot hand it a base of their own, and
     a later release needs nothing new on the build machine.
   - The forced command has one other verb, `remove`: it stops the
-    builder, deletes its state, the model's key included, and then
-    removes its own key from `authorized_keys`. Removing the builder
-    calls it.
+    builder, deletes its state, and then removes its own key from
+    `authorized_keys`. Removing the builder calls it.
   - So setup prepares the sandbox again whenever a release's base adds
     dependencies.
   - A release's base is a tree people reviewed when it was released,
     which is what `prepare` asks for. The builder itself still only ever
     calls `build`.
-- **The model's key**, typed once, kept in the builder's state. The
-  hosts the agent may reach follow from the provider chosen.
 - **Which apps** may be changed. The builder starts with none and still
   answers, so it can be checked before it is turned on for an app on the
   setup page. Turning it on or off for an app is an owner step there,
@@ -631,6 +638,14 @@ its page asks for:
 Its two pairings come from setup:
 - the one it serves through;
 - the one it calls `pub` with, as the service `builder`.
+
+So does the assistant's: for each person an owner lets it act for, a
+pairing as an agent for that person, which allows the builder's methods for
+the apps turned on and nothing else. Taking an app or a person away takes
+it from the pairing in the same change.
+
+The builder also needs the assistant's program that finds its secrets,
+which setup installs beside it. Without one the builder does not start.
 
 ## Every hand step, and where it goes
 
@@ -649,7 +664,7 @@ Its two pairings come from setup:
 | the depot's start script, `--bind`, `--peers`, `--share` | first install: the file-side program starts it, paired through the gateway |
 | the web server's headers and `app.json` | setup, from the manifest |
 | the follower's `follow.toml` and ticket | first install |
-| the builder's `builder.toml`, its sandbox, its model key, two tickets | the builder's page |
+| the builder's configuration, its sandbox, its two tickets, and the assistant's | the builder's page |
 | the front's "run this in a shell" (upload, channel, BG3MM archive) | owner methods of the tools service, and channel moves on the setup page |
 
 ## What this changes, by repository
@@ -661,7 +676,8 @@ Its two pairings come from setup:
   - pairing names what it grants (on a branch);
   - a numbered copy of the household on disk, brought up to date by setup
     through the control socket, with every claim said every time;
-  - a device's role, `app`, `setup`, `page`, `preview` or `service`,
+  - a device's role, `app`, `setup`, `page`, `preview`, `service` or
+    `agent`,
     `--role` by hand, `preview` when none is named;
   - the relay takes a `setup` key only from the setup page's origin;
   - a service's name in its claims;

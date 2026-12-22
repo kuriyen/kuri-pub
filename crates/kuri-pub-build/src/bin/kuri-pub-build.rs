@@ -1,5 +1,6 @@
-//! The builder on its own: serves the Kuri Link app `pub-build` through a
-//! home's gateway, and calls `pub` through the same gateway as a device.
+//! The builder on its own: serves the Kuri Link app `pub-build:KIND:NAME` of
+//! each app it may change through a home's gateway, and calls `pub` through
+//! the same gateway as the service `builder`.
 //!
 //! ```text
 //! kuri-pub-build CONFIG
@@ -9,8 +10,8 @@
 //! path, and the builder keeps its keys and both of the gateway's addresses
 //! under its `state`. The first time, leave two tickets from the gateway
 //! there: `gateway.ticket` from `pair back-end`, for the back end that
-//! serves `pub-build`, and `home.ticket` from pairing a device, for the
-//! client that calls `pub`. Each pairs once, is replaced by the address it
+//! serves those apps, and `home.ticket` from pairing the service `builder`,
+//! for the client that calls `pub`. Each pairs once, is replaced by the address it
 //! gave, and is removed; so the same command line serves every start, and
 //! it names no host.
 //!
@@ -21,7 +22,7 @@
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("kuri-pub-build: the agent's confinement needs a Unix host");
+    eprintln!("kuri-pub-build: the build's confinement needs a Unix host");
     std::process::exit(1);
 }
 
@@ -67,18 +68,13 @@ mod unix {
         let gateway = find(&gateway_file, &config.kept("gateway.ticket"))?;
         let home = find(&home_file, &config.kept("home.ticket"))?;
 
-        let proxy = config
-            .proxy()
-            .map_err(|e| format!("the agent's proxy: {e}"))?;
-        let builder = Builder::new(config.settings(proxy));
-        // One Kuri Link app per app whose pages may ask, so a page's pairing
-        // reaches its own app's builder and no other's.
+        let builder = Builder::new(config.settings())
+            .map_err(|e| format!("{}: {e}", config.kept("jobs").display()))?;
+        // One Kuri Link app per app, so an agent's pairing reaches the
+        // builder for that app and no other.
         let mut node = Node::builder().secret_key(backend_key).relays(Relays::None);
         for (app, kind, name) in config.served() {
-            node = node.serve(&app, builder.served_for(Some((kind, name))));
-        }
-        if config.unbound {
-            node = node.serve(kuri_pub::chat::APP, builder.served_for(None));
+            node = node.serve(&app, builder.served_for(kind, name));
         }
         let node = node
             .behind_gateway(gateway.addr().clone())
@@ -115,10 +111,7 @@ mod unix {
                 addr
             }
         };
-        let mut apps: Vec<String> = config.served().into_iter().map(|(app, ..)| app).collect();
-        if config.unbound {
-            apps.push(kuri_pub::chat::APP.to_owned());
-        }
+        let apps: Vec<String> = config.served().into_iter().map(|(app, ..)| app).collect();
         eprintln!(
             "serving {} as {} through the gateway {}; calling {} as {}",
             apps.join(" "),
@@ -135,7 +128,7 @@ mod unix {
         let (closed, client_closed) = (node.closed(), client.closed());
         tokio::pin!(closed, client_closed);
         // `pub` is dialed until it answers once; Kuri Link dials it again by
-        // itself after that. Until then `chat` is refused with `storage`.
+        // itself after that. Until then every request is refused with `storage`.
         let dial = || client.connect(home.clone(), kuri_pub::APP);
         let mut dialing = Some(Box::pin(dial()));
         let retry = tokio::time::sleep(Duration::ZERO);
@@ -209,7 +202,7 @@ mod unix {
     fn registered(registration: &Registration) -> String {
         match registration {
             Registration::Registered => {
-                "registered with the gateway: devices paired with it reach this builder".into()
+                "registered with the gateway: agents paired with it reach this builder".into()
             }
             Registration::Refused(fault) => format!("the gateway refused this builder: {fault}"),
             _ => "not connected to the gateway; dialing it again".into(),

@@ -13,8 +13,8 @@
 //! root = "/srv/pub/stable"             # a link the web server serves
 //!
 //! [[follow]]
-//! channel = "preview"
-//! root = "/srv/pub-preview/preview"
+//! channel = "beta"
+//! root = "/srv/pub-beta/beta"
 //! ```
 //!
 //! A relative path is taken from the file's own directory; a key the file

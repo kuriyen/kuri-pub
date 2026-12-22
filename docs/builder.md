@@ -1,222 +1,116 @@
 # The builder (proposed)
 
-The builder changes a version at a person's request and rebuilds it. The
-person talks to it from a front end, in their own words; an agent on the
-build machine writes the change, and the builder builds it, tests it, and
-publishes the result as a candidate. The person looks at the candidate and
-decides whether it stays. Nothing here is released; it is the shape proposed
-for the contract's revision 2.3 (contract.md §2.1).
+A person asks for a change to an app in their own words. An agent that acts for them writes it: the home's assistant, Tinker, which is a program of its own and no part of this repository. The builder is what stands between that agent and pub. It takes a changed source tree, builds and tests it offline, searches it for secrets, and offers what comes of it as a candidate. The person looks at the candidate, and an owner decides whether it stays.
+
+**The builder runs no model.** It holds no login of a model's, keeps no conversation, and never sees the agent's files, tokens or network. The agent never sees the builder's machine: all that passes between them is a source tree, and words about how its build went. Nothing here is released; it is the shape proposed beside revision 2.4 of the contract.
+
+## Who does what
+
+| | The agent | The builder | An owner |
+|---|---|---|---|
+| Talks with the person | yes | no | |
+| Writes the change | yes, where it runs | no | |
+| Builds and tests it | no | yes, offline | |
+| Searches for secrets | before it shows or sends anything | before it keeps anything | |
+| Offers a candidate | no | yes | |
+| Makes it the version in use, or takes it back | never | never | yes |
+
+The agent has no method of `pub` at all. The builder has `put` and `offer` and, of the methods that change anything, no other: `access.rs` gives it neither `publish` nor `set_channel`.
 
 ## Where it runs, and who holds which key
 
-On a machine at home that has the agent installed and the toolchains of the
-app it changes: not on the storage host and not on a facade, which keep no
-work trees. Which machine, and which agent, is configuration.
+On a machine that has the toolchains of the app it changes and can run the sandbox: not on the storage host and not on a facade, which keep no work trees. Which machine is configuration.
 
 The builder is two Kuri Link nodes in one process, with two keys:
-- **Its back end**, behind the home's gateway, serves one Kuri Link app
-  for each app whose pages may ask, `pub-build:KIND:NAME` (below). The
-  gateway pairs it as a back end (`pair back-end`), as it does a depot or a
-  facade.
-- **Its client**, a second node that is not behind the gateway, pairs with
-  the gateway as a device and calls `pub` through it: `get` for the base's
-  source, then `put`, `publish` and `set_channel` for the candidate. A node
-  behind a gateway puts a short idle timeout on every connection it makes,
-  which a facade already had to avoid in the same way.
+- **Its back end**, behind the home's gateway, serves one Kuri Link app for each app it may change, `pub-build:KIND:NAME` (below). The gateway pairs it as a back end (`pair back-end`), as it does a depot or a facade.
+- **Its client**, a second node that is not behind the gateway, calls `pub` through it, paired as the service `builder`. A node behind a gateway puts a short idle timeout on every connection it makes, which a facade already had to avoid in the same way.
 
-**The agent holds no Kuri Link key.** It never talks to the depot or the
-gateway: it reads and writes files in its work tree and nothing else. Every
-`put`, `publish` and `set_channel` is the builder process's own.
+**The agent has a pairing of its own**, as an agent that acts for one person: the gateway then claims `{"agent": NAME, "for": PERSON, "role": "agent"}` of each of its requests, and no `person`. A person has one such pairing for each app their agent may change, or one that names several. It allows the builder's three methods and nothing else.
 
-**Allowing browsing without allowing changes** is the gateway's: it grants
-a device some apps and methods and not others (`pair … --app APP[/METHOD]`).
+**Whom a candidate is for is what the pairing says, never an argument.** So one person's agent cannot hand a tree in for another, whatever it is told to do. A person's own devices are not taken for an agent: they hand in no tree.
 
-**A page changes its own app and no other.** The builder serves each app in
-its configuration's `apps` under a name of that app's own,
-`pub-build:KIND:NAME` (`kuri_pub::chat::app_for`; neither a kind nor a name
-holds `:`), and answers there only about that app: a `chat` or `undo` about
-another is refused as bad arguments. A page is paired for its own app's
-name, so the gateway refuses it every other. An app whose name holds
-whitespace, or would make that name longer than Kuri Link's 200 bytes,
-cannot be served. `unbound = true` also serves `pub-build`, which answers
-for any app: it is for pages paired before per-app names, until their
-pairings name their app, and is off unless set.
+**An agent changes the apps it was paired for and no other.** The builder serves each app in its configuration's `apps` under a name of that app's own (`kuri_pub::build::app_for`; neither a kind nor a name holds `:`) and answers there only about that app, and the gateway refuses an agent every name it was not paired for. An app whose name holds whitespace, or would make that name longer than Kuri Link's 200 bytes, cannot be served.
 
-## The agent's confinement
+## The methods
 
-A request from a front end ends up as text the agent acts on, so whoever
-can talk to the builder can make the agent run commands. The builder
-therefore gives the agent:
-- a fresh work tree holding only the base version's source tree;
-- no credentials but its model's;
-- no network but its model's API;
-- nothing else of the machine's files.
+On `pub-build:KIND:NAME`. `kuri_pub::build` is this section in code.
 
-The model's account may carry connectors of its own, to mail, files or a
-forge; since only the model's API is reachable, they stay out of reach too.
-The way out lets through at most 32 connections at a time; past that a new
-one is closed, so the agent cannot tie up the builder's threads.
-
-**The model's credentials stay home.** The agent must read them to work,
-and it can write the tree: one copy, from a prompt injected through the
-tree or a mistake of the model's, would put a token into the source blob,
-the diff, the build's log, or the candidate's files, which a web server
-serves on `preview`. So the builder takes every token-like string from the
-credentials (in JSON, each string value of 16 bytes or more with no white
-space) and searches for them in the agent's words before they are said, and
-in the packed tree, the build's log and each output file before they are
-kept. A hit fails the attempt and keeps nothing of it; words that hold one
-are replaced with a line saying so. This finds a token copied as it is, not
-one encoded or split: it guards against an accident and a plain copy, not
-against an agent that hides what it does.
-
-**The work tree has one writer at a time.** The builder unpacks the base's
-source tree into the work tree before the agent starts, and packs the
-candidate's tree only after every process of the agent's and the recipe's
-has exited (the confinement's processes are gone with it). Packing reads
-the tree by its paths, as the builder process, which can see the machine's
-files; a process still running in the tree could swap a directory for a
-link to them, and their contents would leave home in the source blob. So
-nothing in the tree runs while it is read, and `kuri_pub::tree` relies on
-it.
-
-The recipe's build and test run in the same confinement, **offline**: the
-dependencies they need come from caches prepared on the machine beforehand
-and mounted read-only (a package cache, a crate registry's cache, the
-toolchains). A build that needs something the caches lack fails, and says
-what was missing; it does not fetch it. `tools/build-sandbox.sh` is that
-environment: `prepare` builds a tree once with the network on and keeps
-what it fetched and compiled; `build` runs a tree with no network on top of
-it, every kept layer read-only under a throwaway one.
-
-`prepare` runs only on a tree a person has reviewed, a published base
-version, never on a candidate: it is the one place a tree's own code runs
-with the network on, and what it keeps is under every later build. When a
-candidate needs a dependency the caches lack, the build fails and says
-which; a person decides whether the app should have it, adds it to the
-base, and prepares from that. The builder only ever calls `build`.
-
-## The conversation
-
-`open chat` on the app's builder name, `pub-build:KIND:NAME`
-
-| Args | Client → server | Server → client |
+| Method | Args | What it does |
 |---|---|---|
-| `{kind, name, channel}` or `{kind, name, version}` | messages `{say: text}` | events, below, then end-of-stream after the client's side ends |
+| `call base` | `{version?}` | `{version, manifest: Digest, source: Digest}`: what the version was built from. Without `version`, the version in use: the one the configured channel, `stable`, points at |
+| `open source` | `{version?}` | server → client: that version's source tree, packed (contract.md §2.1). The client checks it against `source`, since a stream that broke ends as a whole one does |
+| `open make` | `{base: version, asked: [text], agent?: text, tree: Digest, size: uint}` | client → server: the changed tree, packed, `size` bytes that hash to `tree`. Server → client: events, below |
 
-Faults at accept: `bad_name` (also for both or neither of `channel` and
-`version`), `not_found`, `not_patchable`, `busy`.
+`version` may name a candidate only if it was made for the person the agent acts for. Anyone else's is `not_found`, as one that does not exist is.
 
-**On a channel, or on a version.** An app that offers the conversation in
-its settings opens it on the channel it follows. The version that channel
-points to is the base, and each result moves that same channel, passing
-the position the builder last saw as `expect`. If someone else moved it
-meanwhile, the result is published but the channel stays where they put
-it, and the person gets `failed` with `channel_moved`. A front end that
-opens on a version gets the older behaviour: each result moves the
-builder's own channel, `preview`, and the person decides (below).
+`asked` is everything the person asked for that the tree holds, in their words and in order, up to 256 requests. When a person goes on after a candidate ("the button is too small"), the agent either changes the same tree again, and names both requests, or fetches the candidate and starts from that. Either way the patch record (contract.md §2.1) says what the whole difference from its base is for.
 
-**Framing.** Each direction is a CBOR sequence (RFC 8742): items back to
-back, each a map inside the manifest's encoding subset (contract.md §2),
-each at most 64 KiB encoded. A `say` holds at most 16 KiB of text; the
-builder cuts longer words of the agent's into several. A reader ignores
-keys it does not know, and an item none of whose keys it knows; so items
-can be added without breaking an older reader. An event with more than one
-key the reader knows is refused, and so is any item that breaks these
-rules: the stream cannot refuse one item and go on, so the reader stops
-there, and the conversation ends. `kuri_pub::chat` is this section in code.
+**Events** are a CBOR sequence (RFC 8742): items back to back, each a map of one key inside the manifest's encoding subset (contract.md §2), at most 64 KiB encoded. A reader passes over an item whose key it does not know.
+- `{step: text}`: what is being done: `waiting` for the tree before it, `checking`, `building` (the recipe's build and then its test, in one sandbox run), `offering`. The step under way is said again every 15 seconds, so a long build is not taken for a connection that broke.
+- `{made: {version, manifest: Digest}}`: the candidate is in the depot.
+- `{unchanged: true}`: the tree is the base's own source.
+- `{failed: text}`: why nothing came of it, at most 16 KiB: the end of a failed build's output, what the tree may not hold, or a secret found, by its name and place and never its value.
 
-Events (one key each):
-- `{say: text}`: the agent's words to the person.
-- `{step: text}`: what the builder is doing, for a progress line:
-  `writing` (the agent), `building` (the recipe's build and then its test,
-  in one sandbox run), `publishing`; or `unchanged`, when the agent changed
-  nothing and there is no candidate to make. A reader shows a step it does
-  not know as it is.
-- `{candidate: {version, manifest: Digest, patch: Digest, channel: text,
-  previous?: text, seq?: uint}}`: a candidate was published, and the builder
-  moved `channel` to it, from `previous` (absent if the channel was new),
-  leaving it at position `seq`. Taking the change back is `set_channel` to
-  `previous` with `expect: seq`, which a move made since refuses.
-- `{failed: text}`: the build or the test failed; the conversation goes on.
+The last event is one of the last three. A stream that ends without one broke.
 
-**One conversation, one growing patch.** The person may keep talking after
-a candidate ("the button is too small"). Each further change is another
-patch record and another candidate whose `base` is still the version the
-conversation opened. Its diff holds every change so far, and its `intent`
-every request so far, one item each (contract.md §2.1).
+**A tree handed in is worked through to its end** whether or not the agent stays to hear of it, so a broken connection does not throw a long build away; the candidate is then found in `versions`. The builder builds one tree at a time, in the order they came, and works on one tree of each person's at a time (`busy`). It keeps nothing between requests: a tree is unpacked in a directory of its own, which is removed when its work ends, and whatever a stopped builder left there is removed when it starts.
 
-**When the stream ends.** Through a relay and a facade a broken stream
-arrives as an ordinary end, so the builder cannot tell "the person is done"
-from "the tab died", and treats both alike: it takes no more words, carries
-each request it already received through, in order, to its candidate or
-its failure, publishing each candidate and moving `preview` to it, and
-closes the conversation. A conversation is not
-resumed. A person who opens the page again finds the result where any
-front end would: `preview`, and `versions` of the app.
+### The agent's two commands
 
-## Candidates and the person's decision
+`kuri-pub-tree`, in the client crate, is these methods as an agent runs them in its sandbox:
 
-- A candidate is an ordinary version: same kind and name, `origin` `patch`
-  (contract.md §2.1), version `<base>+p<n>` with the first `n` not yet
-  taken for that base. Versions stack as written: patching `1.0+p2` gives
-  `1.0+p2+p1`. Should the result pass the 64 bytes a version may hold, the
-  builder refuses the conversation at accept with `not_patchable`, saying
-  why; there is no other rule.
-- Publishing a candidate changes nothing anyone uses. The builder then
-  moves one channel, `preview` by default, to it, and no other.
-- **The person decides.** To keep a candidate, the front end moves the
-  channel people use (`stable`) to it with `set_channel` on `pub`, passing
-  `expect`. To drop it, it does nothing: the version and its patch stay in
-  the depot, as every patch does, and `stable` stays where it was. Going
-  back later is `set_channel` to an older version. This applies to a
-  conversation opened on a version. One opened on a channel, as this
-  repository's front end now opens it from its settings, has no such step:
-  the result moves the channel the app follows, and Undo moves it back
-  (Undo, below).
-- Whatever serves an app (a page's web server, an installer) follows a
-  channel, so `preview` can be looked at before `stable` moves.
+```text
+kuri-pub-tree PAIRING pair
+kuri-pub-tree PAIRING fetch KIND/NAME DIR [VERSION]
+kuri-pub-tree PAIRING make KIND/NAME DIR [--agent NAME] --asked TEXT...
+```
+
+PAIRING is the directory that holds the agent's pairing: a path, never the key itself, so the key is in no command line and no log of one. Whoever runs the agent runs `pair` once, outside the sandbox, with the gateway's ticket in PAIRING as `home.ticket`. After that nothing writes there, and the sandbox may have it read only. `fetch` notes the base beside the tree, in `DIR.base`, and `make` reads it there; a `.git` in the tree is left out. `make` ends with `candidate VERSION DIGEST` and exits 0, or says why there is none and exits 1.
+
+`tinker/SOUL.md` is what the assistant is told about this app, those commands included.
+
+The agent can read its pairing, and text it reads may talk it into using it otherwise. What it could do then is what the pairing allows: read the source of the versions its person may read, and offer them candidates.
+
+## Candidates and the decision
+
+- A candidate is held for its person (contract.md §3.1): they and the owners can read it, and no one else, until an owner points a channel at it.
+- Its `origin` is `patch` (contract.md §2.1), and its version `<base>+p<n>` with the first `n` not yet taken for that base, whoever the others are for. Versions stack as written: patching `1.0+p2` gives `1.0+p2+p1`. Should the result pass the 64 bytes a version may hold, `make` is refused with `not_patchable`, saying why.
+- **The builder moves no channel**, so there is no channel of candidates to follow. Whoever shows a person their candidate names the exact version.
+- **An owner keeps it** by pointing `stable` at it with `set_channel`, passing `expect`, from the setup page or the native app. From then on it is everyone's. Dropping it is doing nothing: it stays held. Going back later is `set_channel` to an older version.
 
 ### When the app is a web page
 
-A candidate page is code a model wrote and no person has read, so it is
-served as an untrusted page:
-1. **`preview` is served from another origin** (another host name) than
-   `stable`, so it shares no storage with the page in use and cannot read
-   that page's key.
-2. **The preview page pairs on its own, read-only**: the methods contract.md
-   §3 lists as a read-only grant, and no access to the builder. (This needs
-   the gateway's per-app grants, above.)
-3. **Keeping a candidate, and the conversation, happen on the page in
-   use**, never on the candidate.
-4. **The page's Content Security Policy comes from the server, as a
-   response header**, not from a `<meta>` inside the page, which is part of
-   what the agent can change. The header limits `connect-src` to the
-   home's relay. Once a candidate is kept it holds the page's key, and this
-   header is what still stands between that key and anywhere else.
+A candidate page is code a model wrote and no person has read, so it is served as an untrusted page:
+1. **It is served from another origin** (another host name) than `stable`, so it shares no storage with the page in use and cannot read that page's key.
+2. **It is shown to its person and the owners only.** A web server that follows channels cannot do this, since it does not know who asks, and no channel points at a candidate. The page that asks who is there before it shows one is not built yet. Until it is, the preview's host name does not exist.
+3. **The preview pairs on its own, read-only**: the methods contract.md §3 lists as a read-only grant, and no access to the builder.
+4. **Keeping a candidate happens on the setup page or in the native app**, never on the candidate or on the page it would replace.
+5. **The page's Content Security Policy comes from the server, as a response header**, not from a `<meta>` inside the page, which is part of what the agent can change. The header limits `connect-src` to the home's relay. Once a candidate is kept it holds the page's key, and this header is what still stands between that key and anywhere else.
 
-## Undo
+## How a tree becomes a candidate
 
-A page whose pairing may not move channels takes a change back through the
-builder: `undo`, a call on the app's builder name, with the move named whole,
-`{kind, name, channel, from, to, expect}`: the channel moved from `to` to
-`from`, which left it at `expect`. The builder moves it back only if
+In this order, which is what keeps the machine's files and the agent's secrets out of it (`kuri_pub_build::job`):
 
-- that was its own last move of that channel, which it keeps on disk with
-  the version it replaced and the position after (a page undoes after it
-  has reloaded, and the builder may have restarted in between); and
-- the channel still stands at `expect` (`set_channel` with `expect`), so a
-  move made since, by anyone, is not undone.
+1. **The tree is unpacked where nothing runs.** The archive is read only in the contract's one form, which has no links, no special files and no path that leaves the tree. Its bytes, as they came, are the candidate's source.
+2. **The recipe is the base's.** A tree that changes `kuri-pub.build` is refused. The agent writes the tree the recipe is in, and could otherwise make the test `true`; then a candidate that passed would have passed only the agent's own test. A person changes the recipe in a base version.
+3. **The tree and what was asked are searched for secrets**, before anything is run or kept.
+4. **It is unpacked again and built there**, offline and confined, and then tested. What the build writes never reaches the source.
+5. **The build's log and its output are searched**, once every process of the sandbox has exited. Nothing in the tree runs while it is read: a process still running could swap a directory for a link to the machine's own files.
+6. **The files under the recipe's `out` become the candidate's**, no link followed, at most 1 GiB in all.
 
-It answers as `set_channel` does, and forgets the move: a move is undone
-once. It never moves a channel to a version that was not on it just
-before its own move, so `undo` gives a page no way to move a channel that
-it could not already move by asking for a change.
+### The search for secrets
 
-`undo` is not held back by a conversation under way, as a second `chat` is
-(`busy`). An Undo in the middle of one moves the channel back at once; the
-conversation's next move then finds the channel no longer where it left
-it, and is refused (`channel_moved`) rather than made over the Undo.
+The agent has its person's secrets to hand, a login or a token. One copy, from text that talked it into it or a mistake of the model's, would put one into the source, the diff, the log, or files that a web server gives to browsers. The builder does not know those secrets, and must not. So the search is a program that whoever runs the agent provides, named by `[check]` in the configuration: `PROGRAM PERSON PATH...`, which exits 0 when it found nothing, 1 when it found something, naming each find on a line, and any other way when it could not look. A search not made stops the candidate, as a find does. A builder with no `[check]` does not start.
+
+It finds a secret copied as it is, in the forms the program knows. It does not find one that was meant to be hidden. What stands in the way of that is that the build has no network, and that a candidate is shown only to its person and the owners.
+
+### The sandbox
+
+`tools/build-sandbox.sh` runs a build with no network, none of the machine's files, and no account of its own beyond the tree's. The dependencies come from caches prepared beforehand: `prepare` builds a tree once with the network on and keeps what it fetched and compiled; `build` runs a tree with no network on top of it, every kept layer read-only under a throwaway one. A build that needs something the caches lack fails, and says what was missing; it does not fetch it.
+
+`prepare` runs only on a tree a person has reviewed, a published base version, never on a candidate: it is the one place a tree's own code runs with the network on, and what it keeps is under every later build. When a candidate needs a dependency the caches lack, a person decides whether the app should have it, adds it to the base, and prepares from that. The builder only ever calls `build`.
+
+Nothing of the agent's is in it: not its home, its token, or its way out.
 
 ## The recipe
 
@@ -230,27 +124,15 @@ out = "app/build/web"                        # its files become the version's fi
 
 This repository's own, for its page.
 
-Commands run in the confined work tree, offline, each given to `bash -c`:
-the builder runs `build`, and `test` only if `build` succeeded, each on
-lines of its own, as `(build) && (test)`. `out` is a relative path
-inside the tree; every file under it becomes a manifest file at its path
-below `out`.
+Commands run at the root of the tree, offline, each given to `bash -c`: the builder runs `build`, and `test` only if `build` succeeded, each on lines of its own, as `(build) && (test)`. `out` is a relative path inside the tree; every file under it becomes a manifest file at its path below `out`.
 
-The recipe is the base's: a change that touches `kuri-pub.build` fails, and
-says so. The agent writes the tree the recipe is in, and could otherwise
-make the test `true`; then a candidate that passed would have passed only
-the agent's own test. A person changes the recipe in a base version.
-
-A changed tree packs to at most 512 MiB, the most a version's source may
-take when the builder fetches it.
+A changed tree packs to at most 512 MiB, the most a version's source may take when the builder fetches it.
 
 ## Faults of the builder
 
-As in contract.md §4, a fault is Kuri Link's `App` with `<code>: <detail>`.
-`bad_name` and `not_found` mean what they mean there, about the version the
-conversation opens. Its own:
-- `not_patchable`: the version's origin is neither `build` nor `patch`, or
-  the next candidate's version would pass 64 bytes.
-- `busy`: the builder holds one conversation at a time.
-- From `undo`: `not_found`, the move named is not the builder's last move
-  of that channel; and `channel_moved`, the channel moved since.
+As in contract.md §4, a fault is Kuri Link's `App` with `<code>: <detail>`. `bad_name`, `not_found`, `too_large` and `storage` mean what they mean there. Its own:
+- `not_patchable`: the version's origin is neither `build` nor `patch`, or the next candidate's version would pass 64 bytes.
+- `busy`: a tree of the same person's is being worked on.
+- `no_person`: the caller is not an agent that acts for someone.
+
+All of them are said before the tree is sent. After that, what went wrong is an event.

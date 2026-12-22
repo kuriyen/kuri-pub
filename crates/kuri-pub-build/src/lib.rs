@@ -1,25 +1,22 @@
-//! A kuri-pub builder (docs/builder.md): a person asks, in their own words,
-//! for a change to a version; an agent in a confinement writes it; the
-//! builder builds and tests it, publishes it as a candidate, and moves
-//! `preview` to it. The person decides whether it stays.
+//! A kuri-pub builder (docs/builder.md): a person's agent hands in a changed
+//! source tree; the builder builds and tests it offline, searches it for
+//! secrets, and offers what comes of it as a candidate, which its person and
+//! the home's owners can look at. An owner decides whether it stays.
+//!
+//! There is no model here, and nothing of the agent's: not its login, its
+//! files or its network.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-#[cfg(unix)]
-pub mod agent;
 pub mod blobs;
 pub mod candidate;
-#[cfg(unix)]
+pub mod check;
 pub mod config;
 pub mod diff;
-pub mod ledger;
+pub mod job;
 pub mod proc;
-#[cfg(unix)]
-pub mod proxy;
 pub mod recipe;
 pub mod sandbox;
-pub mod secrets;
 pub mod service;
 pub mod tidy;
-pub mod work;

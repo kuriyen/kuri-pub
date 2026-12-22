@@ -14,8 +14,7 @@ refuses a node bound to it earlier. The ticket travels after the `#` of the
 page's address, which a browser never sends to the page's server, and the page
 removes it from the address bar and the history as soon as it has read it.
 
-A page that should only browse, such as a candidate served on `preview`
-(docs/builder.md), pairs with a ticket limited to the contract's read-only
+A page that should only browse pairs with a ticket limited to the contract's read-only
 methods (§3). With Kuri Link 0.7.0's gateway:
 
 ```sh
@@ -31,10 +30,14 @@ serves this file itself, outside the version's files, so no version can
 change which app or channel it claims. Without the file, there is no
 Settings.
 
-What the person types goes to `chat` on the builder's Kuri Link app for
-this one, `pub-build:KIND:NAME` with the kind and name the server reports,
-behind the same gateway (`lib/builder.dart`; docs/builder.md, "The
-conversation"), opened on that channel. The builder's words, steps and
+**No builder answers this conversation any more**: it is Tinker's, a program
+of its own (docs/builder.md), and this half of the page is to be replaced
+when it speaks to that. Until then the server gives no `/.kuri/app.json`, or
+Settings offers what nothing answers. As the page has it now:
+
+What the person types goes to `chat` on the Kuri Link app
+`pub-build:KIND:NAME`, with the kind and name the server reports, behind the
+same gateway (`lib/builder.dart`), opened on that channel. The builder's words, steps and
 failures come back on the same stream. When a change is made, the builder
 moves the channel to it. The page waits until its server serves the new
 version (`/.kuri/serving.json`, which the follower writes after it swaps),
@@ -44,7 +47,7 @@ storage, the last 200 lines, so it is still there after the reload. **Undo**, in
 after a change, asks the builder to move the channel back to the version
 the change replaced, as the builder reported the move (`previous` and
 `seq`): `undo` on that same name, since the page's pairing may not move
-channels itself (docs/builder.md, "Undo"). The builder does it only from
+channels itself. The builder does it only from
 the position the change left it at, and only for its own last move: a
 move made since, by anyone, is not undone. It is kept with the app and
 channel it was made to, and offered only there. A page paired read-only

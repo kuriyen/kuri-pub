@@ -1,20 +1,15 @@
-//! The builder's configuration: one TOML file, which names every path and
-//! the one host its agent may reach. Nothing about a machine is in the
-//! code; which machine builds, with which agent, is this file
-//! (builder.md, "Where it runs").
+//! The builder's configuration: one TOML file, which names every path.
+//! Nothing about a machine is in the code; which machine builds, and what
+//! searches for secrets there, is this file (builder.md, "Where it runs").
 //!
 //! ```toml
-//! state = "/var/lib/kuri-pub-build"   # keys, addresses, conversations, blobs
-//! channel = "preview"                  # moved to each candidate; the default
-//! apps = ["app/kuri-pub"]              # whose pages may ask, KIND/NAME
-//! unbound = false                      # also serve `pub-build`, for any app
+//! state = "/var/lib/kuri-pub-build"   # keys, addresses, and trees at work
+//! channel = "stable"                   # which version is in use; the default
+//! apps = ["app/kuri-pub"]              # which may be changed, KIND/NAME
 //!
-//! [agent]
-//! script = "tools/agent-sandbox.sh"
-//! program = "/opt/claude/claude"
-//! credentials = "/etc/kuri-pub-build/credentials.json"
-//! allow = ["api.anthropic.com:443"]    # what its proxy lets through
-//! limit_secs = 600                     # one change; the default
+//! [check]
+//! program = "/usr/local/bin/holds-secret"  # see `kuri_pub_build::check`
+//! limit_secs = 120                     # one search; the default
 //!
 //! [sandbox]
 //! script = "tools/build-sandbox.sh"
@@ -23,10 +18,9 @@
 //! ```
 //!
 //! Each app in `apps` is served as its own Kuri Link app,
-//! `pub-build:KIND:NAME`, and a page is paired for its own; `unbound` serves
-//! `pub-build` as well, which answers for any app, and is only for pages
-//! paired before per-app names, until they move over. Neither means no page
-//! could ask, and is refused.
+//! `pub-build:KIND:NAME`, and an agent is paired for the ones it may change.
+//! Naming none is refused, and so is naming no `[check]`: a builder that
+//! searches for nothing is not one to start without a word.
 //!
 //! A relative path is taken from the file's own directory. A key the file
 //! does not know is refused: a misspelled one would otherwise leave its
@@ -39,23 +33,20 @@
 //! | `backend.key` | the back end's key, which the gateway knows it by |
 //! | `client.key` | the client's key, a device of the gateway's |
 //! | `gateway`, `gateway.ticket` | the gateway's address as the back end reaches it; a `pair back-end` ticket left there pairs it |
-//! | `home`, `home.ticket` | the gateway's address as the client reaches it; a `pair` ticket for a device left there pairs it |
-//! | `blobs/`, `conversations/` | sources, candidates, and each conversation's trees |
-//! | `proxy.sock`, `io/` | the agent's way out, and its prompt and answer |
+//! | `home`, `home.ticket` | the gateway's address as the client reaches it; a `pair` ticket for the service `builder` left there pairs it |
+//! | `jobs/` | a directory for each tree at work; emptied at start |
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_pub::chat::app_for;
+use kuri_pub::build::app_for;
 use kuri_pub::{Channel, Kind, Name};
 use serde::Deserialize;
 
-use crate::agent::ClaudeCode;
-use crate::proxy::Proxy;
+use crate::check::Program;
 use crate::sandbox::Script;
-use crate::service::{Settings, Tools};
-use crate::work::{Agent, Sandbox};
+use crate::service::Settings;
 
 /// The largest configuration file read.
 pub const MAX_CONFIG: u64 = 64 * 1024;
@@ -66,35 +57,27 @@ pub const MAX_CONFIG: u64 = 64 * 1024;
 pub struct Config {
     /// Where the builder keeps everything of its own.
     pub state: PathBuf,
-    /// The channel moved to each candidate.
-    #[serde(default = "preview")]
+    /// The channel that says which version is in use.
+    #[serde(default = "stable")]
     pub channel: String,
-    /// The apps whose pages may ask, each `KIND/NAME`.
+    /// The apps that may be changed, each `KIND/NAME`.
     #[serde(default)]
     pub apps: Vec<String>,
-    /// Also serve `pub-build`, which answers for any app.
-    #[serde(default)]
-    pub unbound: bool,
-    /// The agent.
-    pub agent: AgentConfig,
+    /// The search for secrets.
+    pub check: CheckConfig,
     /// The build sandbox.
     pub sandbox: SandboxConfig,
 }
 
-/// `[agent]`.
+/// `[check]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AgentConfig {
-    /// `tools/agent-sandbox.sh`.
-    pub script: PathBuf,
-    /// The agent's program.
+pub struct CheckConfig {
+    /// What searches a tree, a log and a build's output for the secrets of
+    /// the agent that wrote the change.
     pub program: PathBuf,
-    /// Its model's credentials.
-    pub credentials: PathBuf,
-    /// `host:port` its proxy lets through; nothing else is reachable.
-    pub allow: Vec<String>,
-    /// How long one change may take.
-    #[serde(default = "agent_limit")]
+    /// How long one search may take.
+    #[serde(default = "check_limit")]
     pub limit_secs: u64,
 }
 
@@ -111,12 +94,12 @@ pub struct SandboxConfig {
     pub limit_secs: u64,
 }
 
-fn preview() -> String {
-    "preview".into()
+fn stable() -> String {
+    "stable".into()
 }
 
-fn agent_limit() -> u64 {
-    600
+fn check_limit() -> u64 {
+    120
 }
 
 fn sandbox_limit() -> u64 {
@@ -135,20 +118,13 @@ impl Config {
         let mut config: Config = toml::from_str(&text).map_err(|e| at(&e))?;
         Channel::new(&config.channel).map_err(|e| at(&e))?;
         let served = served(&config.apps).map_err(|e| at(&e))?;
-        if served.is_empty() && !config.unbound {
-            return Err(at(&"apps names none and unbound is off: no page could ask"));
-        }
-        if config.agent.allow.is_empty() {
-            return Err(at(
-                &"[agent] allow names nothing: the agent could reach no model",
-            ));
+        if served.is_empty() {
+            return Err(at(&"apps names none: there is nothing to build"));
         }
         let dir = path.parent().unwrap_or(Path::new("."));
         for p in [
             &mut config.state,
-            &mut config.agent.script,
-            &mut config.agent.program,
-            &mut config.agent.credentials,
+            &mut config.check.program,
             &mut config.sandbox.script,
             &mut config.sandbox.env,
         ] {
@@ -169,47 +145,21 @@ impl Config {
         self.state.join(name)
     }
 
-    /// The agent's proxy, started.
-    pub fn proxy(&self) -> std::io::Result<Proxy> {
-        Proxy::start(&self.kept("proxy.sock"), self.agent.allow.clone())
-    }
-
-    /// The builder's settings, with `proxy` as its agent's way out.
-    pub fn settings(&self, proxy: Proxy) -> Settings {
+    /// The builder's settings.
+    pub fn settings(&self) -> Settings {
         Settings {
-            state: self.state.clone(),
+            jobs: self.kept("jobs"),
             channel: Channel::new(&self.channel).expect("checked when read"),
-            tools: Arc::new(Installed {
-                agent: ClaudeCode {
-                    script: self.agent.script.clone(),
-                    program: self.agent.program.clone(),
-                    credentials: self.agent.credentials.clone(),
-                    proxy,
-                    io: self.kept("io"),
-                    limit: Duration::from_secs(self.agent.limit_secs),
-                },
-                sandbox: Script {
-                    script: self.sandbox.script.clone(),
-                    env: self.sandbox.env.clone(),
-                    limit: Duration::from_secs(self.sandbox.limit_secs),
-                },
+            sandbox: Arc::new(Script {
+                script: self.sandbox.script.clone(),
+                env: self.sandbox.env.clone(),
+                limit: Duration::from_secs(self.sandbox.limit_secs),
+            }),
+            check: Arc::new(Program {
+                program: self.check.program.clone(),
+                limit: Duration::from_secs(self.check.limit_secs),
             }),
         }
-    }
-}
-
-/// The agent and the sandbox the configuration names.
-struct Installed {
-    agent: ClaudeCode,
-    sandbox: Script,
-}
-
-impl Tools for Installed {
-    fn agent(&self) -> Box<dyn Agent + Send> {
-        Box::new(self.agent.clone())
-    }
-    fn sandbox(&self) -> Box<dyn Sandbox + Send> {
-        Box::new(self.sandbox.clone())
     }
 }
 
@@ -252,11 +202,8 @@ mod tests {
     const WHOLE: &str = r#"
 state = "state"
 apps = ["app/kuri-pub"]
-[agent]
-script = "a.sh"
-program = "/opt/agent"
-credentials = "c.json"
-allow = ["model.example:443"]
+[check]
+program = "check"
 [sandbox]
 script = "b.sh"
 env = "/env"
@@ -266,19 +213,12 @@ env = "/env"
     fn a_whole_file_and_its_defaults() {
         let c = read(WHOLE).unwrap();
         assert_eq!(c.state, Path::new("state"));
-        assert_eq!(c.channel, "preview");
-        assert_eq!(c.agent.program, Path::new("/opt/agent"));
-        assert!(c.agent.credentials.is_absolute());
-        assert_eq!((c.agent.limit_secs, c.sandbox.limit_secs), (600, 1800));
-        assert!(!c.unbound);
+        assert_eq!(c.channel, "stable");
+        assert_eq!(c.sandbox.env, Path::new("/env"));
+        assert!(c.check.program.is_absolute());
+        assert_eq!((c.check.limit_secs, c.sandbox.limit_secs), (120, 1800));
         let served: Vec<_> = c.served().into_iter().map(|(app, ..)| app).collect();
         assert_eq!(served, ["pub-build:app:kuri-pub"]);
-    }
-
-    #[test]
-    fn unbound_alone_will_do_while_pages_move_over() {
-        let c = read(&WHOLE.replace(r#"apps = ["app/kuri-pub"]"#, "unbound = true")).unwrap();
-        assert!(c.unbound && c.served().is_empty());
     }
 
     #[test]
@@ -286,8 +226,13 @@ env = "/env"
         for (text, why) in [
             (WHOLE.replace("env = ", "evn = "), "unknown field"),
             (
-                WHOLE.replace(r#"["model.example:443"]"#, "[]"),
-                "names nothing",
+                WHOLE.replace(
+                    "[check]
+program = \"check\"
+",
+                    "",
+                ),
+                "missing field `check`",
             ),
             (
                 format!("channel = \"Not A Channel\"\n{WHOLE}"),
@@ -296,7 +241,7 @@ env = "/env"
             (WHOLE.replace("[sandbox]", "[sandbx]"), "unknown field"),
             (
                 WHOLE.replace(r#"apps = ["app/kuri-pub"]"#, ""),
-                "no page could ask",
+                "nothing to build",
             ),
             (
                 WHOLE.replace(r#""app/kuri-pub""#, r#""kuri-pub""#),

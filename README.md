@@ -100,22 +100,22 @@ facade answers `storage` and dials it again.
 kuri-pub-build CONFIG
 ```
 
-A builder changes a version at a person's request and publishes the result
-as a candidate ([docs/builder.md](docs/builder.md)). It runs on a machine
-with the agent and the app's toolchains, and is two nodes: a back end behind
+A builder takes a changed source tree from an agent that acts for a person,
+builds and tests it offline, and offers the result to that person as a
+candidate ([docs/builder.md](docs/builder.md)). It runs no model. It runs
+on a machine with the app's toolchains, and is two nodes: a back end behind
 the gateway that serves `pub-build:KIND:NAME` for each app in CONFIG's
-`apps`, and a client, paired as a device, that
-calls `pub` through the gateway. CONFIG, a TOML file, names the agent, its
-credentials, the one host it may reach, the build sandbox, and a `state`
-directory; the crate's `config` module describes every key. The builder
-keeps its two keys and both of the gateway's addresses in `state`. The
-first time, leave a back-end ticket there as `gateway.ticket` and a device
-ticket as `home.ticket`: each pairs once and is removed.
+`apps`, and a client, paired as the service `builder`, that calls `pub`
+through the gateway. CONFIG, a TOML file, names the build sandbox, the
+program that searches for the agent's secrets, and a `state` directory; the
+crate's `config` module describes every key. The builder keeps its two keys
+and both of the gateway's addresses in `state`. The first time, leave a
+back-end ticket there as `gateway.ticket` and one for the service `builder`
+as `home.ticket`: each pairs once and is removed.
 
-The credentials are bound into the agent's confinement read-only, so the
-agent cannot write a refreshed token back. A login whose token expires
-must be kept fresh from outside the builder; a key that does not expire,
-with a spending limit of its own, avoids that.
+The agent fetches a source and hands a tree in with `kuri-pub-tree`, which
+has a pairing of its own; docs/builder.md, "The agent's two commands", says
+how.
 
 ## Running the library (proposed)
 
@@ -166,15 +166,14 @@ half a version. The version before is kept as well; the rest are removed.
 A `root` that is a directory of someone else's is left alone, with a
 complaint, until it is moved away. After each swap the follower writes
 `<root>.json`, `{kind, name, channel, version, manifest}`: what the root
-serves from then on. A page that asked for a change waits until this says
+serves from then on. A page whose channel was moved waits until this says
 the new version before it reloads, since the depot moves first and the
 follower a little after.
 
 What a page from a builder needs from its server is the server's to give
-(docs/builder.md, "When the app is a web page"): `preview` on another host
-name than `stable`, the Content Security Policy as a response header, and
-`Cache-Control: no-cache` on every file, so that a reload gets the version
-the link points at now. The page registers no service worker, but Flutter
+(docs/builder.md, "When the app is a web page"): the Content Security
+Policy as a response header, and `Cache-Control: no-cache` on every file,
+so that a reload gets the version the link points at now. The page registers no service worker, but Flutter
 names its files without a digest (`main.dart.js` in every version), so a
 browser left to guess would mix an old file into a new version; with
 `no-cache` it asks each time, and an unchanged file costs a 304. The CSP
@@ -205,10 +204,6 @@ page.example {
 		file_server
 	}
 	root * /srv/pub/stable
-	import page
-}
-preview.page.example {
-	root * /srv/pub-preview/preview
 	import page
 }
 ```

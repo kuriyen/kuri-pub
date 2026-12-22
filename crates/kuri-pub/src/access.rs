@@ -9,7 +9,7 @@
 //!
 //! See `docs/setup.md`, "Kinds of method".
 
-use crate::{chat, drive, library, methods};
+use crate::{build, drive, library, methods};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -24,6 +24,10 @@ pub enum MethodKind {
     Owner,
     /// A step one service takes for another. Never a device.
     Service,
+    /// What a person's agent does for them, with a pairing of its own that
+    /// allows these alone. Never the person's own devices, and never a
+    /// service.
+    Agent,
 }
 
 /// One method of a service.
@@ -54,10 +58,9 @@ const fn method(name: &'static str, kind: MethodKind, services: &'static [&'stat
     }
 }
 
-use MethodKind::{Member, Owner, Read, Service};
+use MethodKind::{Agent, Member, Owner, Read, Service};
 
 const READERS: &[&str] = &[FOLLOWER, BUILDER, TOOLS];
-const WRITERS: &[&str] = &[BUILDER, TOOLS];
 
 /// The depot's methods, of the app [`methods::APP`].
 pub const PUB: &[Method] = &[
@@ -67,10 +70,10 @@ pub const PUB: &[Method] = &[
     method(methods::MANIFEST, Read, READERS),
     method(methods::HAS, Read, READERS),
     method(methods::GET, Read, READERS),
-    method(methods::PUT, Owner, WRITERS),
-    method(methods::PUBLISH, Owner, WRITERS),
+    method(methods::PUT, Owner, &[BUILDER, TOOLS]),
+    method(methods::PUBLISH, Owner, &[TOOLS]),
     method(methods::OFFER, Service, &[BUILDER]),
-    method(methods::SET_CHANNEL, Owner, WRITERS),
+    method(methods::SET_CHANNEL, Owner, &[TOOLS]),
     method(methods::DELIVER, Owner, &[TOOLS]),
 ];
 
@@ -106,10 +109,11 @@ pub const DRIVE: &[Method] = &[
     method(drive::RESTORE, Member, &[]),
 ];
 
-/// The builder's methods, of each app it answers for ([`chat::app_for`]).
+/// The builder's methods, of each app it answers for ([`build::app_for`]).
 pub const BUILD: &[Method] = &[
-    method(chat::CHAT, Owner, &[]),
-    method(chat::UNDO, Owner, &[]),
+    method(build::BASE, Agent, &[]),
+    method(build::SOURCE, Agent, &[]),
+    method(build::MAKE, Agent, &[]),
 ];
 
 impl Method {
@@ -136,7 +140,7 @@ mod tests {
             (PUB, &methods::CALLS[..], &methods::OPENS[..]),
             (LIBRARY, &library::CALLS, &library::OPENS),
             (DRIVE, &drive::CALLS, &drive::OPENS),
-            (BUILD, &[chat::UNDO], &[chat::CHAT]),
+            (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -155,10 +159,16 @@ mod tests {
         for name in ["put", "publish", "set_channel", "deliver"] {
             assert_eq!(Method::of(PUB, name).unwrap().kind, Owner, "{name}");
         }
-        for name in ["chat", "undo"] {
-            let method = Method::of(BUILD, name).unwrap();
-            assert_eq!((method.kind, method.services), (Owner, &[][..]), "{name}");
+        // An agent hands a tree in, for the person it acts for, and does
+        // nothing else; no device and no service does so in its place.
+        for method in BUILD {
+            assert_eq!((method.kind, method.services), (Agent, &[][..]));
         }
+        // The builder makes candidates and moves nothing.
+        for name in ["publish", "set_channel", "deliver"] {
+            assert!(!Method::of(PUB, name).unwrap().serves(BUILDER), "{name}");
+        }
+        assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
         // The drive's `put` is another method of the same name.
         assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
     }

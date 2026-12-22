@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The builder's build environment: a source tree built with no network, in a
 # sandbox that sees only the tree, the toolchains, and caches prepared for it
-# (docs/builder.md, "The agent's confinement").
+# (docs/builder.md, "The sandbox").
 #
 #   tools/build-sandbox.sh prepare ENV TREE [CMD...]
 #   tools/build-sandbox.sh build   ENV TREE [CMD...]

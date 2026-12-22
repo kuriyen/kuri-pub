@@ -73,7 +73,7 @@ pub fn service(name: &str, services: &Services) -> Scope {
 /// `kind` of a service its person has.
 fn may(role: Role, owner: bool, kind: MethodKind) -> bool {
     match (role, kind) {
-        (_, MethodKind::Service) => false,
+        (_, MethodKind::Service | MethodKind::Agent) => false,
         (Role::App, MethodKind::Read | MethodKind::Member) => true,
         (Role::App, MethodKind::Owner) => owner,
         (Role::Setup, MethodKind::Read | MethodKind::Owner) => owner,
@@ -240,7 +240,7 @@ mod tests {
         let follower = service(access::FOLLOWER, &services);
         assert!(follower.allows("pub", "get") && !follower.allows("pub", "put"));
         assert!(!follower.allows("pub-drive", "list"));
-        assert!(service(access::BUILDER, &services).allows("pub", "publish"));
+        assert!(service(access::BUILDER, &services).allows("pub", "offer"));
         assert!(service("nobody", &services).is_none());
     }
 }

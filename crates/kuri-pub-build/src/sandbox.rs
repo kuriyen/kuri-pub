@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use crate::job::{Built, Sandbox};
 use crate::proc;
-use crate::work::{Built, Sandbox};
 
 /// The most of a build's output kept with its patch record.
 pub const MAX_LOG: usize = 1024 * 1024;
@@ -24,7 +24,7 @@ pub struct Script {
 }
 
 impl Sandbox for Script {
-    fn build(&mut self, tree: &Path) -> Result<Built, String> {
+    fn build(&self, tree: &Path) -> Result<Built, String> {
         // The script's own refusals exit as a failed build would; what can
         // be checked from here is checked first, so a sandbox that is not
         // ready is not reported as the change's fault.
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn it_runs_build_on_the_tree() {
-        let (dir, mut s) = fixture();
+        let (dir, s) = fixture();
         let tree = dir.path().join("tree");
         fs::create_dir(&tree).unwrap();
         let b = s.build(&tree).unwrap();
@@ -87,7 +87,7 @@ mod tests {
         let (dir, s) = fixture();
         let tree = dir.path().join("tree");
         fs::create_dir(&tree).unwrap();
-        let mut unprepared = s.clone();
+        let unprepared = s.clone();
         fs::remove_file(s.env.join("toolchains")).unwrap();
         assert!(
             unprepared
@@ -95,7 +95,7 @@ mod tests {
                 .unwrap_err()
                 .contains("not prepared")
         );
-        let mut missing = Script {
+        let missing = Script {
             script: dir.path().join("none.sh"),
             ..s
         };

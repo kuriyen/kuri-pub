@@ -24,11 +24,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use kuri_link::{Node, Relays};
 use kuri_pub::tree::{self, EntryKind};
 use kuri_pub::{Digest, Kind, ManifestBuilder, Name, Origin, Version};
 use kuri_pub_client::Pub;
-use kuri_pub_client::home::{Found, find, keep, used};
+use kuri_pub_client::home::reach;
 use sha2::{Digest as _, Sha256};
 
 #[tokio::main]
@@ -77,29 +76,7 @@ async fn run() -> Result<(), String> {
     }
     let manifest = m.build().map_err(|f| format!("the manifest: {f}"))?;
 
-    let key_file = state.join("client.key");
-    let key = kuri_link::load_or_create_key(&key_file)
-        .map_err(|e| format!("{}: {e}", key_file.display()))?;
-    let home_file = state.join("home");
-    let home = find(&home_file, &state.join("home.ticket"))?;
-    let node = Node::builder()
-        .secret_key(key)
-        .relays(Relays::None)
-        .bind()
-        .await
-        .map_err(|e| e.to_string())?;
-    let home = match home {
-        Found::Kept(addr) => addr,
-        Found::Ticket(ticket, path) => {
-            let addr = node
-                .pair(&ticket)
-                .await
-                .map_err(|e| format!("pairing: {e}"))?;
-            keep(&home_file, &addr)?;
-            used(&path)?;
-            addr
-        }
-    };
+    let (node, home) = reach(state).await?;
     let result = async {
         let client = Pub(node
             .connect(home, kuri_pub::APP)

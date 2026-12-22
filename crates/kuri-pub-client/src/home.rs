@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kuri_link::{PeerAddr, Ticket};
+use kuri_link::{Node, PeerAddr, Relays, Ticket};
 
 /// How a peer is found at start.
 #[derive(Debug)]
@@ -77,4 +77,35 @@ pub fn used(path: &Path) -> Result<(), String> {
             path.display()
         )
     })
+}
+
+/// A node of a program that only calls, and where its home's gateway is. The
+/// program keeps `client.key` and `home` in the directory `state`, which it
+/// pairs the first time with a ticket left there as `home.ticket`. Once
+/// paired, nothing in `state` is written.
+pub async fn reach(state: &Path) -> Result<(Node, PeerAddr), String> {
+    let key_file = state.join("client.key");
+    let key = kuri_link::load_or_create_key(&key_file)
+        .map_err(|e| format!("{}: {e}", key_file.display()))?;
+    let home_file = state.join("home");
+    let home = find(&home_file, &state.join("home.ticket"))?;
+    let node = Node::builder()
+        .secret_key(key)
+        .relays(Relays::None)
+        .bind()
+        .await
+        .map_err(|e| e.to_string())?;
+    let home = match home {
+        Found::Kept(addr) => addr,
+        Found::Ticket(ticket, path) => {
+            let addr = node
+                .pair(&ticket)
+                .await
+                .map_err(|e| format!("pairing: {e}"))?;
+            keep(&home_file, &addr)?;
+            used(&path)?;
+            addr
+        }
+    };
+    Ok((node, home))
 }
