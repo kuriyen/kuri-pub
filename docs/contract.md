@@ -39,6 +39,10 @@ arguments, or can do without, takes an empty map or `null`.
 | version | text | 1–64 bytes, segment rule. **Opaque**: the depot never orders versions. "Latest" is a channel, not a comparison. |
 | time | uint | **Milliseconds** since the Unix epoch, UTC. |
 
+A `uint` is a whole number of at most 64 bits. A client whose numbers are doubles, as a browser's are, holds one exactly up to 2^53: enough for any size, offset or time there is, and for a `seq`.
+
+A key written `name?` is left out when there is nothing to say, and is not `null`. The one exception is `previous`, in the reply to `set_channel`: it is always there, and `null` for a channel that did not exist.
+
 **Segment rule** (a name, a version, each segment of a path):
 - non-empty and in Unicode NFC (not normalized for the caller; refused);
 - no control character (`Cc`, which includes NUL);
@@ -166,12 +170,13 @@ Every caller reaching the depot has been admitted by the home's gateway. The dep
 | `versions` | `{kind, name, after?: version, limit?: uint}` | `{items: [{version, manifest: Digest, published: time, held_for?: person}], next?: version}`, publish order; `held_for` on a candidate alone (§3.1) | `bad_name`, `not_found` |
 | `manifest` | `{kind, name, version}` **or** `{kind, name, channel}` | `{version, digest: Digest, manifest, seq?: uint}`; `seq` present when asked by channel | `bad_name`, `not_found` |
 | `has` | `{digests: [Digest]}` (≤ 1024) | `[bool]`, same order | `unsupported_alg`, `too_large` |
-| `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg`, `digest_mismatch`, `storage` |
+| `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg`, `digest_mismatch` |
 | `offer` | `{manifest, person: text, told?: Told}` | as `publish` | as `publish`, `bad_name` (person), `read_only` |
 | `told` | `{kind, name, version}` | `{told?: Told}`, a `Told` being `{text, at: time, cut?: bool}`, `text` at most 32 KiB (§3.1) | `bad_name`, `not_found`, `read_only` |
 | `set_channel` | `{kind, name, channel, version, expect?: uint}` | `{previous: version or null, seq: uint}` | `bad_name`, `not_found` (version), `channel_moved`, `read_only` |
-| `deliver` | `{manifests: [Digest] (1 to 1024), layout?: "tree" or "flat"}` | `{items: [{kind, name, version, manifest: Digest, dir: text, files: uint, copied: uint, bytes: uint}]}`, in the order reached | `bad_name`, `not_found`, `conflict`, `too_large`, `digest_mismatch`, `storage`, `no_share` |
+| `deliver` | `{manifests: [Digest] (1 to 1024), layout?: "tree" or "flat"}` | `{items: [{kind, name, version, manifest: Digest, dir: text, files: uint, copied: uint, bytes: uint}]}`, in the order reached | `bad_name`, `not_found`, `conflict`, `too_large`, `digest_mismatch`, `no_share` |
 
+- The Faults column leaves out what any method may answer, an `open` too: what §4 says of arguments that cannot be read, and `storage`.
 - In the Returns column, `kind`, `name`, `version` and `channel` are text read as written, and a `Digest` is read whatever its `alg` (see the top of this document).
 - `after` is a cursor: the `next` of the previous page, passed back as given. The depot compares it bytewise and checks no rule on it.
 - `limit` defaults to 100 and is capped at 1000. Paging is by the last key seen, so a list does not shift under concurrent publishes.
@@ -205,7 +210,7 @@ A **candidate** is a version made for one person, who asked for a change. It is 
 - **To anyone else a candidate does not exist.** `kinds`, `list` and `versions` leave it out, counts included. `manifest`, `get`, and `versions` paging after it answer `not_found`, in the words they use for what was never published. `has` answers `false`.
 - **What is held** is the manifest and every blob that candidates alone lead to: files, source, patch record, diff and log. A blob that a version everyone may read leads to as well, of whatever name, is everyone's. A blob put but not yet offered is not held: whoever knows its digest can read it, and only the one who put it does.
 - **Keeping it** is pointing a channel at it with `set_channel`, which for a candidate is an owner's alone, from a device whose role is `app` or `setup` (`read_only` to the person it is for, to the builder, and to an owner's `page`: a change may have written that). From then on it is a version like any other, and stays one if the channel moves back. So a channel never points at a candidate.
-- **`offer`** is the builder's alone (`read_only` to anyone else). It checks what `publish` checks, and that the manifest's origin is a `patch` (`bad_manifest`): what a home makes says so, and once an owner keeps it, it cannot pass for a version from upstream. The patch's `base` must be a version everyone may read or a candidate of the same person, since a patched version carries its base's source. The same manifest for the same person again answers `created: false`; any other use of a version already taken is `conflict`. A depot from before candidates has no `offer`, so it never takes one for a version everyone may read.
+- **`offer`** is the builder's alone (`read_only` to anyone else). Its `person` is a name as the gateway has it, 1 to 64 of `a-z`, `0-9` and `-` (`bad_name`). It checks what `publish` checks, and that the manifest's origin is a `patch` (`bad_manifest`): what a home makes says so, and once an owner keeps it, it cannot pass for a version from upstream. The patch's `base` must be a version everyone may read or a candidate of the same person, since a patched version carries its base's source. The same manifest for the same person again answers `created: false`; any other use of a version already taken is `conflict`. A depot from before candidates has no `offer`, so it never takes one for a version everyone may read.
 - **What its person said** (`told`; revision 2.5, proposed) is what they had told their assistant when the change was handed in, as the builder learned it from the bridge they speak through (builder.md, "What the person said", which says what that is worth). `offer` brings it, and a text over 32 KiB is `too_large`. The method `told` gives it to an owner on a device whose role is `app` or `setup`, and to nobody else (`read_only`, whether the version exists or not): it was said to an assistant, and to no one in the home. It is dropped when the candidate is kept, and is then in no file of the depot's; a copy made of them before still has it. It is absent where it was never known. A reader who gets no `told` says that it is not known, and does not show the patch record's `intent` in its place.
 - `publish` refuses a version that a candidate has (`conflict`), and a patch whose `base` is a candidate (`bad_manifest`).
 - `deliver` refuses a candidate, whoever asks (`not_found`): the share is read by everyone who reaches it.
@@ -225,7 +230,7 @@ Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's
 
 The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
 
-A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
+`storage` says that the depot could not read or write its own disk. A facade answers it too while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 
 ## 5. Not in this contract
 

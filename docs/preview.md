@@ -14,7 +14,7 @@ On the Kuri Link app `pub-preview` (`kuri_pub::preview` is this in code):
 
 - It is a read method (setup.md, "Kinds of method"): any device whose person was given the service may call it, the setup page's of an owner included.
 - `not_found`: the version is not a candidate made for this person, and they are not an owner. Someone else's candidate is refused in the words used for one that does not exist. A version an owner has kept is no candidate any more, and is seen where it is in use.
-- `no_person`: the device is no one's. `bad_manifest`: the version has no `index.html`. `storage`: the depot is out of reach.
+- `no_person`: the device is no one's. `bad_manifest`: the version has no `index.html`. `storage`: the depot is out of reach. `bad_name`: a name or a version that cannot be one, or arguments that are not `look`'s (contract.md §4).
 
 The previewer reads candidates from the depot as the service `previewer`, which may read every one and change nothing (contract.md §3.1). So it is the previewer that keeps each to its person and the owners.
 

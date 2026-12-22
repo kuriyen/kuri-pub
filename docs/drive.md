@@ -88,7 +88,9 @@ kind = "video"                    # a hint for the front, below
 As the library's: a person is a name the gateway pairs devices for, and
 the gateway tells the drive whose device is calling in each request's
 claims. The drive believes nothing else, never a name in the arguments. A
-device paired for no one, or for someone no place names, is `no_person`.
+device paired for no one is `no_person`. Someone no place names is someone
+all the same: `places` answers them with an empty list, and a place they name
+is `not_found`.
 
 The drive runs as one user of the storage host, which owns the places'
 folders or may write them, and nothing else. Every person's rights are the
@@ -114,9 +116,9 @@ made, is listed with `bad: true` and is found by its listed name by every
 method, but no new name the drive makes may break it, and none may differ
 only in case from a name already in its folder: a PC over the share could
 open only one of the two. A name that is not UTF-8 is listed lossily,
-`bad`, with no tag, and cannot be found: it is for the home's own tools to
-rename. A path a request gives may hold no empty name, `.` or `..`, and no
-NUL.
+`bad`, with an empty `tag`, and cannot be found: it is for the home's own
+tools to rename. A path a request gives may hold no empty name, `.` or `..`,
+and no NUL.
 
 A folder `.kuri-drive` at the top of each place is the drive's own: its
 temporary files in `tmp`, and its trash. It is never listed and no path
@@ -197,7 +199,9 @@ Faults: the depot's `bad_name`, `bad_range`, `not_found`, `conflict`,
 `size_mismatch`, `too_large`, `storage`, and the library's `no_person`. A
 place the person may not read, and anything in it, is `not_found`, as a
 series the library does not show; one they may read and not change refuses
-every change, and its trash, with `read_only`.
+every change, and its trash, with `read_only`. Arguments the drive cannot
+read, a field it does not know included, are Kuri Link's own fault
+`bad_request` (contract.md §4).
 
 ## Running it
 

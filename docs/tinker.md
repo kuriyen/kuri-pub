@@ -95,7 +95,7 @@ As in contract.md §4:
 - `no_person`: the device is no one's, or it is no device. `read_only`: its person is no owner, or it is a page.
 - `not_linked`: this person has no assistant here, or no longer. `no_conversation`: they have one, or may have, and its program does not run now. It may come back, and the link stands.
 - `busy`: too many messages wait, or eight devices follow already. `not_found`: that question or turn is over, or the conversation is another one by now.
-- `bad_name`: the message says nothing. `too_large`: it is over 32 KiB.
+- `bad_name`: the message says nothing, a `log`, a `question` or a `turn` is empty or over 256 bytes, or the arguments are not the method's (contract.md §4). `too_large`: the message is over 32 KiB.
 - `storage`: the assistant's program did not answer as it should. After a `say`, look at the conversation before saying it again: it may have been taken.
 
 ## Running it

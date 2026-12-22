@@ -7,4 +7,5 @@ The one method, `look`, has arguments and a reply, and there is no stream.
 
 `url` opens the candidate in a browser, once, within `secs` seconds. Open it as
 it is. What stands after the `#` is a secret, so write it into no log and send
-it nowhere.
+it nowhere. A browser that has never paired can be given a ticket with it:
+preview.md, "From a link to the page".

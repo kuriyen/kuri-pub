@@ -18,29 +18,56 @@ not.
 `pub-library`'s methods and types are in the crate `kuri-pub`, module
 `library`. Every request is answered as the caller's person:
 
-| Method | Kind | Answers |
+| Method | Args | Answers |
 |---|---|---|
-| `libraries` | call | the libraries the person may read |
-| `series` | call | one page of the series in a library, a collection, or all, with whether more follow |
-| `volumes` | call | a series' volumes and their chapters, in reading order |
-| `page` | stream | one page's image |
-| `progress` | call | the page the person is on in a chapter |
-| `set_progress` | call | records that page |
-| `continue` | call | the chapter of a series the person reads next |
-| `search` | call | the series whose names hold a text |
-| `want_to_read` | call | one page of the series the person wants to read |
-| `want` | call | puts a series on that list, or takes it off |
-| `wanted` | call | whether a series is on that list |
-| `collections` | call | the collections the person may see |
-| `reading_lists` | call | one page of the person's reading lists |
-| `reading_list` | call | a reading list's chapters, in its order |
+| `libraries` | none | `[{id, name}]`: the libraries the person may read |
+| `series` | `{library?, collection?, page?, per_page?}` | `{items: [Series], more: bool}`: the series in a library, a collection, or all |
+| `volumes` | `{series}` | `[{id, name, chapters: [Chapter]}]`: a series' volumes and their chapters, in reading order; `name` is empty for files in no volume |
+| `page` | `{chapter, page}` | a stream: one page's image |
+| `progress` | `{chapter}` | `{chapter, page}`: the page the person is on in a chapter, 0 in one not opened yet |
+| `set_progress` | `{chapter, page}` | nothing: records that page |
+| `continue` | `{series}` | `Chapter`: the one of a series the person reads next |
+| `search` | `{query}`, 1 to 200 characters | `[{id, name, library, format}]`: the series whose names hold a text |
+| `want_to_read` | `{page?, per_page?}` | `{items: [Series], more: bool}`: the series the person wants to read |
+| `want` | `{series, want: bool}` | nothing: puts a series on that list, or takes it off |
+| `wanted` | `{series}` | true or false: whether a series is on that list |
+| `collections` | none | `[{id, title, count}]`: the collections the person may see |
+| `reading_lists` | `{page?, per_page?}` | `{items: [{id, title, count}], more: bool}`: the person's reading lists |
+| `reading_list` | `{list}` | `[{chapter, series, series_name, title, pages, format}]`: a reading list's chapters, in its order |
 
-Faults are kuri-pub's (`code: detail`), and two are the library's own:
+All are calls but `page`. `Series` is `{id, name, library, pages, format}`,
+and `Chapter` is `{id, title, pages, format}`, whose `title` may be empty.
+
+- An id, and what names another by it (`library`, `series`, `collection`,
+  `chapter`, `list`), is a whole number of up to 64 bits.
+- `format` is `images`, `pdf`, `epub` or `other`; a word that is new reads as
+  `other`. Only `images` and `pdf` have pages to ask for with `page`.
+- **Pages of a list** count from 1. `per_page` is 50 if left out, and at most
+  200. `more` says whether another page follows.
+- **`search` answers with 50 series at most, and does not say that there are
+  more.** Who gets 50 asks for a longer text.
+- **Pages of a chapter** count from 0. A chapter is read through when
+  `set_progress` is given its number of `pages`, one past the last, and only
+  then.
+- **`page`** sends the image and closes: JPEG, PNG, WebP or GIF, told apart by
+  its first bytes. The bridge has all of it before it accepts the stream, so
+  whatever is wrong with the page is a fault on the open. But nothing says how
+  many bytes there are, nor what they should hash to: an image cut short on
+  the way shows only when it does not decode to its end, and the reader asks
+  for it again.
+
+Faults are kuri-pub's (`code: detail`, contract.md §4):
 
 - `no_person`: the calling device is paired for no one, or for someone the
   bridge has no Kavita key for.
 - `not_found`: no such book, or not the person's to read. The two are not told
   apart, as Kavita does not tell them apart.
+- `bad_range`: a page past a chapter's last, a page of a chapter that is read
+  as text, or a `query` of no characters or too many.
+- `storage`: Kavita does not answer, or not as it should.
+
+Arguments the bridge cannot read, a field it does not know included, are Kuri
+Link's own fault `bad_request`.
 
 ## Who reads
 
