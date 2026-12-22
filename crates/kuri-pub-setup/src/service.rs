@@ -90,13 +90,10 @@ fn owner(caller: &Caller) -> Result<String, Fault> {
     let Some(person) = caller.person() else {
         return refused("only a person's device may ask setup for anything");
     };
-    if !access::is_owner(&caller.claims) {
-        return refused("only an owner sets the home up");
+    if !access::decides(&caller.claims) {
+        return refused("only an owner sets the home up, on the setup page or in the native app");
     }
-    match caller.role() {
-        Some(kuri_link::Role::App | kuri_link::Role::Setup) => Ok(person.as_str().to_owned()),
-        _ => refused("only the setup page and the native app may ask setup for anything"),
-    }
+    Ok(person.as_str().to_owned())
 }
 
 impl Setup {
