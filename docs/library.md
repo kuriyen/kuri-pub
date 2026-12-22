@@ -56,8 +56,9 @@ Faults are kuri-pub's (`code: detail`), and two are the library's own:
 >   confirmed.
 
 A person is a name the home's gateway pairs devices for (`kuri-link-gateway
-pair phone --person NAME`, Kuri Link 0.6.0 or later). The gateway tells the
-bridge whose device is calling, in each request's claims, and the bridge
+pair phone --role app --app pub-library --person NAME`, Kuri Link 0.7.0 or
+later; `--app` once more for each other app the device may use). The gateway
+tells the bridge whose device is calling, in each request's claims, and the bridge
 believes nothing else: never a name in a request's arguments.
 
 Each person is also a Kavita user, with the role `Login`. The bridge calls
@@ -70,7 +71,7 @@ user's.
 the first time a device paired for a person the bridge does not know asks
 anything, the bridge makes that person a Kavita user, gives them a key,
 adds them to `persons`, and answers. Adding a reader is then only pairing
-their device: `pair phone --person NAME`.
+their device, as above.
 
 What a person made may read is said in `library.toml`, and the bridge
 starts with an admin key only if it is:

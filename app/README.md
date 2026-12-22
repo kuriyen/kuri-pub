@@ -16,10 +16,10 @@ removes it from the address bar and the history as soon as it has read it.
 
 A page that should only browse, such as a candidate served on `preview`
 (docs/builder.md), pairs with a ticket limited to the contract's read-only
-methods (§3). With Kuri Link 0.5.0's gateway:
+methods (§3). With Kuri Link 0.7.0's gateway:
 
 ```sh
-kuri-link-gateway pair browser --app pub/kinds --app pub/list --app pub/versions \
+kuri-link-gateway pair browser --role preview --app pub/kinds --app pub/list --app pub/versions \
   --app pub/manifest --app pub/has --app pub/get
 ```
 
@@ -229,5 +229,5 @@ kuri-pub-upload STATE mod.bg3 Evening 1 \
 ```
 
 The first run pairs with a ticket from `kuri-link-gateway pair phone` (on the
-home network) left in STATE as `home.ticket`, and keeps the home's address
-there; see the top-level README.
+home network), with an `--app` for each method it calls, left in STATE as
+`home.ticket`, and keeps the home's address there; see the top-level README.
