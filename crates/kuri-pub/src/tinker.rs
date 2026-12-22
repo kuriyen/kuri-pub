@@ -87,6 +87,11 @@ pub struct FollowArgs {
 /// Arguments of [`SAY`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SayArgs {
+    /// The log of the conversation the person said it in, from
+    /// [`Welcome::log`]. What reaches the bridge as one person's device can
+    /// come to be another's, with a page still open that shows the first
+    /// one's conversation.
+    pub log: String,
     /// What the person says, at most [`MAX_TEXT`].
     pub text: String,
 }

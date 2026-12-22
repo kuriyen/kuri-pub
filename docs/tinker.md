@@ -18,7 +18,7 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | Method | Args | What it does |
 |---|---|---|
 | `open follow` | `{log?: text, since?: uint}` | server → client: what the assistant says and does, as it happens, below |
-| `call say` | `{text}` | `{message, turn?, ahead?}`: the person's words, at most 32 KiB. `turn` when the assistant works on them now, `ahead` when they wait behind that many others |
+| `call say` | `{log, text}` | `{message, turn?, ahead?}`: the person's words, at most 32 KiB. `turn` when the assistant works on them now, `ahead` when they wait behind that many others |
 | `call answer` | `{log, question, allow: bool}` | whether the assistant may do what it asked about |
 | `call stop` | `{log, turn}` | ends the turn that runs; the event `ended` says when it is over |
 | `call link` | `{}` | asks for the person's assistant, and says how that stands ("Linking") |
@@ -38,6 +38,8 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 What comes then, and to a reader without `log` and `since`, is everything that is still kept: the last events, and before them whatever is not over yet, however old it is (the turn that runs, a message that waits, a question nobody answered). So a reader that forgets loses nothing it still has to act on. The assistant's own program, asked for what came `since`, leaves the older of these out; where some of what came since is gone, the bridge asks it for everything instead.
 
 **An answer is to a question that was read.** A question and a turn are named within one log: an assistant that began anew gives the same names to others. So `answer` and `stop` say the `log` their event came in, which a reader keeps with the question it shows and does not take from the newest welcome. If the assistant is in another log by now, they are refused with `not_found` and it hears nothing of them.
+
+**And words go to the conversation they were written in.** So `say` names its `log` too. A device can become another person's while a page of the first one's is open, and what is typed there is not for the second one's assistant.
 
 | `kind` | Says | |
 |---|---|---|
@@ -84,7 +86,7 @@ A bridge whose conversations are written in its configuration has none of the th
 As in contract.md §4:
 - `no_person`: the device is no one's, or it is no device. `read_only`: its person is no owner, or it is a page.
 - `not_linked`: this person has no assistant here, or no longer. `no_conversation`: they have one, or may have, and its program does not run now. It may come back, and the link stands.
-- `busy`: too many messages wait, or eight devices follow already. `not_found`: that question or turn is over.
+- `busy`: too many messages wait, or eight devices follow already. `not_found`: that question or turn is over, or the conversation is another one by now.
 - `bad_name`: the message says nothing. `too_large`: it is over 32 KiB.
 - `storage`: the assistant's program did not answer as it should. After a `say`, look at the conversation before saying it again: it may have been taken.
 

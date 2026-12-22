@@ -9,7 +9,7 @@ mod home;
 
 use std::time::Duration;
 
-use home::{Assistant, Home, PATIENCE, answer, code, follow, say, socket, stop};
+use home::{Assistant, Home, PATIENCE, answer, code, follow, say, say_in, socket, stop};
 use kuri_pub::Code;
 use kuri_pub::tinker::{FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
@@ -275,9 +275,10 @@ async fn what_the_person_says_is_handed_over_as_they_said_it() {
 }
 
 /// An assistant's program that began anew names its questions and turns from
-/// the start again: `q5` of before is not the `q5` that waits now.
+/// the start again: `q5` of before is not the `q5` that waits now. And words
+/// written in one conversation are not for another.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_what_was_read_is_answered_and_stopped() {
+async fn only_what_was_read_is_answered_and_stopped_and_spoken_to() {
     let mut home = Home::new(LONG, LONG).await;
     let mut anew = Assistant::new("ana");
     anew.welcome = r#""log":"L2","last":0,"missed":0"#;
@@ -285,18 +286,27 @@ async fn only_what_was_read_is_answered_and_stopped() {
     let done = r#"{"id":1,"result":"done"}"#;
     ana.answer("answer", done);
     ana.answer("stop", done);
+    let started = r#"{"id":1,"result":"started","message":"m1","turn":"t1"}"#;
+    ana.answer("say", started);
     let client = home.client("ana's app").await;
 
     let of_before = answer(&client, "L1", "q5", true).await;
     assert_eq!(of_before, Err(Code::NotFound));
     assert_eq!(stop(&client, "L1", "t1").await, Err(Code::NotFound));
+    let elsewhere = say_in(&client, "L1", "for another").await;
+    assert_eq!(elsewhere, Err(Code::NotFound));
     let heard = ana.heard();
-    assert!(!heard.contains("q5") && !heard.contains("t1"), "{heard}");
+    for never in ["q5", "t1", "for another"] {
+        assert!(!heard.contains(never), "{heard}");
+    }
 
     answer(&client, "L2", "q5", true).await.unwrap();
     stop(&client, "L2", "t1").await.unwrap();
+    say_in(&client, "L2", "for this one").await.unwrap();
     let heard = ana.heard();
-    assert!(heard.contains("q5") && heard.contains("t1"), "{heard}");
+    for now in ["q5", "t1", "for this one"] {
+        assert!(heard.contains(now), "{heard}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -325,8 +335,10 @@ async fn what_the_assistant_refuses_is_told_apart() {
     // It took the words and closed without a word: nobody knows, and the
     // person is told so, lest they say it twice.
     ana.answer("say", "");
-    let text = "hello".into();
-    let said = client.call_typed::<_, Said>(SAY, &SayArgs { text }).await;
+    let (log, text) = ("L1".into(), "hello".into());
+    let said = client
+        .call_typed::<_, Said>(SAY, &SayArgs { log, text })
+        .await;
     let why = said.unwrap_err().to_string();
     assert!(why.contains("storage: "), "{why}");
     assert!(why.contains("did not say whether it took this"), "{why}");

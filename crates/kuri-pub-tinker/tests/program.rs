@@ -120,7 +120,10 @@ async fn one_ticket_pairs_it_and_an_owners_phone_reaches_it() {
         acts_for: person("ana"),
     };
     let (_tinker, tinker) = paired(agent).await;
-    let words = SayArgs { text: "hi".into() };
+    let words = SayArgs {
+        log: "L1".into(),
+        text: "hi".into(),
+    };
     // By the gateway's own claims: Ana's assistant does not run, Bo is no
     // owner, and the assistant does not give itself orders in Ana's name.
     let said = ana.call_typed::<_, Said>(SAY, &words).await.unwrap_err();

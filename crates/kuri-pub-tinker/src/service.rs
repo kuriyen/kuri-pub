@@ -170,7 +170,8 @@ impl Bridge {
         let host = self.host(person.as_str())?;
         match method {
             tinker::SAY => {
-                let SayArgs { text } = read(method, args)?;
+                let SayArgs { log, text } = read(method, args)?;
+                short("log", &log)?;
                 if text.trim().is_empty() {
                     return Err(Fault::new(Code::BadName, "this says nothing"));
                 }
@@ -178,7 +179,7 @@ impl Bridge {
                     let why = format!("{} bytes, over {MAX_TEXT}", text.len());
                     return Err(Fault::new(Code::TooLarge, why));
                 }
-                encoded(&host.say(&text).await?)
+                encoded(&host.say(&log, &text).await?)
             }
             tinker::ANSWER => {
                 let args: AnswerArgs = read(method, args)?;

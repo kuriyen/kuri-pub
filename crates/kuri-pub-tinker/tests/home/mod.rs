@@ -311,8 +311,14 @@ pub fn code(e: CallError) -> Code {
     }
 }
 
+/// Says `words` in the log every stand-in begins with.
 pub async fn say(client: &Client, words: &str) -> Result<Said, Code> {
-    let args = SayArgs { text: words.into() };
+    say_in(client, "L1", words).await
+}
+
+pub async fn say_in(client: &Client, log: &str, words: &str) -> Result<Said, Code> {
+    let (log, text) = (log.into(), words.into());
+    let args = SayArgs { log, text };
     let said = tokio::time::timeout(PATIENCE, client.call_typed(SAY, &args));
     said.await.expect("an answer in time").map_err(code)
 }

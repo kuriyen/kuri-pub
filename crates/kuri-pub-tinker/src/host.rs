@@ -454,12 +454,12 @@ impl Host {
     /// had the names it uses from: a host that began anew uses them for
     /// other things. It is held against the welcome on the connection the
     /// request goes over, so no host can begin anew in between.
-    async fn ask(&self, log: Option<&str>, mut what: Json) -> Result<Map<String, Json>, Fault> {
+    async fn ask(&self, log: &str, mut what: Json) -> Result<Map<String, Json>, Fault> {
         what["id"] = json!(1);
         let first = json!({"v": VERSION, "open": "send"});
         let (mut lines, mut to, welcome) = soon(self.open(first)).await?;
-        if log.is_some_and(|log| log != welcome.log) {
-            let why = "the assistant's program began anew since, and that is over";
+        if log != welcome.log {
+            let why = "the conversation is another one by now, and that is over";
             return Err(Fault::new(Code::NotFound, why));
         }
         let answer = soon(async {
@@ -481,9 +481,9 @@ impl Host {
         }
     }
 
-    /// Hands the assistant the person's words.
-    pub async fn say(&self, words: &str) -> Result<Said, Fault> {
-        let line = self.ask(None, json!({"do": "say", "text": words})).await?;
+    /// Hands the assistant what the person said in the conversation `log`.
+    pub async fn say(&self, log: &str, words: &str) -> Result<Said, Fault> {
+        let line = self.ask(log, json!({"do": "say", "text": words})).await?;
         let message = text(&line, "message").ok_or_else(|| broken("no message's name"))?;
         Ok(Said {
             message: message.to_owned(),
@@ -496,13 +496,13 @@ impl Host {
     pub async fn answer(&self, args: &AnswerArgs) -> Result<(), Fault> {
         let answer = if args.allow { "allow" } else { "deny" };
         let ask = json!({"do": "answer", "question": args.question, "answer": answer});
-        self.ask(Some(&args.log), ask).await.map(drop)
+        self.ask(&args.log, ask).await.map(drop)
     }
 
     /// Stops a turn.
     pub async fn stop(&self, args: &StopArgs) -> Result<(), Fault> {
         let ask = json!({"do": "stop", "turn": args.turn});
-        self.ask(Some(&args.log), ask).await.map(drop)
+        self.ask(&args.log, ask).await.map(drop)
     }
 }
 
