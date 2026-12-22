@@ -21,6 +21,9 @@ const outside = createServer((request, response) => {
 });
 await new Promise((ok) => outside.listen(0, "127.0.0.1", ok));
 
+// What the drive waits for, said if it never comes.
+let waits = "the browser";
+
 async function drive() {
   const devtools = await new Promise((ok) => {
     let out = "";
@@ -46,6 +49,7 @@ async function drive() {
   const read = async (expression) =>
     (await send("Runtime.evaluate", { expression, awaitPromise: true })).result?.value;
   const until = async (expression) => {
+    waits = expression;
     for (;;) {
       const value = await read(expression);
       if (value) return value;
@@ -56,23 +60,26 @@ async function drive() {
   const port = outside.address().port;
 
   await send("Page.navigate", { url: link });
-  await until(`!!document.querySelector("button")`);
+  await until(`!!document.querySelector("button:enabled")`);
   const hidden = await read(`location.hash === ""`);
   await read(`document.querySelector("button").click()`);
   await until(`location.pathname === "/" && document.readyState === "complete"`);
+  const ticket = await read("location.hash");
   await send("Page.navigate", { url: `${root}/?outside=${port}` });
   const tried = JSON.parse(await until(`document.title === "tried" && document.getElementById("said").textContent`));
+  await read("form()");
+  await new Promise((ok) => setTimeout(ok, 500));
 
   // The same link again, as someone it was passed on to would find it.
   await send("Page.navigate", { url: "about:blank" });
   await send("Page.navigate", { url: link });
-  await until(`!!document.querySelector("button")`);
+  await until(`!!document.querySelector("button:enabled")`);
   await read(`document.querySelector("button").click()`);
   const again = await until(`document.getElementById("said").textContent`);
-  console.log(JSON.stringify({ hidden, tried, again, heard }));
+  console.log(JSON.stringify({ hidden, tried, ticket, again, heard }));
 }
 
-const late = new Promise((_, err) => setTimeout(() => err(new Error("too slow")), 45000).unref());
+const late = new Promise((_, err) => setTimeout(() => err(new Error(`too slow: ${waits}`)), 45000).unref());
 let code = 0;
 try {
   await Promise.race([drive(), late]);

@@ -22,6 +22,7 @@ The previewer reads candidates from the depot as the service `previewer`, which 
 
 1. The link is `https://PREVIEW/.kuri/open#SECRET`. What stands after the `#` goes to no server, so the secret is in no log, and a program that fetches links to show what is behind them does not use it up.
 2. The page there says what it is about to show, a version an assistant made and nobody checked, and has one button. Pressing it sends the secret, once, and the browser gets a session: a cookie no script can read, only for this host and only over TLS.
+   The candidate needs the home to have anything to show, so a browser that looks for the first time also pairs. Whoever hands the person the link may put a browser ticket of role `preview` after it, `#SECRET.TICKET`: the page sends SECRET alone, and passes TICKET on to the candidate after the `#`, as any page is given one.
 3. The session shows that one candidate, for an hour from then. A second candidate, opened in the same browser, takes its place.
 
 Links and sessions are kept in memory: restarting the previewer ends them all. A person removed from the household gets no new link at once, and a session they had ends within the hour.
@@ -35,7 +36,7 @@ It is served on a host name of its own, so it shares nothing in the browser with
 - a Content Security Policy: it runs its own files and connects to them and to the home's relay, and to nothing else. It may send no form, and no page may frame it;
 - `Cache-Control: no-store`, and no service worker may be registered. Either would leave code of one candidate in the browser to answer for the next.
 
-It has no `/.kuri/app.json`, so it offers no changes to itself. To show what pub holds it pairs as any page does, with a ticket of role `preview`: read only.
+It has no `/.kuri/app.json`, so it offers no changes to itself. To show what pub holds it pairs as any page does, with a ticket of role `preview`: read only. The browser keeps that pairing for the preview's address, so the next candidate has it too, and one ticket is enough.
 
 **What this does not stop:** a page can always send its own tab to another address, and what it puts in that address leaves the home. So a candidate that means harm can give away what its read-only pairing lets it read, as long as it is open. An owner who looks at someone else's candidate lends it their own reading rights if they pair it. Shown inside a frame of the setup page, whose policy would name the one address the frame may go to, a candidate could not do that either; that waits for the setup page.
 

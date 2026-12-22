@@ -483,7 +483,7 @@ async fn a_real_browser_opens_it_and_keeps_it_in() {
     let link = look(&h.bo, "page", "1.0+p4").await.unwrap().url;
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/browser/drive.mjs");
     let driven = tokio::process::Command::new("node")
-        .args([script, &link])
+        .args([script, &format!("{link}.KURI-LINK:A")])
         .output()
         .await
         .unwrap();
@@ -491,12 +491,15 @@ async fn a_real_browser_opens_it_and_keeps_it_in() {
     assert!(driven.status.success(), "{said}");
     let got = String::from_utf8(driven.stdout).unwrap();
     // The link was out of the address bar, every try was kept in, nothing
-    // outside heard a word, and the link opened once.
+    // outside heard a word, the ticket beside the link came to the candidate
+    // and not to the previewer, which knows no such link, and the link opened
+    // once.
     let tried = ["inline", "fetch", "image", "socket", "worker", "cookie"]
         .map(|t| format!("\"{t}\":\"kept in\""))
         .join(",");
     let all = format!("{{\"hidden\":true,\"tried\":{{{tried},\"own\":\"read\"}},");
     assert!(got.starts_with(&all), "{got}");
     assert!(got.contains("This link was used already"), "{got}");
+    assert!(got.contains("\"ticket\":\"#KURI-LINK:A\""), "{got}");
     assert!(got.trim_end().ends_with("\"heard\":[]}"), "{got}");
 }
