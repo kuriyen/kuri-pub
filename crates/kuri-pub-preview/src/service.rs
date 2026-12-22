@@ -159,7 +159,7 @@ impl Service for Previewer {
             if method != preview::LOOK {
                 return Err(AppError::NoSuchMethod(method));
             }
-            let looked = match args.deserialized() {
+            let looked = match kuri_pub::args::read(args) {
                 Ok(args) => self.look(&caller, args).await,
                 Err(e) => Err(Fault::new(Code::BadName, format!("{method}: {e}"))),
             };

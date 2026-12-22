@@ -31,9 +31,8 @@ The home's books, as the caller's person may read them
   `set_progress` is given its number of `pages`, one past the last
   (`set_progress.args.read.cbor`).
 
-`libraries` and `collections` take no arguments, so they have no sample of
-them: send `null`. `set_progress` and `want` answer nothing, which is `null`
-too.
+`set_progress` and `want` answer nothing, which is `null`: they have no sample
+of a reply.
 
 **`page`** sends the image, and closes: JPEG, PNG, WebP or GIF, told apart by
 its first bytes. There is no head and no length, and nothing says how many

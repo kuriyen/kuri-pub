@@ -200,6 +200,20 @@ fn every_service_names_its_methods_by_the_contract() {
     assert_eq!(serving, known, "each is served_by of an app, or left out");
 }
 
+/// A service reads what it is asked with [`kuri_pub::args`], which refuses a
+/// field it does not know: nothing else in it makes a type of a value.
+#[test]
+fn every_service_reads_its_arguments_in_one_way() {
+    let served_by = APPS.iter().flat_map(|app| app.served_by).copied();
+    for service in served_by.chain(["kuri-pub-build"]) {
+        for (path, code) in sources(&crates().join(service).join("src")) {
+            for other in [".deserialized", "kuri_link::from_value"] {
+                assert!(!code.contains(other), "{}: {other}", path.display());
+            }
+        }
+    }
+}
+
 /// The codes of `app`'s own faults in its samples.
 fn codes(app: &App) -> Vec<Code> {
     let folder = Folder::of(app);

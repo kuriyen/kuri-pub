@@ -527,6 +527,18 @@ async fn what_is_refused_before_a_tree_is_sent() {
         let e = make_with(&home.bos, &unsaid, b"").await.unwrap_err();
         assert_eq!(e.code, Code::BadName);
     }
+    // What the builder does not know is not passed over.
+    let more = || Value::Map(vec![("dry_run".into(), true.into())]);
+    let refused = [
+        home.bos.call(build::BASE, more()).await.err(),
+        home.bos.open(build::SOURCE, more()).await.err(),
+        home.bos.open(build::MAKE, more()).await.err(),
+    ];
+    for e in refused {
+        let e = fault(e.expect("a refusal"));
+        assert_eq!(e.code, Code::BadName);
+        assert!(e.detail.contains("dry_run"), "{e}");
+    }
     assert_eq!(home.jobs(), 0);
 }
 

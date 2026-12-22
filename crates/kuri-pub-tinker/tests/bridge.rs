@@ -10,10 +10,10 @@ mod home;
 use std::time::Duration;
 
 use home::{Assistant, Home, PATIENCE, answer, code, follow, say, say_in, socket, stop};
-use kuri_link::Client;
+use kuri_link::{Client, Value};
 use kuri_pub::Code;
 use kuri_pub::forget::{FORGET, ForgetArgs};
-use kuri_pub::tinker::{FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
+use kuri_pub::tinker::{FOLLOW, FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
 use kuri_pub_tinker::service::FOLLOWERS;
 
@@ -80,6 +80,9 @@ async fn a_reader_sees_what_was_and_what_happens_and_goes_on_from_there() {
     assert_eq!(reader.next().await, Some(Item::Welcome(welcome)));
     let first = reader.event().await;
     assert_eq!((first.n, first.at, first.kind.as_str()), (1, 10, "turn"));
+    // One who has read nothing may as well say nothing.
+    let asked = client.open(FOLLOW, Value::Null).await;
+    asked.expect("no arguments");
     assert_eq!(first.text("text"), Some("a button"));
     let question = reader.event().await;
     assert!(question.is_cut() && question.text("detail") == Some("rm x"));

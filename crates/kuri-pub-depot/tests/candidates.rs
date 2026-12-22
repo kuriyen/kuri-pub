@@ -643,6 +643,19 @@ async fn a_peer_that_is_not_the_facade_speaks_for_no_one() {
         let refused = who.0.open(methods::ON_BEHALF, get.clone()).await;
         assert_eq!(fault(refused.unwrap_err()).code, Code::NotFound);
     }
+    // Nor is more said for whom it is, or how, than a depot reads.
+    let mut more = asked.clone();
+    more.as_map_mut()
+        .unwrap()
+        .push(("read_only".into(), true.into()));
+    let refused = home.tools.0.call(methods::ON_BEHALF, more).await;
+    match refused.unwrap_err() {
+        CallError::Fault(f) => {
+            assert_eq!(f.code, FaultCode::BadRequest);
+            assert!(f.message.contains("read_only"), "{}", f.message);
+        }
+        other => panic!("{other}"),
+    }
     // And a facade passes on no request that says so itself.
     let home = self::home(true).await;
     match home.cy.0.call(methods::ON_BEHALF, asked).await.unwrap_err() {
@@ -692,5 +705,22 @@ async fn what_a_person_told_their_assistant_is_for_who_decides_until_they_have()
         assert_eq!(home.ana.told("1+p1").await, Ok(None));
         home.ana.point("1").await.unwrap();
         assert_eq!(home.ana.told("1+p1").await, Ok(None));
+    }
+}
+
+/// As every method refuses it (depot.rs): these two are the builder's alone
+/// and an owner's, so what anyone else says with them is not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_and_a_question_with_a_field_nobody_knows_are_refused() {
+    let home = home(true).await;
+    let more = Value::Map(vec![("also_for".into(), "cy".into())]);
+    for (who, method, code) in [
+        (&home.builder, methods::OFFER, Code::BadManifest),
+        (&home.ana, TOLD, Code::BadName),
+    ] {
+        let refused = who.0.call(method, more.clone()).await;
+        let f = fault(refused.unwrap_err());
+        assert_eq!(f.code, code, "{f}");
+        assert!(f.detail.contains("also_for"), "{f}");
     }
 }

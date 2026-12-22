@@ -2,8 +2,7 @@
 
 The depot's app, and a facade's in front of it, which answers alike
 ([contract.md](../../docs/contract.md), §3 and §4). Every method has arguments
-and an answer; `get` answers with bytes. `kinds` asks for nothing with an empty
-map: `null` is refused.
+and an answer; `get` answers with bytes.
 
 **`get`** sends the file's bytes from `offset` to its end, and closes. There is
 no head and no length, and a stream that broke may end as a whole one does. So

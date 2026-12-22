@@ -253,7 +253,10 @@ async fn look(client: &Client, page: &str, version: &str) -> Result<Look, Fault>
         name: name(page),
         version: v(version),
     };
-    let args = Value::serialized(&args).unwrap();
+    look_with(client, Value::serialized(&args).unwrap()).await
+}
+
+async fn look_with(client: &Client, args: Value) -> Result<Look, Fault> {
     match client.call(preview::LOOK, args).await {
         Ok(reply) => Ok(reply.deserialized().unwrap()),
         Err(CallError::Fault(f)) if f.code == FaultCode::App => Err(Fault::parse(&f.message)),
@@ -349,6 +352,17 @@ async fn a_link_is_for_the_person_it_was_made_for_and_the_owners() {
     assert_eq!(fault.code, Code::NoPerson);
     let fault = look(&h.bo, "page", "1.0+p3").await.unwrap_err();
     assert_eq!(fault.code, Code::BadManifest, "{fault}");
+    // What it does not know is refused, and not passed over.
+    let args = [
+        ("kind", "app"),
+        ("name", "page"),
+        ("version", "1.0+p1"),
+        ("once", "yes"),
+    ];
+    let args = Value::Map(args.map(|(k, v)| (k.into(), v.into())).to_vec());
+    let fault = look_with(&h.bo, args).await.unwrap_err();
+    assert_eq!(fault.code, Code::BadName, "{fault}");
+    assert!(fault.detail.contains("once"), "{fault}");
     // Kept, it is a version like any other.
     let (page, p1) = (name("page"), v("1.0+p1"));
     let p1 = h.owner.manifest(&kind(), &page, &p1).await.unwrap();

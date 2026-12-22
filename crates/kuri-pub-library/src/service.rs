@@ -26,11 +26,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
+use kuri_pub::args::Args;
 use kuri_pub::library::{
     self, Chapter, ChapterArgs, Collection, ContinueArgs, Format, Found, Library, ListItem,
     PageArgs, Paging, Progress, ReadingList, ReadingListArgs, ReadingListPage, SearchArgs, Series,
-    SeriesArgs, SeriesPage, Volume, VolumesArgs, WantArgs, WantedArgs,
+    SeriesArgs, SeriesPage, SetProgressArgs, Volume, VolumesArgs, WantArgs, WantedArgs,
 };
+use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -534,7 +536,7 @@ impl Bridge {
     }
 
     /// Records where the caller is in a chapter.
-    pub async fn set_progress(&self, caller: &Caller, args: Progress) -> Result<(), Fault> {
+    pub async fn set_progress(&self, caller: &Caller, args: SetProgressArgs) -> Result<(), Fault> {
         let s = &*self.session(caller).await?;
         let info = self.chapter_info(s, args.chapter).await?;
         // Kavita counts pages read, so the chapter's own count is a place
@@ -997,17 +999,8 @@ fn failed(f: Fault) -> AppError {
     AppError::Failed(f.to_string())
 }
 
-fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, AppError> {
-    kuri_link::from_value(value)
-}
-
-/// Arguments that may be left out altogether, as `null`.
-fn args_or_default<T: for<'de> Deserialize<'de> + Default>(value: Value) -> Result<T, AppError> {
-    if value == Value::Null {
-        Ok(T::default())
-    } else {
-        args(value)
-    }
+fn args<T: Args>(value: Value) -> Result<T, AppError> {
+    kuri_pub::args::read(value).map_err(|e| AppError::BadArgs(e.to_string()))
 }
 
 fn reply<T: Serialize>(value: Result<T, Fault>) -> Result<Value, AppError> {
@@ -1023,22 +1016,24 @@ impl Service for Bridge {
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
             match method.as_str() {
-                library::LIBRARIES => reply(self.libraries(&caller).await),
-                library::SERIES => reply(self.series(&caller, args_or_default(value)?).await),
+                library::LIBRARIES => {
+                    let Empty {} = args(value)?;
+                    reply(self.libraries(&caller).await)
+                }
+                library::SERIES => reply(self.series(&caller, args(value)?).await),
                 library::VOLUMES => reply(self.volumes(&caller, args(value)?).await),
                 library::PROGRESS => reply(self.progress(&caller, args(value)?).await),
                 library::SET_PROGRESS => reply(self.set_progress(&caller, args(value)?).await),
                 library::CONTINUE => reply(self.continue_at(&caller, args(value)?).await),
                 library::SEARCH => reply(self.search(&caller, args(value)?).await),
-                library::WANT_TO_READ => {
-                    reply(self.want_to_read(&caller, args_or_default(value)?).await)
-                }
+                library::WANT_TO_READ => reply(self.want_to_read(&caller, args(value)?).await),
                 library::WANT => reply(self.want(&caller, args(value)?).await),
                 library::WANTED => reply(self.wanted(&caller, args(value)?).await),
-                library::COLLECTIONS => reply(self.collections(&caller).await),
-                library::READING_LISTS => {
-                    reply(self.reading_lists(&caller, args_or_default(value)?).await)
+                library::COLLECTIONS => {
+                    let Empty {} = args(value)?;
+                    reply(self.collections(&caller).await)
                 }
+                library::READING_LISTS => reply(self.reading_lists(&caller, args(value)?).await),
                 library::READING_LIST => reply(self.reading_list(&caller, args(value)?).await),
                 _ => Err(AppError::NoSuchMethod(method)),
             }

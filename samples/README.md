@@ -34,6 +34,7 @@ samples of the same thing; the plain one has none.
 The arguments, a reply and an error are what stands inside Kuri Link's own
 frames, as `args`, `ok` and `err`: the frames are
 [Kuri Link's](https://github.com/kuriyen/kuri-link) contract and are not here.
+Arguments that ask for nothing are an empty map, and `null` does as well.
 
 **Compare values, not bytes.** The order of a map's keys is not part of the
 contract. A field that is not there is part of it: an optional one is left
@@ -74,9 +75,10 @@ answers. A client that fails on one of them breaks at the next release.
 
 **The asking side is checked.** A service refuses what it does not know: a
 method (`no_such_method`), a layout (`bad_name`), a digest's algorithm
-(`unsupported_alg`). A field it does not know, in the arguments, it passes
-over without a word. So do not count on a new field in an older service: it
-does what it did before.
+(`unsupported_alg`), and a field in the arguments, which it answers as any
+arguments it cannot read (contract.md, §4). So nothing you ask for is dropped
+without a word, by an older service either: it refuses the call, and has done
+nothing.
 
 ## Copying them
 

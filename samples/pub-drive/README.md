@@ -3,8 +3,7 @@
 The home's files, in the places its people may read
 ([drive.md](../../docs/drive.md), "The contract").
 
-`places` takes no arguments, so it has no sample of them: send `null`. Every
-method answers with something; `get` answers with bytes.
+Every method answers with something; `get` answers with bytes.
 
 **`get`** sends the file's bytes from `offset` to its end, and closes. There is
 no head and no length, and a stream that broke may end as a whole one does. So

@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::access::{self, Method};
+use kuri_pub::args::Args;
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::tinker::{
     self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, LinkArgs, MAX_TEXT, STILL_SECS, SayArgs,
@@ -21,7 +22,6 @@ use kuri_pub::tinker::{
 };
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
 use kuri_pub::{Code, Fault};
-use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
@@ -72,9 +72,8 @@ struct Here {
     words: tokio::sync::Mutex<Words>,
 }
 
-fn read<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, Fault> {
-    args.deserialized()
-        .map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))
+fn read<T: Args>(method: &str, args: Value) -> Result<T, Fault> {
+    kuri_pub::args::read(args).map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))
 }
 
 fn short(what: &str, name: &str) -> Result<(), Fault> {

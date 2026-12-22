@@ -6,8 +6,8 @@ the faults. The crate `kuri-pub` implements it; the server is `kuri-pub-depot`,
 reached directly or through a `kuri-pub-facade`, which passes every request on
 to it.
 
-Both tables (methods, manifest keys) only grow once released. A reader ignores
-what it does not know; a depot keeps it.
+Both tables (methods, manifest keys) only grow once released. A reader of a
+reply or a manifest ignores what it does not know; a depot keeps it.
 
 [samples/pub/](../samples/pub/README.md) has the arguments and the replies of
 every method below as bytes, and what a later depot may answer: a client in
@@ -20,6 +20,13 @@ digest is read whatever its `alg`, so a client checks a value only when it is
 about to use it. That is what makes loosening a rule an addition: a depot that
 allows more still answers an older client, which reads the whole page and
 skips what it cannot act on. Tightening a rule would break what is published.
+
+**Arguments are a map, and a service refuses a field it does not know.** So do
+the library, the drive, the assistant's app, the previewer and the builder. A
+new field may be a guard, as `expect` is (§3), and a service that passed over
+it would do just what the caller meant to prevent. What is refused has not
+been done, so a client may ask again without the field. A method that has no
+arguments, or can do without, takes an empty map or `null`.
 
 ## 1. Values shared by both tables
 
@@ -203,11 +210,16 @@ A **candidate** is a version made for one person, who asked for a change. It is 
 - `publish` refuses a version that a candidate has (`conflict`), and a patch whose `base` is a candidate (`bad_manifest`).
 - `deliver` refuses a candidate, whoever asks (`not_found`): the share is read by everyone who reaches it.
 
-**Through a facade.** The depot does not see the gateway's claims, so the facade passes them on: it asks for each method as `on_behalf`, `{claims, method, args}`, by `call` or `open` as the method itself is asked. The depot believes the claims only from the peer it paired as the service `facade`. From any other peer it answers the method as for someone unknown, who reads no candidate. A facade does not answer `on_behalf` itself. Where the depot has no such method, being older, the facade asks for the method alone.
+**Through a facade.** The depot does not see the gateway's claims, so the facade passes them on: it asks for each method as `on_behalf`, `{claims, method, args}`, by `call` or `open` as the method itself is asked. The depot believes the claims only from the peer it paired as the service `facade`. From any other peer it answers the method as for someone unknown, who reads no candidate. A facade does not answer `on_behalf` itself. Where the depot has no such method, being older, the facade asks for the method alone. These three are arguments like any others, so a facade that says more is refused by a depot that does not know it.
 
 ## 4. Faults
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
+
+**Arguments a service cannot read** are a mistake of the client's, and asking the same again does not help: a field is missing, is of another type, or is one the service does not know. There are two answers to them:
+
+- `bad_name`, from the depot, the assistant's app, the previewer and the builder. The depot's `publish` and `offer` say `bad_manifest` instead, and any of its methods `unsupported_alg` where a digest has another `alg` (§1).
+- Kuri Link's own fault `bad_request`, from the library and the drive, and from the depot to `on_behalf`. Its message is for people as it stands, with no code of ours in it.
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 

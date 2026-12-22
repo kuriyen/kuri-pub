@@ -15,7 +15,7 @@ use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Person, Service, Valu
 use kuri_pub::Code;
 use kuri_pub::library::{
     self, ChapterArgs, Collection, ContinueArgs, Format, Found, ListItem, PageArgs, Paging,
-    Progress, ReadingList, ReadingListArgs, SearchArgs, SeriesArgs, SeriesPage, VolumesArgs,
+    ReadingList, ReadingListArgs, SearchArgs, SeriesArgs, SeriesPage, SetProgressArgs, VolumesArgs,
     WantArgs, WantedArgs,
 };
 use kuri_pub_library::cache::Cache;
@@ -710,7 +710,7 @@ async fn a_chapter_is_read_only_if_kavita_shows_its_series() {
         .bridge
         .set_progress(
             &bo,
-            Progress {
+            SetProgressArgs {
                 chapter: PDF_CHAPTER,
                 page: 0,
             },
@@ -761,7 +761,7 @@ async fn a_series_hidden_by_age_rating_gives_its_reader_nothing() {
             .bridge
             .set_progress(
                 &el,
-                Progress {
+                SetProgressArgs {
                     chapter: PDF_CHAPTER,
                     page: 0,
                 },
@@ -855,7 +855,7 @@ async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
     s.bridge
         .set_progress(
             &ana,
-            Progress {
+            SetProgressArgs {
                 chapter: PDF_CHAPTER,
                 page: 1,
             },
@@ -874,7 +874,7 @@ async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
         .bridge
         .set_progress(
             &caller(Some("bo")),
-            Progress {
+            SetProgressArgs {
                 chapter: PDF_CHAPTER,
                 page: 0,
             },
@@ -885,7 +885,7 @@ async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
     s.bridge
         .set_progress(
             &ana,
-            Progress {
+            SetProgressArgs {
                 chapter: PDF_CHAPTER,
                 page: 2,
             },
@@ -898,7 +898,7 @@ async fn progress_is_read_and_written_as_the_person_in_kavitas_terms() {
         .bridge
         .set_progress(
             &ana,
-            Progress {
+            SetProgressArgs {
                 chapter: PDF_CHAPTER,
                 page: 3,
             },
@@ -980,6 +980,27 @@ async fn a_token_kavita_no_longer_takes_is_replaced_once() {
             "ana GET /api/Library/libraries",
         ]
     );
+}
+
+/// A field the library does not know is refused by every method, those that
+/// take no arguments as well.
+#[tokio::test]
+async fn a_field_the_library_does_not_know_is_refused() {
+    let s = setup().await;
+    let bridge = Arc::new(s.bridge);
+    let ana = caller(Some("ana"));
+    for method in library::CALLS.into_iter().chain(library::OPENS) {
+        let more = Value::Map(vec![("unread".into(), true.into())]);
+        let (bridge, ana) = (bridge.clone(), ana.clone());
+        let refused = if library::OPENS.contains(&method) {
+            bridge.accept_open(ana, method.into(), more).await.err()
+        } else {
+            bridge.call(ana, method.into(), more).await.err()
+        };
+        let e = refused.unwrap_or_else(|| panic!("{method} took it"));
+        assert!(matches!(e, AppError::BadArgs(_)), "{method}: {e}");
+        assert!(e.to_string().contains("unread"), "{method}: {e}");
+    }
 }
 
 /// What the front sees: the app's calls by name, and a page on a stream.

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::args::Args;
 use kuri_pub::build::{self, BaseArgs, BaseReply, Event, MakeArgs};
 use kuri_pub::methods::VersionItem;
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
@@ -473,19 +474,14 @@ async fn say(
 }
 
 /// The agent that calls and the arguments of a request, or its refusal.
-fn read<T: serde::de::DeserializeOwned>(
-    caller: &Caller,
-    method: &str,
-    args: Value,
-) -> Result<(Paired, T), Fault> {
+fn read<T: Args>(caller: &Caller, method: &str, args: Value) -> Result<(Paired, T), Fault> {
     let by = paired(caller).ok_or_else(|| {
         Fault::new(
             Code::NoPerson,
             "the builder takes trees from a person's agent, paired as one",
         )
     })?;
-    let args = args
-        .deserialized()
+    let args = kuri_pub::args::read(args)
         .map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))?;
     Ok((by, args))
 }

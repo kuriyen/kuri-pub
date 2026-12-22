@@ -129,7 +129,7 @@ encoding subset; faults are kuri-pub's `code: detail`.
 
 | Method | Kind | Args | Answers |
 |---|---|---|---|
-| `places` | call | `()`, not read | `[{place, name, kind, write: bool}]` the person may read |
+| `places` | call | none | `[{place, name, kind, write: bool}]` the person may read |
 | `list` | call | `{place, dir, after?, limit?}` | `{items: [Entry], next?}`, bytewise order by name |
 | `stat` | call | `{place, path}` | `Entry` |
 | `get` | stream | `{place, path, offset?, tag?}` | the file's bytes from `offset`, then the end |

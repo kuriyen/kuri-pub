@@ -17,6 +17,7 @@ use kuri_pub::methods::{
     SetChannelReply, VersionsArgs, VersionsPage,
 };
 use kuri_pub::patch::MAX_PATCH_RECORD;
+use kuri_pub::told::TOLD;
 use kuri_pub::{
     Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
     Version,
@@ -299,6 +300,7 @@ every_way!(
     pages_follow_their_cursors,
     cursors_are_capped,
     bad_names_are_refused,
+    a_field_the_depot_does_not_know_is_refused,
     has_answers_in_order_and_is_capped,
     manifest_refusals,
     a_fault_keeps_the_first_code_in_its_text,
@@ -568,6 +570,8 @@ async fn publish_manifest_get_round_trip(mode: Mode) {
     assert_eq!(h.get(m.digest(), None).await.unwrap(), m.bytes());
 
     let kinds: Vec<KindCount> = h.call(methods::KINDS, methods::Empty {}).await.unwrap();
+    let again: Vec<KindCount> = h.raw(methods::KINDS, Value::Null).await.unwrap();
+    assert_eq!(again, kinds, "null asks for as much as an empty map");
     assert_eq!(
         kinds,
         [KindCount {
@@ -984,6 +988,54 @@ async fn bad_names_are_refused(mode: Mode) {
     match e {
         CallError::Fault(f) => assert_eq!(f.code, FaultCode::NoSuchMethod),
         other => panic!("{other}"),
+    }
+}
+
+/// A guard the depot has never heard of is not dropped without a word: the
+/// call is refused as malformed, and changes nothing.
+async fn a_field_the_depot_does_not_know_is_refused(mode: Mode) {
+    let h = harness(mode, Settings::default()).await;
+    publish_simple(&h, "1").await;
+    let text = |s: &str| Value::Text(s.into());
+    let to_stable = [
+        ("kind", text("mod.bg3")),
+        ("name", text("Better Camera")),
+        ("channel", text("stable")),
+        ("version", text("1")),
+    ];
+    let mut guarded = to_stable.to_vec();
+    guarded.push(("only_if_signed", Value::Bool(true)));
+    let f = h
+        .raw::<Value>(methods::SET_CHANNEL, map(&guarded))
+        .await
+        .unwrap_err();
+    assert_eq!(f.code, Code::BadName, "{f}");
+    assert!(f.detail.contains("only_if_signed"), "{f}");
+    let moved: SetChannelReply = h.raw(methods::SET_CHANNEL, map(&to_stable)).await.unwrap();
+    assert_eq!(moved.previous, None, "what was refused moved nothing");
+
+    // So does every method, as it does with any arguments that are not its
+    // own.
+    let more = map(&[("only_if_signed", Value::Bool(true))]);
+    for method in methods::CALLS.into_iter().chain(methods::OPENS) {
+        let refused = if methods::OPENS.contains(&method) {
+            h.client.open(method, more.clone()).await.err()
+        } else {
+            h.client.call(method, more.clone()).await.err()
+        };
+        let f = fault(refused.unwrap_or_else(|| panic!("{method} took it")));
+        let code = match method {
+            // The builder's alone and an owner's, and what anyone else says
+            // is not even read.
+            methods::OFFER | TOLD => Code::ReadOnly,
+            methods::PUBLISH => Code::BadManifest,
+            _ => Code::BadName,
+        };
+        assert_eq!(f.code, code, "{method}: {f}");
+        assert!(
+            f.detail.contains("only_if_signed") || code == Code::ReadOnly,
+            "{method}: {f}"
+        );
     }
 }
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
+use kuri_pub::args::Args;
 use kuri_pub::manifest::MAX_MANIFEST;
 use kuri_pub::methods::{
     self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
@@ -23,7 +24,6 @@ use kuri_pub::tinker::MAX_TEXT;
 use kuri_pub::told::{self, OfVersion, ToldReply};
 use kuri_pub::{Code, Digest, Fault, Manifest, Origin, PatchRecord, ReportedDigest, cbor};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1086,8 +1086,7 @@ fn asked(caller: &Caller, method: String, args: Value) -> Result<(Asker, String,
     if method != methods::ON_BEHALF {
         return Ok((Asker::of(caller), method, args));
     }
-    let on: OnBehalf = args
-        .deserialized()
+    let on: OnBehalf = kuri_pub::args::read(args)
         .map_err(|e| AppError::BadArgs(format!("{}: {e}", methods::ON_BEHALF)))?;
     let asker = if asker::is_facade(caller) {
         Asker::of(&Caller {
@@ -1136,8 +1135,8 @@ fn taken(version: &str) -> Fault {
 /// Reads a request's arguments. A refusal from a checked type keeps its own
 /// code (`unsupported_alg` for a digest, `bad_name` for a name); any other
 /// shape problem is `otherwise`.
-fn parse<T: DeserializeOwned>(args: Value, otherwise: Code) -> Result<T, Fault> {
-    args.deserialized().map_err(|e| {
+fn parse<T: Args>(args: Value, otherwise: Code) -> Result<T, Fault> {
+    kuri_pub::args::read(args).map_err(|e| {
         let message = e.to_string();
         // The fault a checked type raised is the first code in the text; a
         // later one can only be part of its detail, such as a digest

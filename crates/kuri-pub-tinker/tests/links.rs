@@ -9,11 +9,14 @@ mod home;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use home::{Assistant, Home, PATIENCE, code, follow, links, say};
+use home::{Assistant, Home, PATIENCE, code, follow, links, say, text};
 use kuri_link::{CallError, Client, FaultCode, Value};
 use kuri_pub::Code;
 use kuri_pub::forget::{FORGET, ForgetArgs};
-use kuri_pub::tinker::{FollowArgs, Item, LINK, LINKING, LinkArgs, Linking, STOP_LINKING};
+use kuri_pub::tinker::{
+    CALLS, FOLLOW, FollowArgs, Item, LINK, LINKING, LinkArgs, Linking, STOP_LINKING,
+};
+use kuri_pub::told::TOLD;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
@@ -297,6 +300,31 @@ async fn a_question_is_taken_back() {
     assert!(matches!(stands, Linking::Linked { .. }), "{stands:?}");
     let _assistant = assistant(&home, "17", "ana");
     say(&ana, "hello").await.unwrap();
+}
+
+/// A field the bridge has never heard of is not dropped without a word, by
+/// any method.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_the_bridge_does_not_know_is_refused() {
+    let mut home = Home::linked().await;
+    let desk = Desk::at(&home);
+    let ana = home.client("ana's app").await;
+    let setup = home.client("setup").await;
+    let builder = home.client("the builder").await;
+    link(&ana, &desk, "ana", "17").await;
+    for method in CALLS.into_iter().chain([FOLLOW]) {
+        let more = Value::Map(vec![(text("in_reply_to"), text("t9"))]);
+        let refused = match method {
+            FOLLOW => ana.open(method, more).await.err(),
+            FORGET => setup.call(method, more).await.err(),
+            TOLD => builder.call(method, more).await.err(),
+            _ => ana.call(method, more).await.err(),
+        };
+        let e = refused.unwrap_or_else(|| panic!("{method} took it"));
+        assert!(e.to_string().contains("in_reply_to"), "{method}: {e}");
+        assert_eq!(code(e), Code::BadName, "{method}");
+    }
+    assert_eq!(desk.asked(), ["ana"], "nobody was asked by it");
 }
 
 #[tokio::test(flavor = "multi_thread")]

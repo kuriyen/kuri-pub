@@ -3,7 +3,7 @@
 The conversation with the home's assistant ([tinker.md](../../docs/tinker.md)).
 
 `answer` and `stop` answer nothing, which is `null`: they have no sample of a
-reply. `follow` without arguments is an empty map, and `null` is refused.
+reply.
 
 **`follow`** is a stream of CBOR items back to back, with no lengths and
 nothing between them (a CBOR sequence, RFC 8742). Decode one item, and the next
