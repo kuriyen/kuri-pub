@@ -60,7 +60,25 @@ pub enum Record {
         /// When, in milliseconds since the Unix epoch.
         published: u64,
     },
-    /// A channel moved.
+    /// A candidate was recorded: a version held for one person until a
+    /// channel points at it. A record of its own, not a mark on `Publish`:
+    /// a depot from before candidates would pass over the mark and show the
+    /// version to everyone, and this one it does not read at all.
+    Offer {
+        /// Its kind.
+        kind: String,
+        /// Its name.
+        name: String,
+        /// Its version.
+        version: String,
+        /// Its manifest's digest.
+        digest: Digest,
+        /// When, in milliseconds since the Unix epoch.
+        published: u64,
+        /// Whom it was made for.
+        person: String,
+    },
+    /// A channel moved. A candidate it points at is one no longer.
     Channel {
         /// The kind.
         kind: String,
@@ -84,6 +102,8 @@ pub struct VersionRec {
     pub digest: Digest,
     /// When the depot recorded it.
     pub published: u64,
+    /// Whom it is held for, while it is a candidate.
+    pub held_for: Option<String>,
 }
 
 /// Where a channel points.
@@ -274,12 +294,24 @@ impl Index {
         for (kind, names) in &self.kinds {
             for (name, entry) in names {
                 for v in &entry.versions {
-                    records.push(Record::Publish {
-                        kind: kind.clone(),
-                        name: name.clone(),
-                        version: v.version.clone(),
-                        digest: v.digest.clone(),
-                        published: v.published,
+                    let (kind, name) = (kind.clone(), name.clone());
+                    let (version, digest) = (v.version.clone(), v.digest.clone());
+                    records.push(match v.held_for.clone() {
+                        None => Record::Publish {
+                            kind,
+                            name,
+                            version,
+                            digest,
+                            published: v.published,
+                        },
+                        Some(person) => Record::Offer {
+                            kind,
+                            name,
+                            version,
+                            digest,
+                            published: v.published,
+                            person,
+                        },
                     });
                 }
                 for (channel, c) in &entry.channels {
@@ -320,24 +352,15 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             version,
             digest,
             published,
-        } => {
-            let entry = kinds
-                .entry(kind.clone())
-                .or_default()
-                .entry(name.clone())
-                .or_default();
-            if entry.by_version.contains_key(version) {
-                return;
-            }
-            entry
-                .by_version
-                .insert(version.clone(), entry.versions.len());
-            entry.versions.push(VersionRec {
-                version: version.clone(),
-                digest: digest.clone(),
-                published: *published,
-            });
-        }
+        } => add(kinds, kind, name, version, digest, *published, None),
+        Record::Offer {
+            kind,
+            name,
+            version,
+            digest,
+            published,
+            person,
+        } => add(kinds, kind, name, version, digest, *published, Some(person)),
         Record::Channel {
             kind,
             name,
@@ -350,6 +373,11 @@ fn apply(kinds: &mut Kinds, record: &Record) {
                 .or_default()
                 .entry(name.clone())
                 .or_default();
+            // Whatever the position: once a channel has pointed at it, it
+            // was kept, and stays so when the channel moves on.
+            if let Some(at) = entry.position(version) {
+                entry.versions[at].held_for = None;
+            }
             let current = entry.channels.get(channel).map_or(0, |c| c.seq);
             if *seq > current {
                 entry.channels.insert(
@@ -362,6 +390,36 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             }
         }
     }
+}
+
+/// Adds a version, unless the name has it: what it is by now, kept or not,
+/// is then for the records after the first to say.
+fn add(
+    kinds: &mut Kinds,
+    kind: &str,
+    name: &str,
+    version: &str,
+    digest: &Digest,
+    published: u64,
+    held_for: Option<&String>,
+) {
+    let entry = kinds
+        .entry(kind.to_owned())
+        .or_default()
+        .entry(name.to_owned())
+        .or_default();
+    if entry.by_version.contains_key(version) {
+        return;
+    }
+    entry
+        .by_version
+        .insert(version.to_owned(), entry.versions.len());
+    entry.versions.push(VersionRec {
+        version: version.to_owned(),
+        digest: digest.clone(),
+        published,
+        held_for: held_for.cloned(),
+    });
 }
 
 /// Reads the log's records, and the length of the part that holds whole,
@@ -466,6 +524,51 @@ mod tests {
         assert_eq!(e.versions.len(), 2);
         assert_eq!(e.position("2"), Some(1));
         assert_eq!(e.channels["stable"].seq, 1);
+    }
+
+    #[test]
+    fn a_candidate_is_held_until_a_channel_points_at_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = Index::open(dir.path()).unwrap();
+        let offer = |version: &str| Record::Offer {
+            kind: "app".into(),
+            name: "x".into(),
+            version: version.into(),
+            digest: Digest::sha256(version.as_bytes()),
+            published: 1,
+            person: "bo".into(),
+        };
+        let held = |index: &Index| -> Vec<Option<String>> {
+            let e = index.entry("app", "x").unwrap();
+            e.versions.iter().map(|v| v.held_for.clone()).collect()
+        };
+        let bo = || Some("bo".to_owned());
+        index.append(publish("x", "1")).unwrap();
+        index.append(offer("1+p1")).unwrap();
+        index.append(offer("1+p2")).unwrap();
+        assert_eq!(held(&index), [None, bo(), bo()]);
+        // From the log, then from the snapshot opening made of it.
+        for _ in 0..2 {
+            drop(index);
+            index = Index::open(dir.path()).unwrap();
+            assert_eq!(held(&index), [None, bo(), bo()]);
+        }
+        // Kept, and still kept once the channel has moved back.
+        index.append(channel("1+p1", 1)).unwrap();
+        index.append(channel("1", 2)).unwrap();
+        assert_eq!(held(&index), [None, None, bo()]);
+        let log = fs::read(dir.path().join("log")).unwrap();
+        for _ in 0..2 {
+            drop(index);
+            index = Index::open(dir.path()).unwrap();
+            assert_eq!(held(&index), [None, None, bo()]);
+        }
+        // A crash after the snapshot and before the log was emptied replays
+        // the log over it, the offer included.
+        drop(index);
+        fs::write(dir.path().join("log"), &log).unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        assert_eq!(held(&index), [None, None, bo()]);
     }
 
     #[test]

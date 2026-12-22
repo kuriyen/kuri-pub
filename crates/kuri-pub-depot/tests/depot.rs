@@ -21,7 +21,7 @@ use kuri_pub::{
     Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
     Version,
 };
-use kuri_pub_depot::{Depot, DepotService, Settings};
+use kuri_pub_depot::{Asker, Depot, DepotService, Settings};
 use kuri_pub_facade::Facade;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1097,7 +1097,11 @@ async fn an_abandoned_upload_leaves_no_temporary_file() {
         size,
     };
     let opened = depot
-        .accept(methods::PUT, Value::serialized(&args).unwrap())
+        .accept(
+            &Asker::Anyone,
+            methods::PUT,
+            Value::serialized(&args).unwrap(),
+        )
         .unwrap()
         .unwrap();
     let (client, server) = tokio::io::duplex(64 * 1024);

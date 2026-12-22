@@ -1,7 +1,7 @@
 //! The depot: the app `pub` over a [`Store`] and an [`Index`], delivering
 //! into a [`Share`] when it has one.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::ops::Bound;
@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::manifest::MAX_MANIFEST;
 use kuri_pub::methods::{
     self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
-    KindCount, ListArgs, ListItem, ListPage, ManifestArgs, ManifestReply, PublishArgs,
-    PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem, VersionsArgs,
-    VersionsPage,
+    KindCount, ListArgs, ListItem, ListPage, ManifestArgs, ManifestReply, OfferArgs, OnBehalf,
+    PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem,
+    VersionsArgs, VersionsPage,
 };
 use kuri_pub::names::{MAX_NAME, MAX_VERSION, check_paths_together};
 use kuri_pub::patch::MAX_PATCH_RECORD;
@@ -25,7 +25,9 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::index::{Index, Record};
+use crate::asker::{self, Asker};
+use crate::held::Held;
+use crate::index::{Entry, Index, Record, VersionRec};
 use crate::share::{Found, Share};
 use crate::store::Store;
 
@@ -61,6 +63,9 @@ pub const GET_CHUNK: usize = 64 * 1024;
 pub struct Depot {
     store: Store,
     index: Mutex<Index>,
+    /// The blobs that only candidates lead to. Taken after `index`, never
+    /// before it.
+    held: Mutex<Held>,
     share: Option<Share>,
     settings: Settings,
 }
@@ -76,24 +81,33 @@ impl Depot {
             })?),
             None => None,
         };
-        Ok(Depot {
+        let depot = Depot {
             store,
             index: Mutex::new(index),
+            held: Mutex::new(Held::default()),
             share,
             settings,
-        })
+        };
+        depot.hold_all();
+        Ok(depot)
     }
 
-    /// Answers a `call`.
-    pub fn call(&self, method: &str, args: Value) -> Result<Result<Value, Fault>, AppError> {
+    /// Answers a `call` made for `asker`.
+    pub fn call(
+        &self,
+        asker: &Asker,
+        method: &str,
+        args: Value,
+    ) -> Result<Result<Value, Fault>, AppError> {
         Ok(match method {
-            methods::KINDS => self.kinds(args).and_then(encode),
-            methods::LIST => self.list(args).and_then(encode),
-            methods::VERSIONS => self.versions(args).and_then(encode),
-            methods::MANIFEST => self.manifest(args).and_then(encode),
-            methods::HAS => self.has(args).and_then(encode),
+            methods::KINDS => self.kinds(asker, args).and_then(encode),
+            methods::LIST => self.list(asker, args).and_then(encode),
+            methods::VERSIONS => self.versions(asker, args).and_then(encode),
+            methods::MANIFEST => self.manifest(asker, args).and_then(encode),
+            methods::HAS => self.has(asker, args).and_then(encode),
             methods::PUBLISH => self.publish(args).and_then(encode),
-            methods::SET_CHANNEL => self.set_channel(args).and_then(encode),
+            methods::OFFER => self.offer(asker, args).and_then(encode),
+            methods::SET_CHANNEL => self.set_channel(asker, args).and_then(encode),
             methods::DELIVER => self.deliver(args).and_then(encode),
             other => return Err(AppError::NoSuchMethod(other.to_owned())),
         })
@@ -103,7 +117,11 @@ impl Depot {
         self.index.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn kinds(&self, args: Value) -> Result<Vec<KindCount>, Fault> {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn kinds(&self, asker: &Asker, args: Value) -> Result<Vec<KindCount>, Fault> {
         let Empty {} = parse(args, Code::BadName)?;
         Ok(self
             .index()
@@ -111,12 +129,13 @@ impl Depot {
             .iter()
             .map(|(kind, names)| KindCount {
                 kind: kind.clone(),
-                names: names.len() as u64,
+                names: names.values().filter(|e| shows(asker, e)).count() as u64,
             })
+            .filter(|k| k.names > 0)
             .collect())
     }
 
-    fn list(&self, args: Value) -> Result<ListPage, Fault> {
+    fn list(&self, asker: &Asker, args: Value) -> Result<ListPage, Fault> {
         let args: ListArgs = parse(args, Code::BadName)?;
         cursor(args.after.as_deref(), MAX_NAME)?;
         let size = methods::page_size(args.limit);
@@ -133,10 +152,11 @@ impl Depot {
         };
         let mut items: Vec<ListItem> = names
             .range::<str, _>((start, Bound::Unbounded))
+            .filter(|(_, entry)| shows(asker, entry))
             .take(size + 1)
             .map(|(name, entry)| ListItem {
                 name: name.clone(),
-                versions: entry.versions.len() as u64,
+                versions: readable(asker, entry).count() as u64,
                 channels: entry
                     .channels
                     .iter()
@@ -161,47 +181,53 @@ impl Depot {
         Ok(ListPage { items, next })
     }
 
-    fn versions(&self, args: Value) -> Result<VersionsPage, Fault> {
+    fn versions(&self, asker: &Asker, args: Value) -> Result<VersionsPage, Fault> {
         let args: VersionsArgs = parse(args, Code::BadName)?;
         cursor(args.after.as_deref(), MAX_VERSION)?;
         let size = methods::page_size(args.limit);
         let index = self.index();
         let entry = index
             .entry(args.kind.as_str(), args.name.as_str())
-            .filter(|e| !e.versions.is_empty())
+            .filter(|e| shows(asker, e))
             .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
         let start = match &args.after {
             Some(after) => {
                 entry
                     .position(after)
+                    .filter(|at| asker.reads(entry.versions[*at].held_for.as_deref()))
                     .ok_or_else(|| not_found(format!("no version {after:?} to page after")))?
                     + 1
             }
             None => 0,
         };
-        let rest = &entry.versions[start.min(entry.versions.len())..];
-        let items: Vec<VersionItem> = rest
+        let mut items: Vec<VersionItem> = entry.versions[start..]
             .iter()
-            .take(size)
+            .filter(|v| asker.reads(v.held_for.as_deref()))
+            .take(size + 1)
             .map(|v| VersionItem {
                 version: v.version.clone(),
                 manifest: ReportedDigest::from(v.digest.clone()),
                 published: v.published,
+                held_for: v.held_for.clone(),
             })
             .collect();
-        let next = (rest.len() > size)
-            .then(|| items.last().map(|i| i.version.clone()))
-            .flatten();
+        let next = if items.len() > size {
+            items.truncate(size);
+            items.last().map(|i| i.version.clone())
+        } else {
+            None
+        };
         Ok(VersionsPage { items, next })
     }
 
-    fn manifest(&self, args: Value) -> Result<ManifestReply, Fault> {
+    fn manifest(&self, asker: &Asker, args: Value) -> Result<ManifestReply, Fault> {
         let args: ManifestArgs = parse(args, Code::BadName)?;
         let at = args.at()?;
         let (version, digest, seq) = {
             let index = self.index();
             let entry = index
                 .entry(args.kind.as_str(), args.name.as_str())
+                .filter(|e| shows(asker, e))
                 .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
             let (version, seq) = match at {
                 At::Version(v) => (v.as_str().to_owned(), None),
@@ -215,6 +241,7 @@ impl Depot {
             };
             let rec = entry
                 .version(&version)
+                .filter(|v| asker.reads(v.held_for.as_deref()))
                 .ok_or_else(|| not_found(format!("version {version}")))?;
             (version, rec.digest.clone(), seq)
         };
@@ -233,59 +260,32 @@ impl Depot {
         })
     }
 
-    fn has(&self, args: Value) -> Result<Vec<bool>, Fault> {
+    fn has(&self, asker: &Asker, args: Value) -> Result<Vec<bool>, Fault> {
         let args: HasArgs = parse(args, Code::BadName)?;
         args.check()?;
         args.digests
             .iter()
-            .map(|d| Ok(self.store.size(d).map_err(storage)?.is_some()))
+            .map(|d| {
+                let stored = self.store.size(d).map_err(storage)?.is_some();
+                Ok(stored && self.held().readable(d, asker))
+            })
             .collect()
     }
 
     fn publish(&self, args: Value) -> Result<PublishReply, Fault> {
         let args: PublishArgs = parse(args, Code::BadManifest)?;
         let manifest = Manifest::from_value(args.manifest)?;
-        let mut missing = Vec::new();
-        for f in manifest.files() {
-            match self.store.size(&f.digest).map_err(storage)? {
-                Some(size) if size == f.size => {}
-                Some(size) => missing.push(format!(
-                    "{} ({}: {size} bytes stored, {} claimed)",
-                    f.digest, f.path, f.size
-                )),
-                None => missing.push(format!("{} ({})", f.digest, f.path)),
-            }
-        }
-        let files_missing = missing.len();
-        if let Some(origin) = manifest.origin() {
-            self.check_origin(&manifest, origin, &mut missing)?;
-        }
-        if !missing.is_empty() {
-            let detail = if missing.len() == files_missing {
-                format!(
-                    "{} of {} files not stored: {}",
-                    missing.len(),
-                    manifest.files().len(),
-                    bounded(&missing)
-                )
-            } else {
-                format!(
-                    "{} blobs not stored ({} of {} files): {}",
-                    missing.len(),
-                    files_missing,
-                    manifest.files().len(),
-                    bounded(&missing)
-                )
-            };
-            return Err(Fault::new(Code::MissingBlobs, detail));
-        }
+        self.check_complete(&manifest, &Asker::Anyone)?;
         let digest = manifest.digest().clone();
+        let blobs = self.blobs_of(&manifest)?;
         let mut index = self.index();
         if let Some(stored) = index
             .entry(manifest.kind().as_str(), manifest.name().as_str())
             .and_then(|e| e.version(manifest.version().as_str()))
         {
-            return if stored.digest == digest {
+            return if stored.held_for.is_some() {
+                Err(taken(manifest.version().as_str()))
+            } else if stored.digest == digest {
                 Ok(PublishReply {
                     digest: digest.into(),
                     created: false,
@@ -308,21 +308,191 @@ impl Depot {
                 published: now_ms(),
             })
             .map_err(storage)?;
+        self.held().open(&blobs);
         Ok(PublishReply {
             digest: digest.into(),
             created: true,
         })
     }
 
+    /// Records a candidate for one person. Only the home's builder offers
+    /// one: whoever could would choose what a person is shown as the change
+    /// they asked for.
+    fn offer(&self, asker: &Asker, args: Value) -> Result<PublishReply, Fault> {
+        if *asker != Asker::Builder {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                "only the home's builder offers a candidate",
+            ));
+        }
+        let args: OfferArgs = parse(args, Code::BadManifest)?;
+        let person = Person::new(args.person)
+            .map_err(|e| Fault::new(Code::BadName, format!("person: {e}")))?;
+        let person = person.as_str();
+        let manifest = Manifest::from_value(args.manifest)?;
+        // As the person would find it: a patch on someone else's candidate
+        // would show them that one's source.
+        self.check_complete(&manifest, &Asker::Person(person.to_owned()))?;
+        let digest = manifest.digest().clone();
+        let mut alone = self.blobs_of(&manifest)?;
+        // Reading every version's manifest takes a while on a slow disk, so
+        // most of it is done before the index is held.
+        let mut seen = HashSet::new();
+        let open = open_versions(&self.index());
+        self.drop_open(open, &mut seen, &mut alone)?;
+        let mut index = self.index();
+        self.drop_open(open_versions(&index), &mut seen, &mut alone)?;
+
+        if let Some(stored) = index
+            .entry(manifest.kind().as_str(), manifest.name().as_str())
+            .and_then(|e| e.version(manifest.version().as_str()))
+        {
+            return match stored.held_for.as_deref() {
+                None => Err(methods::conflict(&stored.digest)),
+                Some(p) if p == person && stored.digest == digest => Ok(PublishReply {
+                    digest: digest.into(),
+                    created: false,
+                }),
+                Some(_) => Err(taken(manifest.version().as_str())),
+            };
+        }
+        // Held before the manifest is stored or the index names it, so there
+        // is no moment at which anyone else could read them. If the offer
+        // then fails, they stay held: nothing else leads to them.
+        self.held().hold(alone, person);
+        self.store
+            .put_bytes(&digest, manifest.bytes())
+            .map_err(storage)?;
+        index
+            .append(Record::Offer {
+                kind: manifest.kind().to_string(),
+                name: manifest.name().to_string(),
+                version: manifest.version().to_string(),
+                digest: digest.clone(),
+                published: now_ms(),
+                person: person.to_owned(),
+            })
+            .map_err(storage)?;
+        Ok(PublishReply {
+            digest: digest.into(),
+            created: true,
+        })
+    }
+
+    /// Every blob `manifest` leads to, itself included: its files, what its
+    /// origin names, and what its patch record names.
+    fn blobs_of(&self, manifest: &Manifest) -> Result<BTreeSet<Digest>, Fault> {
+        let mut blobs = BTreeSet::from([manifest.digest().clone()]);
+        blobs.extend(manifest.files().iter().map(|f| f.digest.clone()));
+        if let Some(origin) = manifest.origin() {
+            blobs.extend(origin.blobs().into_iter().cloned());
+            if let Origin::Patch { patch, .. } = origin {
+                let record = self.store.read(patch).map_err(storage)?;
+                let record = PatchRecord::decode(&record)?;
+                blobs.extend(record.blobs().into_iter().cloned());
+            }
+        }
+        Ok(blobs)
+    }
+
+    /// The blobs the version whose manifest is `digest` leads to.
+    fn blobs_under(&self, digest: &Digest) -> Result<BTreeSet<Digest>, Fault> {
+        let bytes = self.store.read(digest).map_err(storage)?;
+        self.blobs_of(&Manifest::decode(&bytes)?)
+    }
+
+    /// Takes out of `blobs` those that the versions in `open` lead to,
+    /// passing over the versions in `seen` and adding the rest to it.
+    fn drop_open(
+        &self,
+        open: Vec<Digest>,
+        seen: &mut HashSet<Digest>,
+        blobs: &mut BTreeSet<Digest>,
+    ) -> Result<(), Fault> {
+        for digest in open {
+            if !seen.contains(&digest) {
+                for blob in self.blobs_under(&digest)? {
+                    blobs.remove(&blob);
+                }
+                seen.insert(digest);
+            }
+        }
+        Ok(())
+    }
+
+    /// Works out what is held, as the depot starts. A manifest that cannot
+    /// be read is passed over: a candidate's leaves nothing to find its blobs
+    /// by, and another version's leaves its own blobs held at worst.
+    fn hold_all(&self) {
+        let index = self.index();
+        let mut held = self.held();
+        for v in versions_in(&index) {
+            if let Some(person) = &v.held_for
+                && let Ok(blobs) = self.blobs_under(&v.digest)
+            {
+                held.hold(blobs, person);
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        for digest in open_versions(&index) {
+            if let Ok(blobs) = self.blobs_under(&digest) {
+                held.open(&blobs);
+            }
+        }
+    }
+
+    /// Checks that everything `manifest` names is stored, and what its
+    /// origin names, as `reader` may read it.
+    fn check_complete(&self, manifest: &Manifest, reader: &Asker) -> Result<(), Fault> {
+        let mut missing = Vec::new();
+        for f in manifest.files() {
+            match self.store.size(&f.digest).map_err(storage)? {
+                Some(size) if size == f.size => {}
+                Some(size) => missing.push(format!(
+                    "{} ({}: {size} bytes stored, {} claimed)",
+                    f.digest, f.path, f.size
+                )),
+                None => missing.push(format!("{} ({})", f.digest, f.path)),
+            }
+        }
+        let files_missing = missing.len();
+        if let Some(origin) = manifest.origin() {
+            self.check_origin(manifest, origin, reader, &mut missing)?;
+        }
+        if !missing.is_empty() {
+            let detail = if missing.len() == files_missing {
+                format!(
+                    "{} of {} files not stored: {}",
+                    missing.len(),
+                    manifest.files().len(),
+                    bounded(&missing)
+                )
+            } else {
+                format!(
+                    "{} blobs not stored ({} of {} files): {}",
+                    missing.len(),
+                    files_missing,
+                    manifest.files().len(),
+                    bounded(&missing)
+                )
+            };
+            return Err(Fault::new(Code::MissingBlobs, detail));
+        }
+        Ok(())
+    }
+
     /// Checks what a manifest's origin names (contract §2.1): its blobs are
     /// stored, and for a patch, that `base` is a published version of the
-    /// same kind and name, and that the patch record reads, names the same
+    /// same kind and name that `reader` may read, and that the patch record reads, names the same
     /// base, and has its own blobs stored. A missing blob is added to
     /// `missing`; anything else wrong is `bad_manifest`.
     fn check_origin(
         &self,
         manifest: &Manifest,
         origin: &Origin,
+        reader: &Asker,
         missing: &mut Vec<String>,
     ) -> Result<(), Fault> {
         let bad = |detail: String| Fault::new(Code::BadManifest, detail);
@@ -341,7 +511,7 @@ impl Depot {
                 manifest.name()
             ))
         };
-        let base_manifest = match self.published(base) {
+        let base_manifest = match self.published(base, reader) {
             Ok(m) => m,
             Err(f) if f.code == Code::NotFound => return Err(not_published()),
             Err(f) => return Err(f),
@@ -389,14 +559,25 @@ impl Depot {
         Ok(())
     }
 
-    fn set_channel(&self, args: Value) -> Result<SetChannelReply, Fault> {
+    /// Points a channel at a version. At a candidate, that keeps it, which
+    /// is an owner's to do: everyone may read it from then on.
+    fn set_channel(&self, asker: &Asker, args: Value) -> Result<SetChannelReply, Fault> {
         let args: SetChannelArgs = parse(args, Code::BadName)?;
         let mut index = self.index();
         let entry = index
             .entry(args.kind.as_str(), args.name.as_str())
+            .filter(|e| shows(asker, e))
             .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
-        if entry.version(args.version.as_str()).is_none() {
-            return Err(not_found(format!("version {}", args.version)));
+        let version = entry
+            .version(args.version.as_str())
+            .filter(|v| asker.reads(v.held_for.as_deref()))
+            .ok_or_else(|| not_found(format!("version {}", args.version)))?;
+        let candidate = version.held_for.is_some().then(|| version.digest.clone());
+        if candidate.is_some() && *asker != Asker::Owner {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                format!("{} is a candidate, which only an owner keeps", args.version),
+            ));
         }
         let current = entry.channels.get(args.channel.as_str());
         let seq = current.map_or(0, |c| c.seq);
@@ -409,6 +590,11 @@ impl Depot {
                 format!("channel {} is at {seq}, not {expect}", args.channel),
             ));
         }
+        // Read before the move, which cannot be taken back if this fails.
+        let kept = match &candidate {
+            Some(digest) => self.blobs_under(digest)?,
+            None => BTreeSet::new(),
+        };
         index
             .append(Record::Channel {
                 kind: args.kind.to_string(),
@@ -418,6 +604,7 @@ impl Depot {
                 seq: seq + 1,
             })
             .map_err(storage)?;
+        self.held().open(&kept);
         Ok(SetChannelReply {
             previous,
             seq: seq + 1,
@@ -434,6 +621,9 @@ impl Depot {
     /// Each file is placed whole or not at all, but a delivery as a whole is
     /// not: a failure partway leaves the files placed so far, and delivering
     /// again places the rest.
+    ///
+    /// A candidate is not delivered, whoever asks: the share is read by
+    /// everyone who reaches it.
     fn deliver(&self, args: Value) -> Result<DeliverReply, Fault> {
         let args: DeliverArgs = parse(args, Code::BadName)?;
         args.check()?;
@@ -533,7 +723,7 @@ impl Depot {
                     ),
                 ));
             }
-            let m = self.published(&digest)?;
+            let m = self.published(&digest, &Asker::Anyone)?;
             if !(m.files().is_empty() && !m.deps().is_empty()) {
                 out.push(m);
                 continue;
@@ -544,6 +734,7 @@ impl Depot {
                 let member = index
                     .entry(dep.kind.as_str(), dep.name.as_str())
                     .and_then(|e| e.version(&dep.req))
+                    .filter(|v| v.held_for.is_none())
                     .ok_or_else(|| {
                         not_found(format!(
                             "the list {} {} {} names {} {} {:?}, which is not published",
@@ -562,7 +753,8 @@ impl Depot {
         Ok(out)
     }
 
-    /// The published manifest whose digest is `digest`. A blob that is not a
+    /// The published manifest whose digest is `digest`, if `reader` may read
+    /// it. A blob that is not a
     /// manifest, or a manifest the index does not name as a version, is
     /// `not_found`; a stored blob that no longer hashes to its name is
     /// `digest_mismatch`.
@@ -570,7 +762,7 @@ impl Depot {
     /// The digest is the caller's, so it may name any blob in the store, a
     /// mod of many GiB included. A blob over [`MAX_MANIFEST`] cannot be a
     /// manifest and is refused by its size, without being read.
-    fn published(&self, digest: &Digest) -> Result<Manifest, Fault> {
+    fn published(&self, digest: &Digest, reader: &Asker) -> Result<Manifest, Fault> {
         let none = || not_found(format!("no published manifest {digest}"));
         match self.store.size(digest).map_err(storage)? {
             Some(size) if size <= MAX_MANIFEST as u64 => {}
@@ -593,28 +785,33 @@ impl Depot {
             .index()
             .entry(m.kind().as_str(), m.name().as_str())
             .and_then(|e| e.version(m.version().as_str()))
-            .is_some_and(|v| v.digest == *digest);
+            .is_some_and(|v| v.digest == *digest && reader.reads(v.held_for.as_deref()));
         if !named || m.digest() != digest {
             return Err(none());
         }
         Ok(m)
     }
 
-    /// Decides whether to accept an `open`, and how to run it if so.
+    /// Decides whether to accept an `open` made for `asker`, and how to run
+    /// it if so.
     pub fn accept(
         self: &Arc<Self>,
+        asker: &Asker,
         method: &str,
         args: Value,
     ) -> Result<Result<Opened, Fault>, AppError> {
         Ok(match method {
-            methods::GET => self.accept_get(args).map(Opened::Get),
+            methods::GET => self.accept_get(asker, args).map(Opened::Get),
             methods::PUT => self.accept_put(args).map(Opened::Put),
             other => return Err(AppError::NoSuchMethod(other.to_owned())),
         })
     }
 
-    fn accept_get(&self, args: Value) -> Result<Get, Fault> {
+    fn accept_get(&self, asker: &Asker, args: Value) -> Result<Get, Fault> {
         let args: GetArgs = parse(args, Code::BadName)?;
+        if !self.held().readable(&args.digest, asker) {
+            return Err(not_found(format!("blob {}", args.digest)));
+        }
         let mut file = match File::open(self.store.path(&args.digest)) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -795,15 +992,16 @@ pub struct DepotService(pub Arc<Depot>);
 impl Service for DepotService {
     fn call(
         self: Arc<Self>,
-        _caller: Caller,
+        caller: Caller,
         method: String,
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
             let depot = self.0.clone();
+            let (asker, method, args) = asked(&caller, method, args)?;
             // The index syncs its log on every change, and manifests are read
             // from disk: blocking work, kept off the async threads.
-            tokio::task::spawn_blocking(move || depot.call(&method, args))
+            tokio::task::spawn_blocking(move || depot.call(&asker, &method, args))
                 .await
                 .map_err(|e| {
                     AppError::Failed(Fault::new(Code::Storage, e.to_string()).to_string())
@@ -814,13 +1012,14 @@ impl Service for DepotService {
 
     fn accept_open(
         self: Arc<Self>,
-        _caller: Caller,
+        caller: Caller,
         method: String,
         args: Value,
     ) -> BoxFuture<'static, Result<OpenHandler, AppError>> {
         Box::pin(async move {
             let depot = self.0.clone();
-            let opened = tokio::task::spawn_blocking(move || depot.accept(&method, args))
+            let (asker, method, args) = asked(&caller, method, args)?;
+            let opened = tokio::task::spawn_blocking(move || depot.accept(&asker, &method, args))
                 .await
                 .map_err(|e| {
                     AppError::Failed(Fault::new(Code::Storage, e.to_string()).to_string())
@@ -838,6 +1037,66 @@ impl Service for DepotService {
             .map(|m| (*m).to_owned())
             .collect()
     }
+}
+
+/// Who a request is for, and what it asks. A facade's says both itself
+/// ([`methods::ON_BEHALF`]); one from a peer that is not this depot's facade
+/// is answered, but as for [`Asker::Anyone`], since anyone can claim to ask
+/// for an owner.
+fn asked(caller: &Caller, method: String, args: Value) -> Result<(Asker, String, Value), AppError> {
+    if method != methods::ON_BEHALF {
+        return Ok((Asker::of(caller), method, args));
+    }
+    let on: OnBehalf = args
+        .deserialized()
+        .map_err(|e| AppError::BadArgs(format!("{}: {e}", methods::ON_BEHALF)))?;
+    let asker = if asker::is_facade(caller) {
+        Asker::of(&Caller {
+            origin: caller.origin,
+            claims: on.claims,
+        })
+    } else {
+        Asker::Anyone
+    };
+    Ok((asker, on.method, on.args))
+}
+
+/// The versions of `entry` that `asker` may read.
+fn readable<'a>(asker: &Asker, entry: &'a Entry) -> impl Iterator<Item = &'a VersionRec> {
+    entry
+        .versions
+        .iter()
+        .filter(|v| asker.reads(v.held_for.as_deref()))
+}
+
+/// Whether `asker` may know that `entry` is there at all.
+fn shows(asker: &Asker, entry: &Entry) -> bool {
+    readable(asker, entry).next().is_some()
+}
+
+fn versions_in(index: &Index) -> impl Iterator<Item = &VersionRec> {
+    index
+        .kinds()
+        .values()
+        .flat_map(|names| names.values())
+        .flat_map(|entry| &entry.versions)
+}
+
+/// The manifests of the versions everyone may read.
+fn open_versions(index: &Index) -> Vec<Digest> {
+    versions_in(index)
+        .filter(|v| v.held_for.is_none())
+        .map(|v| v.digest.clone())
+        .collect()
+}
+
+/// The version is a candidate's already. Its digest is not said, as
+/// [`methods::conflict`] would say it.
+fn taken(version: &str) -> Fault {
+    Fault::new(
+        Code::Conflict,
+        format!("{version} is a candidate's already"),
+    )
 }
 
 /// Reads a request's arguments. A refusal from a checked type keeps its own

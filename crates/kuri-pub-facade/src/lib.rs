@@ -22,6 +22,11 @@
 //! # drop(node); Ok(()) }
 //! ```
 //!
+//! It passes on with each request who asked it: the claims its own gateway
+//! vouched for ([`methods::ON_BEHALF`]). The depot takes its word for them
+//! only if it paired the facade as [`methods::FACADE`]; otherwise it answers
+//! as for someone it knows nothing of, who is shown no candidate.
+//!
 //! Until it is handed its depot, and whenever the depot is out of reach, the
 //! facade answers `storage`. It needs to be handed the depot once: Kuri Link's
 //! client dials the depot again by itself before a request that finds the
@@ -49,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use kuri_link::{
     AppError, BoxFuture, CallError, Caller, Client, Duplex, FaultCode, OpenHandler, Service, Value,
 };
-use kuri_pub::methods;
+use kuri_pub::methods::{self, OnBehalf};
 use kuri_pub::{Code, Fault};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -87,10 +92,27 @@ impl Facade {
     }
 }
 
+/// The arguments that ask the depot for `method` on behalf of `caller`.
+fn on_behalf(caller: Caller, method: &str, args: &Value) -> Result<Value, AppError> {
+    Value::serialized(&OnBehalf {
+        claims: caller.claims,
+        method: method.to_owned(),
+        args: args.clone(),
+    })
+    .map_err(|e| storage(format!("passing a request on: {e}")))
+}
+
+/// Whether the depot is from before candidates and cannot be told who asks.
+/// It holds none, so it can be asked without.
+fn cannot_be_told(e: &CallError) -> bool {
+    matches!(e, CallError::Fault(f)
+        if f.code == FaultCode::NoSuchMethod && f.message == methods::ON_BEHALF)
+}
+
 impl Service for Facade {
     fn call(
         self: Arc<Self>,
-        _caller: Caller,
+        caller: Caller,
         method: String,
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
@@ -100,13 +122,19 @@ impl Service for Facade {
             if !methods::CALLS.contains(&method.as_str()) {
                 return Err(AppError::NoSuchMethod(method));
             }
-            self.depot()?.call(&method, args).await.map_err(passed_on)
+            let depot = self.depot()?;
+            let told = on_behalf(caller, &method, &args)?;
+            let reply = match depot.call(methods::ON_BEHALF, told).await {
+                Err(e) if cannot_be_told(&e) => depot.call(&method, args).await,
+                reply => reply,
+            };
+            reply.map_err(passed_on)
         })
     }
 
     fn accept_open(
         self: Arc<Self>,
-        _caller: Caller,
+        caller: Caller,
         method: String,
         args: Value,
     ) -> BoxFuture<'static, Result<OpenHandler, AppError>> {
@@ -116,7 +144,13 @@ impl Service for Facade {
             }
             // The depot accepts or refuses first, so its refusal reaches the
             // client as the fault it is, before any stream is committed.
-            let depot = self.depot()?.open(&method, args).await.map_err(passed_on)?;
+            let depot = self.depot()?;
+            let told = on_behalf(caller, &method, &args)?;
+            let depot = match depot.open(methods::ON_BEHALF, told).await {
+                Err(e) if cannot_be_told(&e) => depot.open(&method, args).await,
+                opened => opened,
+            }
+            .map_err(passed_on)?;
             let run: OpenHandler = Box::new(move |client| Box::pin(splice(client, depot)));
             Ok(run)
         })

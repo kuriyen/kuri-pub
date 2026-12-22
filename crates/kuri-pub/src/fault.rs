@@ -54,6 +54,8 @@ pub enum Code {
     /// has no place in the library.
     NoPerson,
     /// From `pub-drive`: the person may read the place and not change it.
+    /// From a depot: only an owner keeps a candidate, and only the home's
+    /// builder offers one.
     ReadOnly,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.

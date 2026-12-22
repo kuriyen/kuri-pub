@@ -47,6 +47,9 @@ pub const MANIFEST: &str = "manifest";
 pub const HAS: &str = "has";
 /// `call`: records a version.
 pub const PUBLISH: &str = "publish";
+/// `call`: records a candidate, a version only the person it was made for
+/// and the owners may read until an owner keeps it.
+pub const OFFER: &str = "offer";
 /// `call`: moves a channel.
 pub const SET_CHANNEL: &str = "set_channel";
 /// `call`: copies versions into the depot's share.
@@ -57,18 +60,27 @@ pub const GET: &str = "get";
 pub const PUT: &str = "put";
 
 /// The methods a client `call`s.
-pub const CALLS: [&str; 8] = [
+pub const CALLS: [&str; 9] = [
     KINDS,
     LIST,
     VERSIONS,
     MANIFEST,
     HAS,
     PUBLISH,
+    OFFER,
     SET_CHANNEL,
     DELIVER,
 ];
 /// The methods a client `open`s a stream to.
 pub const OPENS: [&str; 2] = [GET, PUT];
+
+/// `call` and `open`: another method, asked by a facade for whoever asked
+/// the facade; see [`OnBehalf`]. Between a facade and its depot only: a
+/// facade does not answer it.
+pub const ON_BEHALF: &str = "on_behalf";
+
+/// The name a depot pairs its facade as, among the services.
+pub const FACADE: &str = "facade";
 
 /// The methods that change nothing.
 pub const READ_METHODS: [&str; 6] = [KINDS, LIST, VERSIONS, MANIFEST, HAS, GET];
@@ -177,6 +189,10 @@ pub struct VersionItem {
     pub manifest: ReportedDigest,
     /// When the depot recorded it, in milliseconds since the Unix epoch.
     pub published: u64,
+    /// Whom it was made for, while it is a candidate; absent on a version
+    /// everyone may read. See [`OfferArgs`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<String>,
 }
 
 /// A page of `versions`, in the order they were published.
@@ -285,6 +301,36 @@ pub struct PublishReply {
 /// wrong from a real conflict.
 pub fn conflict(stored: &Digest) -> Fault {
     Fault::new(Code::Conflict, format!("stored {stored}"))
+}
+
+/// Arguments of `offer`, which records a candidate: a version made for one
+/// person, which only they and the owners may read. To anyone else it, its
+/// manifest and every blob that belongs to candidates alone are `not_found`,
+/// as what does not exist is.
+///
+/// An owner keeps it by pointing a channel at it, and from then on it is a
+/// version like any other, for good. So a channel never points at a
+/// candidate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfferArgs {
+    /// The manifest, checked as `publish` checks one.
+    pub manifest: Value,
+    /// Whom it was made for: a person's name in this home.
+    pub person: String,
+}
+
+/// Arguments of `on_behalf`: what a facade passes on, and for whom.
+///
+/// A depot reads `claims` only from a peer it paired as [`FACADE`]. From any
+/// other it answers as for someone it knows nothing of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnBehalf {
+    /// The claims the facade's gateway vouched for.
+    pub claims: Value,
+    /// The method asked for.
+    pub method: String,
+    /// Its arguments, as they came.
+    pub args: Value,
 }
 
 /// Arguments of `set_channel`.

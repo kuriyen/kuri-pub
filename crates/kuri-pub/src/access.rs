@@ -54,7 +54,7 @@ const fn method(name: &'static str, kind: MethodKind, services: &'static [&'stat
     }
 }
 
-use MethodKind::{Member, Owner, Read};
+use MethodKind::{Member, Owner, Read, Service};
 
 const READERS: &[&str] = &[FOLLOWER, BUILDER, TOOLS];
 const WRITERS: &[&str] = &[BUILDER, TOOLS];
@@ -69,6 +69,7 @@ pub const PUB: &[Method] = &[
     method(methods::GET, Read, READERS),
     method(methods::PUT, Owner, WRITERS),
     method(methods::PUBLISH, Owner, WRITERS),
+    method(methods::OFFER, Service, &[BUILDER]),
     method(methods::SET_CHANNEL, Owner, WRITERS),
     method(methods::DELIVER, Owner, &[TOOLS]),
 ];

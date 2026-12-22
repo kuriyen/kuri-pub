@@ -21,9 +21,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod asker;
 pub mod depot;
+mod held;
 pub mod index;
 pub mod share;
 pub mod store;
 
+pub use asker::Asker;
 pub use depot::{Depot, DepotService, Settings};

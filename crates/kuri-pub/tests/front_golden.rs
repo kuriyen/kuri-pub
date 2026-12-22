@@ -103,11 +103,13 @@ fn versions() {
                     version: "1.0".into(),
                     manifest: digest("camera 1.0").into(),
                     published: 1_764_547_200_000,
+                    held_for: None,
                 },
                 VersionItem {
                     version: "1.1".into(),
                     manifest: digest("camera 1.1").into(),
                     published: 1_764_633_600_123,
+                    held_for: None,
                 },
             ],
             next: None,

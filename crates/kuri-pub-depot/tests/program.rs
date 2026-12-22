@@ -234,3 +234,43 @@ async fn a_depot_that_has_paired_prints_no_ticket_unless_asked() {
     paired.shutdown().await;
     stranger.shutdown().await;
 }
+
+/// Which ticket paired a peer decides whether the depot takes its word for
+/// who asks: an offer said to be the builder's gets as far as its manifest,
+/// which is none, or no further than who asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_peer_paired_as_the_facade_is_believed() {
+    use kuri_pub::methods::{self, OnBehalf};
+    let dir = tempfile::tempdir().unwrap();
+    let at = free_loopback();
+    let text = |s: &str| Value::Text(s.into());
+    let offer = Value::serialized(&OnBehalf {
+        claims: Value::Map(vec![
+            (text("service"), text("builder")),
+            (text("role"), text("service")),
+        ]),
+        method: methods::OFFER.into(),
+        args: Value::Map(Vec::new()),
+    })
+    .unwrap();
+    for (flag, code) in [
+        ("--pair-facade", kuri_pub::Code::BadManifest),
+        ("--pair", kuri_pub::Code::ReadOnly),
+    ] {
+        let depot = listening(dir.path(), at, &[flag]);
+        let ticket = depot.ticket();
+        let peer = device().await;
+        let addr = peer.pair(&ticket).await.expect("the peer pairs");
+        kinds(&peer, &addr).await.expect("the peer is served");
+        let client = peer.connect(addr, kuri_pub::APP).await.unwrap();
+        let answer = client.call(methods::ON_BEHALF, offer.clone()).await;
+        match answer.unwrap_err() {
+            CallError::Fault(f) => {
+                assert_eq!(kuri_pub::Fault::parse(&f.message).code, code, "{flag}: {f}")
+            }
+            other => panic!("{flag}: {other}"),
+        }
+        drop(depot);
+        peer.shutdown().await;
+    }
+}

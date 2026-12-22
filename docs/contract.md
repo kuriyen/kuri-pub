@@ -144,7 +144,7 @@ read a patch record, which is small, to check what it names (below).
 
 ## 3. Methods of app `pub`
 
-Every caller reaching the depot has been admitted by the home's gateway. The first release makes no further distinction. A facade may stand between the gateway and the depot: it answers each method by asking the depot the same thing and returns the answer, faults included, so a client cannot tell the two apart, except as §4 says of `storage` and the `open` notes say of a broken stream. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `get`.
+Every caller reaching the depot has been admitted by the home's gateway. The depot makes one distinction among them: who may read a candidate (§3.1). A facade may stand between the gateway and the depot: it answers each method by asking the depot the same thing and returns the answer, faults included, so a client cannot tell the two apart, except as §4 says of `storage` and the `open` notes say of a broken stream. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `get`.
 
 ### `call`
 
@@ -152,11 +152,12 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 |---|---|---|---|
 | `kinds` | `{}` | `[{kind, names: uint}]`, bytewise order | — |
 | `list` | `{kind, after?: name, limit?: uint}` | `{items: [{name, versions: uint, channels: {channel → {version, seq}}}], next?: name}`, bytewise order | `bad_name` |
-| `versions` | `{kind, name, after?: version, limit?: uint}` | `{items: [{version, manifest: Digest, published: time}], next?: version}`, publish order | `bad_name`, `not_found` |
+| `versions` | `{kind, name, after?: version, limit?: uint}` | `{items: [{version, manifest: Digest, published: time, held_for?: person}], next?: version}`, publish order; `held_for` on a candidate alone (§3.1) | `bad_name`, `not_found` |
 | `manifest` | `{kind, name, version}` **or** `{kind, name, channel}` | `{version, digest: Digest, manifest, seq?: uint}`; `seq` present when asked by channel | `bad_name`, `not_found` |
 | `has` | `{digests: [Digest]}` (≤ 1024) | `[bool]`, same order | `unsupported_alg`, `too_large` |
 | `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg`, `digest_mismatch`, `storage` |
-| `set_channel` | `{kind, name, channel, version, expect?: uint}` | `{previous: version or null, seq: uint}` | `bad_name`, `not_found` (version), `channel_moved` |
+| `offer` | `{manifest, person: text}` | as `publish` | as `publish`, `bad_name` (person), `read_only` |
+| `set_channel` | `{kind, name, channel, version, expect?: uint}` | `{previous: version or null, seq: uint}` | `bad_name`, `not_found` (version), `channel_moved`, `read_only` |
 | `deliver` | `{manifests: [Digest] (1 to 1024), layout?: "tree" or "flat"}` | `{items: [{kind, name, version, manifest: Digest, dir: text, files: uint, copied: uint, bytes: uint}]}`, in the order reached | `bad_name`, `not_found`, `conflict`, `too_large`, `digest_mismatch`, `storage`, `no_share` |
 
 - In the Returns column, `kind`, `name`, `version` and `channel` are text read as written, and a `Digest` is read whatever its `alg` (see the top of this document).
@@ -184,13 +185,27 @@ Every caller reaching the depot has been admitted by the home's gateway. The fir
 - Size cap per blob: a depot setting, default 64 GiB (`too_large`).
 - Through a facade, a stream that fails on one side ends early on the other instead of failing. A `put` then fails its size or digest check at the depot. A `get` reply carries no length, and a stream cut short ends as any other does, so its client learns that it is short in one of two ways only: it holds fewer bytes than the `size` its manifest lists for the file, or, where it knows no size, the digest over what came does not match. It then asks again with `offset` where it stopped; an answer with no bytes at all says the file it holds is whole, and wrong.
 
+### 3.1 Candidates (revision 2.4, proposed)
+
+A **candidate** is a version made for one person, who asked for a change. It is recorded with `offer`, and it is held: only that person and the home's owners may read it, until an owner keeps it. The home's builder reads every candidate, since it makes them.
+
+- **Who asks** is what the gateway's claims say (setup.md, "The household"): `person`, and `owner` with `household` for an owner; `service` for the builder. A claim that is missing is read as the narrowest it could be. Nothing in the arguments says who asks.
+- **To anyone else a candidate does not exist.** `kinds`, `list` and `versions` leave it out, counts included. `manifest`, `get`, and `versions` paging after it answer `not_found`, in the words they use for what was never published. `has` answers `false`.
+- **What is held** is the manifest and every blob that candidates alone lead to: files, source, patch record, diff and log. A blob that a version everyone may read leads to as well, of whatever name, is everyone's. A blob put but not yet offered is not held: whoever knows its digest can read it, and only the one who put it does.
+- **Keeping it** is pointing a channel at it with `set_channel`, which for a candidate is an owner's alone (`read_only` to the person it is for and to the builder). From then on it is a version like any other, and stays one if the channel moves back. So a channel never points at a candidate.
+- **`offer`** is the builder's alone (`read_only` to anyone else). It checks what `publish` checks. A patch's `base` must be a version everyone may read or a candidate of the same person, since a patched version carries its base's source. The same manifest for the same person again answers `created: false`; any other use of a version already taken is `conflict`. A depot from before candidates has no `offer`, so it never takes one for a version everyone may read.
+- `publish` refuses a version that a candidate has (`conflict`), and a patch whose `base` is a candidate (`bad_manifest`).
+- `deliver` refuses a candidate, whoever asks (`not_found`): the share is read by everyone who reaches it.
+
+**Through a facade.** The depot does not see the gateway's claims, so the facade passes them on: it asks for each method as `on_behalf`, `{claims, method, args}`, by `call` or `open` as the method itself is asked. The depot believes the claims only from the peer it paired as the service `facade`. From any other peer it answers the method as for someone unknown, who reads no candidate. A facade does not answer `on_behalf` itself. Where the depot has no such method, being older, the facade asks for the method alone.
+
 ## 4. Faults
 
 Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's message is always `<code>: <detail>`. `code` comes from the list below, is snake_case and stable; `detail` is for people. The contract crate exports the codes as an enum with an `Unknown(String)` arm and a parser.
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
-The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive `read_only`; library.md and drive.md say what they mean. The crate's enum has them too, so one parser reads both apps' faults.
+The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The crate's enum has them too, so one parser reads both apps' faults.
 
 A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 
