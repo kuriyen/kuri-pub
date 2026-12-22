@@ -14,6 +14,7 @@ pub mod household;
 pub mod link;
 pub mod local;
 pub mod log;
+pub mod page;
 pub mod program;
 pub mod runner;
 pub mod service;
