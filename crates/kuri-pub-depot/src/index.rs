@@ -243,6 +243,13 @@ impl Index {
         let mut payload = Vec::new();
         ciborium::into_writer(&record, &mut payload)
             .map_err(|e| io::Error::other(format!("encoding a record: {e}")))?;
+        // A longer one would be read back as damage, and close the index.
+        if payload.len() > MAX_RECORD as usize {
+            return Err(io::Error::other(format!(
+                "a record of {} bytes, over the cap of {MAX_RECORD}",
+                payload.len()
+            )));
+        }
         let mut frame = Vec::with_capacity(8 + payload.len());
         frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         frame.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
@@ -705,6 +712,20 @@ mod tests {
         drop(index);
         let index = Index::open(dir.path()).unwrap();
         assert_eq!(index.entry("app", "x").unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn a_record_over_the_limit_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = Index::open(dir.path()).unwrap();
+        let long = publish(&"y".repeat(MAX_RECORD as usize), "1");
+        let e = index.append(long).unwrap_err();
+        assert!(e.to_string().contains("over the cap"), "{e}");
+        assert!(index.kinds().is_empty());
+        index.append(publish("x", "1")).unwrap();
+        drop(index);
+        let index = Index::open(dir.path()).unwrap();
+        assert_eq!(index.kinds()["app"].len(), 1);
     }
 
     #[test]
