@@ -32,6 +32,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use kuri_pub::Digest;
+use kuri_pub::told::Told;
 use serde::{Deserialize, Serialize};
 
 use crate::store::sync_dir;
@@ -77,6 +78,10 @@ pub enum Record {
         published: u64,
         /// Whom it was made for.
         person: String,
+        /// What they had told their assistant for it. Of a candidate only:
+        /// it is dropped with the hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told: Option<Told>,
     },
     /// A channel moved. A candidate it points at is one no longer.
     Channel {
@@ -104,6 +109,8 @@ pub struct VersionRec {
     pub published: u64,
     /// Whom it is held for, while it is a candidate.
     pub held_for: Option<String>,
+    /// What they had told their assistant for it, while it is one.
+    pub told: Option<Told>,
 }
 
 /// Where a channel points.
@@ -318,6 +325,7 @@ impl Index {
                             digest,
                             published: v.published,
                             person,
+                            told: v.told.clone(),
                         },
                     });
                 }
@@ -359,7 +367,16 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             version,
             digest,
             published,
-        } => add(kinds, kind, name, version, digest, *published, None),
+        } => {
+            let version = VersionRec {
+                version: version.clone(),
+                digest: digest.clone(),
+                published: *published,
+                held_for: None,
+                told: None,
+            };
+            add(kinds, kind, name, version);
+        }
         Record::Offer {
             kind,
             name,
@@ -367,7 +384,17 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             digest,
             published,
             person,
-        } => add(kinds, kind, name, version, digest, *published, Some(person)),
+            told,
+        } => {
+            let version = VersionRec {
+                version: version.clone(),
+                digest: digest.clone(),
+                published: *published,
+                held_for: Some(person.clone()),
+                told: told.clone(),
+            };
+            add(kinds, kind, name, version);
+        }
         Record::Channel {
             kind,
             name,
@@ -384,6 +411,7 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             // was kept, and stays so when the channel moves on.
             if let Some(at) = entry.position(version) {
                 entry.versions[at].held_for = None;
+                entry.versions[at].told = None;
             }
             let current = entry.channels.get(channel).map_or(0, |c| c.seq);
             if *seq > current {
@@ -401,32 +429,19 @@ fn apply(kinds: &mut Kinds, record: &Record) {
 
 /// Adds a version, unless the name has it: what it is by now, kept or not,
 /// is then for the records after the first to say.
-fn add(
-    kinds: &mut Kinds,
-    kind: &str,
-    name: &str,
-    version: &str,
-    digest: &Digest,
-    published: u64,
-    held_for: Option<&String>,
-) {
+fn add(kinds: &mut Kinds, kind: &str, name: &str, version: VersionRec) {
     let entry = kinds
         .entry(kind.to_owned())
         .or_default()
         .entry(name.to_owned())
         .or_default();
-    if entry.by_version.contains_key(version) {
+    if entry.by_version.contains_key(&version.version) {
         return;
     }
     entry
         .by_version
-        .insert(version.to_owned(), entry.versions.len());
-    entry.versions.push(VersionRec {
-        version: version.to_owned(),
-        digest: digest.clone(),
-        published,
-        held_for: held_for.cloned(),
-    });
+        .insert(version.version.clone(), entry.versions.len());
+    entry.versions.push(version);
 }
 
 /// Reads the log's records, and the length of the part that holds whole,
@@ -533,6 +548,14 @@ mod tests {
         assert_eq!(e.channels["stable"].seq, 1);
     }
 
+    fn told(what: &str) -> Told {
+        Told {
+            text: format!("words for {what}"),
+            at: 1,
+            cut: false,
+        }
+    }
+
     #[test]
     fn a_candidate_is_held_until_a_channel_points_at_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -544,9 +567,15 @@ mod tests {
             digest: Digest::sha256(version.as_bytes()),
             published: 1,
             person: "bo".into(),
+            told: Some(told(version)),
         };
         let held = |index: &Index| -> Vec<Option<String>> {
             let e = index.entry("app", "x").unwrap();
+            for v in &e.versions {
+                // Bo's words go where the hold goes.
+                let words = v.held_for.as_ref().map(|_| told(&v.version));
+                assert_eq!(v.told, words);
+            }
             e.versions.iter().map(|v| v.held_for.clone()).collect()
         };
         let bo = || Some("bo".to_owned());

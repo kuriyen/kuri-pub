@@ -25,6 +25,7 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | `call linking` | `{}` | how that question stands |
 | `call stop_linking` | `{}` | takes it back if it waits still, and says how it stands then |
 | `call forget` | `{person, number}` | setup's, and no device's (setup.md): drops the person's link and the question they asked |
+| `call told` | `{person}` | the builder's, and no device's (builder.md, "What the person said"): `{told?: {text, at, cut?}}`, what the person said that the assistant is at work on now. Absent when it is at work on nothing, or began by itself |
 
 `follow` answers with a CBOR sequence (RFC 8742) of maps of one key, at most 64 KiB each:
 
@@ -69,7 +70,7 @@ An owner has an assistant here once the account it belongs to agreed. They ask o
 | `linked` | `account` | they agreed: `follow` has the conversation now |
 | `ended` | `how`, `why` | it is over without that; `why` is a sentence for the person |
 
-`how` is `refused`, `expired`, `taken` when the account's assistant is another person's here, `no_assistant` when the account has none, `unreachable` when nobody could be asked, and else `failed`. A reader takes a `state` or a `how` it does not know as one more way of not being linked.
+`how` is `refused`, `expired`, `taken` when another link is in the way, as when the account's assistant is another person's here or this person's is another account's, `no_assistant` when the account has none, `unreachable` when nobody could be asked, and else `failed`. A reader takes a `state` or a `how` it does not know as one more way of not being linked.
 
 - **The question is the bridge's to hold.** Who answers on the phone they asked with leaves the page to do so, and its connection ends. So a question outlasts the page, and is over when it is answered, when it lapses, or with `stop_linking`. A page that comes back asks `linking`. While it shows a question it asks every few seconds.
 - **`link` asks nobody twice.** While a question of that person waits, it answers with that one, from whichever of their devices.

@@ -19,6 +19,7 @@ use kuri_pub::tinker::{
     self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, LinkArgs, MAX_TEXT, STILL_SECS, SayArgs,
     StopArgs, Welcome,
 };
+use kuri_pub::told::{OfPerson, TOLD, ToldReply};
 use kuri_pub::{Code, Fault};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -122,23 +123,30 @@ impl Bridge {
     }
 
     /// Where `person`'s own conversation is.
-    fn host(&self, person: &Person) -> Result<Host, Fault> {
+    fn host(&self, person: &str) -> Result<Host, Fault> {
         let host = match &self.assistants {
-            Assistants::Linked(links) => links.host(person.as_str()),
-            Assistants::Written(hosts) => hosts.get(person.as_str()).cloned(),
+            Assistants::Linked(links) => links.host(person),
+            Assistants::Written(hosts) => hosts.get(person).cloned(),
         };
         host.ok_or_else(|| Fault::new(Code::NotLinked, format!("{person} has no assistant here")))
     }
 
-    /// What setup asks: to keep nothing more of a person.
-    async fn forget(&self, caller: &Caller, args: Value) -> Result<Value, Fault> {
-        let method = Method::of(access::TINKER, FORGET);
+    /// What another service of the home asks, of a person it names: setup,
+    /// to keep nothing more of them, and the builder, what they told the
+    /// assistant that it is at work on now.
+    async fn serve(&self, caller: &Caller, method: &str, args: Value) -> Result<Value, Fault> {
+        let serves = Method::of(access::TINKER, method);
         let service = caller.service();
-        if !service.is_some_and(|s| method.is_some_and(|m| m.serves(s.as_str()))) {
-            let why = "only the home's setup asks this";
+        if !service.is_some_and(|s| serves.is_some_and(|m| m.serves(s.as_str()))) {
+            let why = "a service of the home asks this, and no one else";
             return Err(Fault::new(Code::ReadOnly, why));
         }
-        let ForgetArgs { person, number } = read(FORGET, args)?;
+        if method == TOLD {
+            let OfPerson { person } = read(method, args)?;
+            let told = self.host(&person)?.told().await?;
+            return encoded(&ToldReply { told });
+        }
+        let ForgetArgs { person, number } = read(method, args)?;
         if let Assistants::Linked(links) = &self.assistants {
             links.forget(&person, number).await?;
         }
@@ -146,8 +154,8 @@ impl Bridge {
     }
 
     async fn answer(&self, caller: &Caller, method: &str, args: Value) -> Result<Value, Fault> {
-        if method == FORGET {
-            return self.forget(caller, args).await;
+        if [FORGET, TOLD].contains(&method) {
+            return self.serve(caller, method, args).await;
         }
         let person = Bridge::person(caller)?;
         if let (Assistants::Linked(links), true) = (&self.assistants, LINKS.contains(&method)) {
@@ -159,7 +167,7 @@ impl Bridge {
                 _ => links.take_back(person),
             });
         }
-        let host = self.host(&person)?;
+        let host = self.host(person.as_str())?;
         match method {
             tinker::SAY => {
                 let SayArgs { text } = read(method, args)?;
@@ -189,7 +197,7 @@ impl Bridge {
 
     async fn follow(&self, caller: &Caller, args: Value) -> Result<Following, Fault> {
         let person = Bridge::person(caller)?;
-        let host = self.host(&person)?;
+        let host = self.host(person.as_str())?;
         let args: FollowArgs = read(tinker::FOLLOW, args)?;
         if let Some(log) = &args.log {
             short("log", log)?;

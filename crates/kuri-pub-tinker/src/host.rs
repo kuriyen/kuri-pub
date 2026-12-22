@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use kuri_link::Value;
 use kuri_pub::tinker::{AnswerArgs, Event, FollowArgs, MAX_TEXT, Said, StopArgs, Welcome};
+use kuri_pub::told::Told;
 use kuri_pub::{Code, Fault};
 use serde_json::{Map, Value as Json, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -414,6 +415,39 @@ impl Host {
         // the reader to forget.
         welcome.missed = welcome.missed.max(missed);
         Ok((welcome, Events { lines, _to: to }))
+    }
+
+    /// What the person told the assistant that it is at work on now, if it
+    /// is at work on something they said.
+    pub async fn told(&self) -> Result<Option<Told>, Fault> {
+        let (welcome, mut events) = self.follow(&FollowArgs::default()).await?;
+        soon(async {
+            let (mut told, mut n) = (None, 0);
+            while n < welcome.last {
+                let event = events.next().await?;
+                let event = event.ok_or_else(|| broken("less than it has"))?;
+                n = event.n;
+                let turn = event.text("turn").unwrap_or_default().to_owned();
+                match event.kind.as_str() {
+                    // One that began by itself, as when a command left
+                    // running ends, has no message: no person said it.
+                    "turn" => {
+                        told = event.text("message").map(|_| {
+                            let words = Told {
+                                text: event.text("text").unwrap_or_default().to_owned(),
+                                at: event.at,
+                                cut: event.is_cut(),
+                            };
+                            (turn, words)
+                        });
+                    }
+                    "ended" if told.as_ref().is_some_and(|(at, _)| *at == turn) => told = None,
+                    _ => {}
+                }
+            }
+            Ok(told.map(|(_, words)| words))
+        })
+        .await
     }
 
     /// Makes one request, and reads its answer. `log` is where the reader

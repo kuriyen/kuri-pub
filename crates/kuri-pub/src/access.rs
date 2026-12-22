@@ -11,7 +11,7 @@
 
 use ciborium::Value;
 
-use crate::{build, drive, forget, library, methods, preview, tinker};
+use crate::{build, drive, forget, library, methods, preview, tinker, told};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -80,6 +80,7 @@ pub const PUB: &[Method] = &[
     method(methods::OFFER, Service, &[BUILDER]),
     method(methods::SET_CHANNEL, Owner, &[TOOLS]),
     method(methods::DELIVER, Owner, &[TOOLS]),
+    method(told::TOLD, Owner, &[]),
 ];
 
 /// The library's methods, of the app [`library::APP`].
@@ -137,6 +138,7 @@ pub const TINKER: &[Method] = &[
     method(tinker::LINKING, Owner, &[]),
     method(tinker::STOP_LINKING, Owner, &[]),
     method(forget::FORGET, Service, &[SETUP]),
+    method(told::TOLD, Service, &[BUILDER]),
 ];
 
 /// Whether `claims`, those of a person's device, say the person is an owner
@@ -215,7 +217,7 @@ mod tests {
 
     #[test]
     fn what_brings_content_in_or_moves_a_channel_is_an_owners() {
-        for name in ["put", "publish", "set_channel", "deliver"] {
+        for name in ["put", "publish", "set_channel", "deliver", "told"] {
             assert_eq!(Method::of(PUB, name).unwrap().kind, Owner, "{name}");
         }
         // An agent hands a tree in, for the person it acts for, and does
@@ -226,6 +228,7 @@ mod tests {
         for method in TINKER {
             let whose = match method.name {
                 forget::FORGET => (Service, &[SETUP][..]),
+                told::TOLD => (Service, &[BUILDER][..]),
                 _ => (Owner, &[][..]),
             };
             assert_eq!((method.kind, method.services), whose);

@@ -19,6 +19,8 @@ use kuri_pub::methods::{
 };
 use kuri_pub::names::{MAX_NAME, MAX_VERSION, check_paths_together};
 use kuri_pub::patch::MAX_PATCH_RECORD;
+use kuri_pub::tinker::MAX_TEXT;
+use kuri_pub::told::{self, OfVersion, ToldReply};
 use kuri_pub::{Code, Digest, Fault, Manifest, Origin, PatchRecord, ReportedDigest, cbor};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -109,6 +111,7 @@ impl Depot {
             methods::OFFER => self.offer(asker, args).and_then(encode),
             methods::SET_CHANNEL => self.set_channel(asker, args).and_then(encode),
             methods::DELIVER => self.deliver(args).and_then(encode),
+            told::TOLD => self.told(asker, args).and_then(encode),
             other => return Err(AppError::NoSuchMethod(other.to_owned())),
         })
     }
@@ -327,6 +330,10 @@ impl Depot {
         let person = Person::new(args.person)
             .map_err(|e| Fault::new(Code::BadName, format!("person: {e}")))?;
         let person = person.as_str();
+        if args.told.as_ref().is_some_and(|t| t.text.len() > MAX_TEXT) {
+            let why = format!("what was told is over {MAX_TEXT} bytes");
+            return Err(Fault::new(Code::TooLarge, why));
+        }
         let manifest = Manifest::from_value(args.manifest)?;
         // What a home makes is a change to a version it has, and says so: a
         // candidate that called itself a build or an upload would pass for
@@ -378,11 +385,33 @@ impl Depot {
                 digest: digest.clone(),
                 published: now_ms(),
                 person: person.to_owned(),
+                told: args.told,
             })
             .map_err(storage)?;
         Ok(PublishReply {
             digest: digest.into(),
             created: true,
+        })
+    }
+
+    /// What the person had told their assistant when it handed a candidate
+    /// in. It was said to the assistant and to no one else, so it is only
+    /// for an owner, only where they decide, and only until they have.
+    fn told(&self, asker: &Asker, args: Value) -> Result<ToldReply, Fault> {
+        if *asker != (Asker::Owner { decides: true }) {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                "only an owner reads this, in the app or on the setup page",
+            ));
+        }
+        let args: OfVersion = parse(args, Code::BadName)?;
+        let index = self.index();
+        let version = index
+            .entry(args.kind.as_str(), args.name.as_str())
+            .and_then(|e| e.version(args.version.as_str()))
+            .ok_or_else(|| not_found(format!("version {}", args.version)))?;
+        Ok(ToldReply {
+            told: version.told.clone(),
         })
     }
 

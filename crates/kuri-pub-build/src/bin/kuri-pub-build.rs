@@ -56,6 +56,6 @@ mod unix {
                     node.serve(app, builder.served_for(kind.clone(), name.clone()))
                 })
         };
-        resident::run(&config.state, serve, |depot| builder.reach(depot)).await
+        resident::run(&config.state, serve, |home| builder.reach(home)).await
     }
 }

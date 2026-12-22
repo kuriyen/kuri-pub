@@ -49,7 +49,7 @@ pub const LINKING: &str = "linking";
 pub const STOP_LINKING: &str = "stop_linking";
 
 /// Every method answered to a `call`.
-pub const CALLS: [&str; 7] = [
+pub const CALLS: [&str; 8] = [
     SAY,
     ANSWER,
     STOP,
@@ -57,6 +57,7 @@ pub const CALLS: [&str; 7] = [
     LINKING,
     STOP_LINKING,
     crate::forget::FORGET,
+    crate::told::TOLD,
 ];
 
 /// How long one [`FOLLOW`] lasts. Who may follow is asked when it is opened,

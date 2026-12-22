@@ -19,8 +19,10 @@ use std::time::Duration;
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::build::{self, BaseArgs, BaseReply, Event, MakeArgs};
 use kuri_pub::methods::VersionItem;
-use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Origin, Version};
+use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
+use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Origin, Version, tinker};
 use kuri_pub_client::Pub as Depot;
+use kuri_pub_client::resident::Home;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
@@ -36,6 +38,9 @@ const STILL: Duration = Duration::from_secs(15);
 /// How long the agent's side may go without a byte of the tree it is handing
 /// in before it is given up.
 const STALLED: Duration = Duration::from_secs(60);
+
+/// How long the assistant's bridge may take to say what a person told it.
+const HEARD: Duration = Duration::from_secs(10);
 
 /// What a builder needs.
 pub struct Settings {
@@ -60,7 +65,7 @@ pub struct Builder {
 
 struct Inner {
     settings: Settings,
-    depot: Mutex<Option<Depot>>,
+    home: Mutex<Option<Home>>,
     /// One build at a time, in the order they were handed in.
     turn: Semaphore,
     /// Whose trees are being worked on: one each, so no one's agent fills
@@ -102,17 +107,17 @@ impl Builder {
         Ok(Builder {
             inner: Arc::new(Inner {
                 settings,
-                depot: Mutex::new(None),
+                home: Mutex::new(None),
                 turn: Semaphore::new(1),
                 persons: Mutex::new(BTreeSet::new()),
             }),
         })
     }
 
-    /// Uses `depot` from now on: a client of `pub` through the gateway,
-    /// paired as the service `builder`.
-    pub fn reach(&self, depot: Depot) {
-        *self.inner.depot.lock().unwrap_or_else(|p| p.into_inner()) = Some(depot);
+    /// Uses `home` from now on, reached through the gateway by a client that
+    /// is paired as the service `builder`.
+    pub fn reach(&self, home: Home) {
+        *self.inner.home.lock().unwrap_or_else(|p| p.into_inner()) = Some(home);
     }
 
     /// This builder as it serves the app `kind/name`, under
@@ -126,13 +131,17 @@ impl Builder {
         }
     }
 
-    fn depot(&self) -> Result<Depot, Fault> {
+    fn home(&self) -> Result<Home, Fault> {
         self.inner
-            .depot
+            .home
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or_else(|| storage("this builder has not reached a depot yet"))
+    }
+
+    fn depot(&self) -> Result<Depot, Fault> {
+        Ok(self.home()?.depot)
     }
 
     /// Lets `person` have one tree worked on, if none of theirs is.
@@ -228,6 +237,27 @@ impl ServedFor {
         Ok(())
     }
 
+    /// What `person` told the assistant that it is at work on now, in their
+    /// own words: from the bridge they speak through, since the agent's
+    /// account of it is all that the agent hands in. A change is made without
+    /// them where the bridge has none to give, and an owner is then told so.
+    async fn told(&self, person: &str) -> Option<Told> {
+        let home = self.builder.home().ok()?;
+        let asked = async {
+            let bridge = home.app(tinker::APP).await?;
+            let person = person.to_owned();
+            let reply = bridge.call_typed(TOLD, &OfPerson { person }).await;
+            reply.map_err(|e| e.to_string())
+        };
+        let why = match tokio::time::timeout(HEARD, asked).await {
+            Ok(Ok(ToldReply { told })) => return told,
+            Ok(Err(why)) => why,
+            Err(_) => "it did not answer in time".into(),
+        };
+        eprintln!("what {person} said for this change is not known: {why}");
+        None
+    }
+
     /// Everything a `make` needs that can be refused before its tree is
     /// sent: its base, that base's source, and room for the result's
     /// version.
@@ -237,6 +267,9 @@ impl ServedFor {
         let turn = self.builder.turn_of(&person)?;
         let (base, source) = self.base(&depot, &person, Some(&args.base)).await?;
         next_version(base.version(), &BTreeSet::new())?;
+        // Now, while the agent waits for this: once it has handed the tree
+        // in, it may have gone on to something else.
+        let told = self.told(&person).await;
         let dir = tempfile::Builder::new()
             .prefix("job-")
             .tempdir_in(&self.builder.inner.settings.jobs)
@@ -250,6 +283,7 @@ impl ServedFor {
             depot,
             base,
             person,
+            told,
             args,
             dir,
             _turn: turn,
@@ -272,6 +306,7 @@ struct Making {
     depot: Depot,
     base: Manifest,
     person: String,
+    told: Option<Told>,
     args: MakeArgs,
     dir: JobDir,
     _turn: Turn,
@@ -372,6 +407,7 @@ impl Making {
             base_source: self.dir.0.join("base.tar"),
             tree: self.dir.0.join("handed.tar"),
             person: self.person.clone(),
+            told: self.told.as_ref().map(|told| told.text.clone()),
             asked: self.args.asked.clone(),
             agent: self.args.agent.clone(),
             version: next_version(self.base.version(), &taken).map_err(|f| f.to_string())?,
@@ -393,7 +429,8 @@ impl Making {
     async fn offer(&self, manifest: &Manifest, digests: &[Digest]) -> Result<(), Fault> {
         let blobs = self.blobs().map_err(storage)?;
         self.depot.put_missing(digests, |d| blobs.path(d)).await?;
-        self.depot.offer(manifest, &self.person).await?;
+        let told = self.told.clone();
+        self.depot.offer_told(manifest, &self.person, told).await?;
         Ok(())
     }
 }

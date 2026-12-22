@@ -111,7 +111,9 @@ program that searches for the agent's secrets, and a `state` directory; the
 crate's `config` module describes every key. The builder keeps its two keys
 and both of the gateway's addresses in `state`. The first time, leave a
 back-end ticket there as `gateway.ticket` and one for the service `builder`
-as `home.ticket`: each pairs once and is removed.
+as `home.ticket`: each pairs once and is removed. The service's pairing is
+for `--app pub --app pub-tinker/told`: without the second, an owner who
+decides on a change is told that what its person said is not known.
 
 The agent fetches a source and hands a tree in with `kuri-pub-tree`, which
 has a pairing of its own; docs/builder.md, "The agent's two commands", says

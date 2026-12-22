@@ -9,8 +9,8 @@
 //!    is the base's to say, so that one that passed was put to the command
 //!    the base names, and not to one the agent wrote. The tests that command
 //!    runs are in the tree, and the agent can change those.
-//! 3. The tree and what was asked are searched for the agent's secrets
-//!    ([`crate::check`]) before anything is run or kept.
+//! 3. The tree, what was asked and what its person said are searched for the
+//!    agent's secrets ([`crate::check`]) before anything is run or kept.
 //! 4. The tree is unpacked again into `build/`, where the build and its test
 //!    run, offline and confined. What they write never reaches `work/`.
 //! 5. Once the sandbox has exited, its log and its output are searched, and
@@ -58,7 +58,9 @@ pub struct Job {
     pub tree: PathBuf,
     /// Whom it is for.
     pub person: String,
-    /// What they asked for.
+    /// What they told the assistant, in their own words, if it is known.
+    pub told: Option<String>,
+    /// What they asked for, as the assistant tells it.
     pub asked: Vec<String>,
     /// What wrote it.
     pub agent: Option<String>,
@@ -194,10 +196,13 @@ impl Job {
         words.push('\n');
         words.push_str(self.agent.as_deref().unwrap_or_default());
         fs::write(&asked, words)?;
+        // An owner reads these too, and a person can say a secret in passing.
+        let told = dir.join("told");
+        fs::write(&told, self.told.as_deref().unwrap_or_default())?;
         let holds = check
-            .holds(&self.person, &[&work, &asked])
+            .holds(&self.person, &[&work, &asked, &told])
             .map_err(JobError)?;
-        if let Some(outcome) = found("the changed tree, or what was asked,", holds) {
+        if let Some(outcome) = found("the changed tree, or what was asked or told,", holds) {
             return Ok(outcome);
         }
         let (source, _) = blobs.add_from(&mut fs::File::open(&self.tree)?)?;

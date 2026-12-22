@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::digest::{Digest, ReportedDigest};
 use crate::fault::{Code, Fault};
 use crate::names::{Channel, Kind, Name, Version};
+use crate::told::Told;
 
 /// The Kuri Link app a depot serves.
 pub const APP: &str = "pub";
@@ -60,7 +61,7 @@ pub const GET: &str = "get";
 pub const PUT: &str = "put";
 
 /// The methods a client `call`s.
-pub const CALLS: [&str; 9] = [
+pub const CALLS: [&str; 10] = [
     KINDS,
     LIST,
     VERSIONS,
@@ -70,6 +71,7 @@ pub const CALLS: [&str; 9] = [
     OFFER,
     SET_CHANNEL,
     DELIVER,
+    crate::told::TOLD,
 ];
 /// The methods a client `open`s a stream to.
 pub const OPENS: [&str; 2] = [GET, PUT];
@@ -317,6 +319,11 @@ pub struct OfferArgs {
     pub manifest: Value,
     /// Whom it was made for: a person's name in this home.
     pub person: String,
+    /// What they had told their assistant when it handed this in, as the
+    /// builder learned it from the assistant's bridge. Kept beside the
+    /// candidate until an owner keeps it, and told to no one but them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Told>,
 }
 
 /// Arguments of `on_behalf`: what a facade passes on, and for whom.

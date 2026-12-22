@@ -93,6 +93,8 @@ struct Bench {
     blobs: Blobs,
     base: Manifest,
     base_tree: Vec<u8>,
+    /// What Bo told his assistant.
+    told: Option<String>,
 }
 
 impl Bench {
@@ -126,6 +128,7 @@ impl Bench {
             blobs,
             base: base.build().unwrap(),
             base_tree,
+            told: None,
             dir,
         }
     }
@@ -147,6 +150,7 @@ impl Bench {
             base_source,
             tree: handed,
             person: "bo".into(),
+            told: self.told.clone(),
             asked: asked.iter().map(|s| (*s).to_owned()).collect(),
             agent: Some("tinker".into()),
             version: v("1.0+p1"),
@@ -241,7 +245,7 @@ fn a_changed_tree_becomes_a_candidate() {
     // Everything that leaves was searched.
     assert_eq!(
         *search.0.lock().unwrap(),
-        ["work", "asked", "log", "out"],
+        ["work", "asked", "told", "log", "out"],
         "in this order"
     );
 }
@@ -354,6 +358,11 @@ fn a_secret_leaves_by_no_way() {
         assert!(why.contains("the login in"), "{why}");
         assert!(!why.contains(secret) && !b.keeps_the_secret(), "{why}");
     }
+    // Bo himself said it in passing, and an owner reads what he said.
+    let mut b = Bench::new();
+    b.told = Some(format!("it is {secret}, make it larger"));
+    let why = failed(b.run(&clean, &building(|_| panic!("not built"))));
+    assert!(why.contains("the login in told"), "{why}");
     // In the log of a build that passed, or one that failed and would show
     // it; and in what the build made.
     for passed in [true, false] {

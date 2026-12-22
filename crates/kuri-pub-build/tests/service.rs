@@ -7,15 +7,16 @@ use std::collections::HashMap;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kuri_link::{
-    AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode, Node,
-    NodeKey, Origin as From, PeerId, Relays, Value,
+    AppError, AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode,
+    Node, NodeKey, Origin as From, PeerId, Relays, Service, Value,
 };
 use kuri_pub::build::{self, BaseArgs, BaseReply, Event, Items, MakeArgs};
+use kuri_pub::told::{OfPerson, OfVersion, TOLD, Told, ToldReply};
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, Version,
 };
@@ -23,6 +24,7 @@ use kuri_pub_build::check::Check;
 use kuri_pub_build::job::{Built, Sandbox};
 use kuri_pub_build::service::{Builder, Settings};
 use kuri_pub_client::Pub;
+use kuri_pub_client::resident::Home as Reached;
 use kuri_pub_depot::{Depot, DepotService, Settings as DepotSettings};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -96,9 +98,37 @@ impl Check for Nothing {
     }
 }
 
+/// Stands in for the assistant's bridge: what each person has just said.
+#[derive(Clone, Default)]
+struct Bridge(Arc<Mutex<HashMap<&'static str, Told>>>);
+
+impl Service for Bridge {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            assert_eq!(method, TOLD);
+            assert_eq!(caller.service().unwrap().as_str(), "builder");
+            let OfPerson { person } = args.deserialized().unwrap();
+            // It has a conversation of Bo's and of no one else.
+            if person != "bo" {
+                return Err(AppError::Failed("not_linked: no assistant".into()));
+            }
+            let told = self.0.lock().unwrap().get(person.as_str()).cloned();
+            Ok(Value::serialized(&ToldReply { told }).unwrap())
+        })
+    }
+}
+
 struct Home {
     dir: tempfile::TempDir,
     sandbox: Arc<Copy>,
+    bridge: Bridge,
+    /// The builder's client.
+    _calls: Arc<Node>,
     /// The depot, as its owner and its tools see it.
     ana: Pub,
     tools: Pub,
@@ -187,11 +217,13 @@ async fn home() -> Home {
         ),
     ]));
     let depot = Depot::open(&dir.path().join("depot"), DepotSettings::default()).unwrap();
+    let bridge = Bridge::default();
     let depot = Node::builder()
         .relays(Relays::None)
         .bind_addr(loopback)
         .authorizer(to_depot)
         .serve(kuri_pub::APP, DepotService(Arc::new(depot)))
+        .serve(kuri_pub::tinker::APP, bridge.clone())
         .bind()
         .await
         .unwrap();
@@ -217,7 +249,6 @@ async fn home() -> Home {
     ]));
     let app = |n: &str| build::app_for(&kind(), &name(n)).unwrap();
     let builder_node = Node::builder()
-        .secret_key(builder_key.clone())
         .relays(Relays::None)
         .bind_addr(loopback)
         .authorizer(to_builder)
@@ -226,8 +257,9 @@ async fn home() -> Home {
         .bind()
         .await
         .unwrap();
-    let to = builder_node.connect(depot.bound_addr(), kuri_pub::APP);
-    builder.reach(Pub(to.await.unwrap()));
+    let calls = Arc::new(node(builder_key.clone()).await);
+    let to = calls.connect(depot.bound_addr(), kuri_pub::APP);
+    builder.reach(Reached::new(Pub(to.await.unwrap()), &calls));
 
     let mut nodes = vec![];
     let mut client = async |key: &NodeKey, to: &Node, app: &str| {
@@ -250,6 +282,8 @@ async fn home() -> Home {
     Home {
         dir,
         sandbox,
+        bridge,
+        _calls: calls,
         ana,
         tools,
         bos,
@@ -331,6 +365,17 @@ impl Home {
         items.map(|v| (v.version, v.held_for)).collect()
     }
 
+    /// What Ana is told that a candidate's person said.
+    async fn told(&self, version: &str) -> Option<Told> {
+        let of = OfVersion {
+            kind: kind(),
+            name: name("page"),
+            version: Version::new(version).unwrap(),
+        };
+        let reply = self.ana.0.call_typed(TOLD, &of).await;
+        reply.map(|reply: ToldReply| reply.told).unwrap()
+    }
+
     fn jobs(&self) -> usize {
         fs::read_dir(self.dir.path().join("jobs")).unwrap().count()
     }
@@ -382,6 +427,27 @@ async fn an_agent_fetches_a_source_and_hands_in_a_change() {
     // Numbers are the app's: Cy's own candidate takes the next.
     let events = make(&home.cys, "1.0", "cy's").await.unwrap();
     assert_eq!(version_of(events), "1.0+p2");
+}
+
+/// The agent says what it was asked. Beside that goes what its person said,
+/// which it has no part in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_learns_what_the_person_said_and_not_only_the_agents_account() {
+    let home = home().await;
+    let said = Told {
+        text: "larger letters, please".into(),
+        at: 7,
+        cut: false,
+    };
+    // Nothing is being said: the change is made all the same.
+    let version = version_of(make(&home.bos, "1.0", "one").await.unwrap());
+    assert_eq!(home.told(&version).await, None);
+    home.bridge.0.lock().unwrap().insert("bo", said.clone());
+    let version = version_of(make(&home.bos, "1.0", "two").await.unwrap());
+    assert_eq!(home.told(&version).await, Some(said));
+    // The bridge refuses to say, as one that is not there does.
+    let version = version_of(make(&home.cys, "1.0", "three").await.unwrap());
+    assert_eq!(home.told(&version).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

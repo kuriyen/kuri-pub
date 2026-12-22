@@ -25,6 +25,7 @@ use kuri_pub::methods::{
     self, GetArgs, HasArgs, ManifestArgs, ManifestReply, OfferArgs, PublishArgs, PublishReply,
     PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
 };
+use kuri_pub::told::Told;
 use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Version};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -336,13 +337,26 @@ impl Pub {
         .await
     }
 
-    /// Offers `manifest` as a candidate for `person`.
+    /// Offers `manifest` as a candidate for `person`, who is not known to
+    /// have said anything for it.
     pub async fn offer(&self, manifest: &Manifest, person: &str) -> Result<PublishReply, Fault> {
+        self.offer_told(manifest, person, None).await
+    }
+
+    /// Offers `manifest` as a candidate for `person`, beside what they had
+    /// `told` their assistant.
+    pub async fn offer_told(
+        &self,
+        manifest: &Manifest,
+        person: &str,
+        told: Option<Told>,
+    ) -> Result<PublishReply, Fault> {
         self.call(
             methods::OFFER,
             &OfferArgs {
                 manifest: manifest.value().clone(),
                 person: person.to_owned(),
+                told,
             },
         )
         .await

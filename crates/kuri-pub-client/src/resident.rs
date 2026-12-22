@@ -6,7 +6,9 @@
 //! few seconds without a word from the peer, and a depot can go that quiet
 //! in the middle of a stream.
 //!
-//! A program that calls nothing has the first alone ([`run_alone`]).
+//! A program that calls nothing has the first alone ([`run_alone`]). One that
+//! calls other apps of the home beside `pub` does so from the same client
+//! ([`Home::app`]).
 //!
 //! What it keeps, all in one directory:
 //!
@@ -21,9 +23,10 @@
 //! removed; so one command line serves every start, and it names no host.
 
 use std::path::Path;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kuri_link::{Node, NodeBuilder, PeerAddr, Registration, Relays};
+use kuri_link::{Client, Node, NodeBuilder, PeerAddr, Registration, Relays};
 
 use crate::Pub;
 use crate::home::{Found, find, keep, used};
@@ -31,13 +34,39 @@ use crate::home::{Found, find, keep, used};
 /// How long to wait before dialing a home that was out of reach again.
 const RETRY: Duration = Duration::from_secs(5);
 
+/// The home, as the program's client has reached it.
+#[derive(Debug, Clone)]
+pub struct Home {
+    /// The app `pub`.
+    pub depot: Pub,
+    /// Not kept by this: the client ends when the program stops running,
+    /// whoever still holds a `Home`.
+    client: Weak<Node>,
+}
+
+impl Home {
+    /// The home whose `depot` this `client` has reached.
+    pub fn new(depot: Pub, client: &Arc<Node>) -> Home {
+        let client = Arc::downgrade(client);
+        Home { depot, client }
+    }
+
+    /// Another app of the home, over a connection of its own: the client
+    /// asks for it as the service it is paired as.
+    pub async fn app(&self, app: &str) -> Result<Client, String> {
+        let client = self.client.upgrade().ok_or("this program is stopping")?;
+        let at = self.depot.0.peer_addr().ok_or("the home has no address")?;
+        client.connect(at, app).await.map_err(|e| e.to_string())
+    }
+}
+
 /// Runs until Ctrl-C or SIGTERM. `serve` adds the program's apps to its back
-/// end; `reached` is given `pub` once it answers, and until then the program
-/// has none. What happens is said on standard error.
+/// end; `reached` is given the home once `pub` answers, and until then the
+/// program has none. What happens is said on standard error.
 pub async fn run(
     state: &Path,
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
-    reached: impl Fn(Pub),
+    reached: impl Fn(Home),
 ) -> Result<(), String> {
     both(state, serve, Some(&reached)).await
 }
@@ -54,7 +83,7 @@ pub async fn run_alone(
 async fn both(
     state: &Path,
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
-    reached: Option<&dyn Fn(Pub)>,
+    reached: Option<&dyn Fn(Home)>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     let key = |name| {
@@ -79,7 +108,7 @@ async fn both(
     let client = match client_key {
         Some(key) => {
             let client = Node::builder().secret_key(key).relays(Relays::None);
-            Some(client.bind().await.map_err(|e| e.to_string())?)
+            Some(Arc::new(client.bind().await.map_err(|e| e.to_string())?))
         }
         None => None,
     };
@@ -125,7 +154,7 @@ async fn both(
     tokio::pin!(stop);
     let closed = node.closed();
     let client_closed = {
-        let closed = client.as_ref().map(Node::closed);
+        let closed = client.as_deref().map(Node::closed);
         async {
             match closed {
                 Some(closed) => closed.await,
@@ -172,8 +201,8 @@ async fn both(
                 match found {
                     Ok(pub_client) => {
                         home_at = pub_client.peer_addr_updates();
-                        if let Some(reached) = reached {
-                            reached(Pub(pub_client));
+                        if let (Some(reached), Some(client)) = (reached, &client) {
+                            reached(Home::new(Pub(pub_client), client));
                         }
                         eprintln!("reached {} through the gateway", kuri_pub::APP);
                     }
@@ -207,7 +236,8 @@ async fn both(
     };
     drop(dialing);
     node.shutdown().await;
-    if let Some(client) = client {
+    // Unless an app is being dialed just now; that ends with the program.
+    if let Some(client) = client.and_then(Arc::into_inner) {
         client.shutdown().await;
     }
     result

@@ -48,7 +48,7 @@ async fn run() -> Result<(), String> {
     let serve =
         |node: kuri_link::NodeBuilder| node.serve(kuri_pub::preview::APP, previewer.clone());
     let resident =
-        kuri_pub_client::resident::run(&config.state, serve, |depot| previewer.reach(depot));
+        kuri_pub_client::resident::run(&config.state, serve, |home| previewer.reach(home.depot));
     tokio::select! {
         ended = resident => ended,
         () = kuri_pub_preview::web::serve(previewer.clone(), listener) => unreachable!(),

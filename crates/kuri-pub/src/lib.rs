@@ -47,6 +47,7 @@ pub mod names;
 pub mod patch;
 pub mod preview;
 pub mod tinker;
+pub mod told;
 pub mod tree;
 
 pub use digest::{Alg, Digest, ReportedDigest};

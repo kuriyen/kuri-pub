@@ -15,6 +15,8 @@ use kuri_pub::methods::{
     ManifestReply, OfferArgs, OnBehalf, PublishArgs, PublishReply, PutArgs, SetChannelArgs,
     SetChannelReply, VersionsArgs, VersionsPage,
 };
+use kuri_pub::tinker::MAX_TEXT;
+use kuri_pub::told::{OfVersion, TOLD, Told, ToldReply};
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
     Version,
@@ -252,11 +254,32 @@ impl Who {
     }
 
     async fn offer(&self, m: &Manifest, person: &str) -> Result<PublishReply, Fault> {
+        self.offer_told(m, person, None).await
+    }
+
+    async fn offer_told(
+        &self,
+        m: &Manifest,
+        person: &str,
+        told: Option<Told>,
+    ) -> Result<PublishReply, Fault> {
         let args = OfferArgs {
             manifest: m.value().clone(),
             person: person.into(),
+            told,
         };
         self.call(methods::OFFER, args).await
+    }
+
+    /// What was told for `version`.
+    async fn told(&self, version: &str) -> Result<Option<Told>, Fault> {
+        let args = OfVersion {
+            kind: kind(),
+            name: name(),
+            version: Version::new(version).unwrap(),
+        };
+        let reply = self.call::<ToldReply>(TOLD, args).await;
+        reply.map(|reply| reply.told)
     }
 
     async fn manifest(&self, version: &str) -> Result<ManifestReply, Fault> {
@@ -625,5 +648,49 @@ async fn a_peer_that_is_not_the_facade_speaks_for_no_one() {
     match home.cy.0.call(methods::ON_BEHALF, asked).await.unwrap_err() {
         CallError::Fault(f) => assert_eq!(f.code, FaultCode::NoSuchMethod),
         other => panic!("{other}"),
+    }
+}
+
+/// They said it to their assistant, and to no one else.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_person_told_their_assistant_is_for_who_decides_until_they_have() {
+    for through_facade in [true, false] {
+        let home = home(through_facade).await;
+        let one = base(&home).await;
+        let (m, _) = candidate(&home, one.digest(), "1+p1").await;
+        let told = |bytes: usize| Told {
+            text: "x".repeat(bytes),
+            at: 7,
+            cut: true,
+        };
+        let e = home.builder.offer_told(&m, "bo", Some(told(MAX_TEXT + 1)));
+        assert_eq!(e.await.unwrap_err().code, Code::TooLarge);
+        let said = told(MAX_TEXT);
+        let offered = home.builder.offer_told(&m, "bo", Some(said.clone()));
+        assert!(offered.await.unwrap().created);
+
+        assert_eq!(home.ana.told("1+p1").await, Ok(Some(said)));
+        assert_eq!(home.ana.told("1").await, Ok(None));
+        let e = home.ana.told("1+p9").await.unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        // Not from the page a change may have written, not to the one who
+        // said it, and to the rest in the same words, there or not.
+        for who in [
+            &home.anas_page,
+            &home.bo,
+            &home.cy,
+            &home.builder,
+            &home.tools,
+            &home.follower,
+        ] {
+            let refused = who.told("1+p1").await.unwrap_err();
+            assert_eq!(refused.code, Code::ReadOnly);
+            assert_eq!(refused, who.told("1+p9").await.unwrap_err());
+        }
+
+        home.ana.point("1+p1").await.unwrap();
+        assert_eq!(home.ana.told("1+p1").await, Ok(None));
+        home.ana.point("1").await.unwrap();
+        assert_eq!(home.ana.told("1+p1").await, Ok(None));
     }
 }

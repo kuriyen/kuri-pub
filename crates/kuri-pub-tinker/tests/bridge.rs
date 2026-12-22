@@ -9,9 +9,10 @@ mod home;
 
 use std::time::Duration;
 
-use home::{Assistant, Home, PATIENCE, answer, follow, say, socket, stop};
+use home::{Assistant, Home, PATIENCE, answer, code, follow, say, socket, stop};
 use kuri_pub::Code;
 use kuri_pub::tinker::{FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
+use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
 use kuri_pub_tinker::service::FOLLOWERS;
 
 const LONG: Duration = Duration::from_secs(60);
@@ -341,4 +342,78 @@ async fn another_accounts_conversation_is_not_shown() {
     assert_eq!(followed.err(), Some(Code::NotLinked));
     assert_eq!(say(&client, "a secret").await, Err(Code::NotLinked));
     assert!(!wrong.heard().contains("a secret"));
+}
+
+/// What the assistant hands in is made for what its person said, so that is
+/// asked here, and not of the assistant.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
+    let mut home = Home::new(LONG, LONG).await;
+    let ana = home.assistant("ana");
+    let _bo = home.assistant("bo");
+    let builder = home.client("the builder").await;
+    let told = async |person: &str| -> Result<Option<Told>, Code> {
+        let of = OfPerson {
+            person: person.into(),
+        };
+        let asked = builder.call_typed(TOLD, &of);
+        let asked = tokio::time::timeout(PATIENCE, asked).await;
+        let reply: Result<ToldReply, _> = asked.expect("an answer in time");
+        reply.map(|reply| reply.told).map_err(code)
+    };
+    let turn = |n: u64, turn: &str, says: &str| {
+        let says = says.replace('\n', "\\n");
+        format!(
+            r#"{{"n":{n},"at":{n},"kind":"turn","turn":"{turn}","message":"m","text":"{says}"}}"#
+        )
+    };
+    let ended = |n: u64, turn: &str| {
+        format!(r#"{{"n":{n},"at":{n},"kind":"ended","turn":"{turn}","how":"done","text":"bye"}}"#)
+    };
+    let by_itself = |n: u64, turn: &str| {
+        format!(r#"{{"n":{n},"at":{n},"kind":"turn","turn":"{turn}","text":"a build ended"}}"#)
+    };
+    let said = |text: &str, at: u64| {
+        let (text, cut) = (text.to_owned(), false);
+        Ok(Some(Told { text, at, cut }))
+    };
+    // The stand-in's welcome says that its last event is the second.
+    for (kept, expected) in [
+        (
+            [turn(1, "t1", "larger"), turn(2, "t2", "and\nblue")],
+            said("and\nblue", 2),
+        ),
+        ([turn(1, "t1", "larger"), ended(2, "t1")], Ok(None)),
+        // Begun by itself, and said by no one.
+        ([turn(1, "t1", "larger"), by_itself(2, "t2")], Ok(None)),
+        // The end of another turn is not this one's.
+        ([turn(1, "t2", "larger"), ended(2, "t1")], said("larger", 1)),
+    ] {
+        *ana.kept.lock().unwrap() = kept.into();
+        assert_eq!(told("ana").await, expected);
+    }
+    let long = "é".repeat(MAX_TEXT);
+    *ana.kept.lock().unwrap() = [turn(1, "t1", &long), turn(2, "t2", &long)].into();
+    let cut = told("ana").await.unwrap().unwrap();
+    assert!(cut.cut && cut.text.len() == MAX_TEXT);
+
+    // Of someone who has no assistant here, and of one that does not run.
+    assert_eq!(told("eve").await, Err(Code::NotLinked));
+    assert_eq!(told("cy").await, Err(Code::NoConversation));
+    // To no one else: not to the person themselves, nor to their assistant.
+    for device in [
+        "ana's app",
+        "ana's setup page",
+        "ana's agent",
+        "bo's app",
+        "setup",
+        "the previewer",
+    ] {
+        let client = home.client(device).await;
+        let of = OfPerson {
+            person: "ana".into(),
+        };
+        let asked = client.call_typed::<_, ToldReply>(TOLD, &of).await;
+        assert_eq!(code(asked.unwrap_err()), Code::ReadOnly, "{device}");
+    }
 }

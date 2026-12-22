@@ -48,7 +48,7 @@ On `pub-build:KIND:NAME`. `kuri_pub::build` is this section in code.
 
 `version` may name a candidate only if it was made for the person the agent acts for. Anyone else's is `not_found`, as one that does not exist is.
 
-`asked` is what the agent says the person asked for: everything that the tree holds, in their words and in order, up to 256 requests. **Nobody checks it against what the person said.** What an agent reads can talk it into another change than the one it was asked for, and then into other words for it. So whoever shows `asked` to someone who decides says that it is the agent's account. When a person goes on after a candidate ("the button is too small"), the agent either changes the same tree again, and names both requests, or fetches the candidate and starts from that. Either way the patch record (contract.md §2.1) says what the whole difference from its base is for.
+`asked` is what the agent says the person asked for: everything that the tree holds, in their words and in order, up to 256 requests. **Nobody checks it against what the person said.** What an agent reads can talk it into another change than the one it was asked for, and then into other words for it. So whoever shows `asked` to someone who decides says that it is the agent's account, and shows beside it what the person said ("What the person said"). When a person goes on after a candidate ("the button is too small"), the agent either changes the same tree again, and names both requests, or fetches the candidate and starts from that. Either way the patch record (contract.md §2.1) says what the whole difference from its base is for.
 
 **Events** are a CBOR sequence (RFC 8742): items back to back, each a map of one key inside the manifest's encoding subset (contract.md §2), at most 64 KiB encoded. A reader passes over an item whose key it does not know.
 - `{step: text}`: what is being done: `waiting` for the tree before it, `checking`, `building` (the recipe's build and then its test, in one sandbox run), `offering`. The step under way is said again every 15 seconds, so a long build is not taken for a connection that broke.
@@ -92,13 +92,23 @@ A candidate page is code a model wrote and no person has read, so it is served a
 4. **Keeping a candidate happens on the setup page or in the native app**, never on the candidate or on the page it would replace.
 5. **The page's Content Security Policy comes from the server, as a response header**, not from a `<meta>` inside the page, which is part of what the agent can change. The header limits `connect-src` to the home's relay. Once a candidate is kept it holds the page's key, and this header is what still stands between that key and anywhere else.
 
+## What the person said
+
+`asked` is the agent's own account, so it proves nothing about itself. The home has the person's words from somewhere the agent has no part in: the bridge they speak through (tinker.md). When a change is handed in, the builder asks the bridge `told`: what this person said that their assistant is at work on now. The words go to the depot with the candidate (contract.md §3.1), and the setup page shows them to the owner who decides, above the agent's account.
+
+- **It is one message, the one the assistant works on.** A change that holds several requests has the others in `asked` alone, and in the conversation.
+- **They can be missing**, and an owner is told so: when there is no bridge, when the person has no assistant there, when the assistant began by itself, and when the change came from an agent they speak to elsewhere. The change is made all the same, since whoever decides sees the diff and the candidate too.
+- **They are the person's, said to their assistant and to no one else.** So they are searched for secrets as the tree is, are kept beside the candidate and not in the patch record, which everyone may read once a candidate is kept, and are dropped when it is.
+
+The builder's pairing needs `pub-tinker/told` for it, beside `pub`.
+
 ## How a tree becomes a candidate
 
 In this order, which is what keeps the machine's files and the agent's secrets out of it (`kuri_pub_build::job`):
 
 1. **The tree is unpacked where nothing runs.** The archive is read only in the contract's one form, which has no links, no special files and no path that leaves the tree. Its bytes, as they came, are the candidate's source.
 2. **The recipe is the base's.** A tree that changes `kuri-pub.build` is refused. The agent writes the tree the recipe is in, and could otherwise make the test `true`; then a candidate that passed would have passed only the agent's own test. A person changes the recipe in a base version. **The tests themselves are in the tree**, and the agent can take one out or make it weaker, as whoever changes a program sometimes must. `passed` says that the base's command found nothing wrong with this tree and its tests, and the diff says what became of them.
-3. **The tree and what was asked are searched for secrets**, before anything is run or kept.
+3. **The tree, what was asked and what its person said are searched for secrets**, before anything is run or kept.
 4. **It is unpacked again and built there**, offline and confined, and then tested. What the build writes never reaches the source.
 5. **The build's log and its output are searched**, once every process of the sandbox has exited. Nothing in the tree runs while it is read: a process still running could swap a directory for a link to the machine's own files.
 6. **The files under the recipe's `out` become the candidate's**, no link followed, at most 1 GiB in all.
