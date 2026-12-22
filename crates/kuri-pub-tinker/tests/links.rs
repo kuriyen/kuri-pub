@@ -366,6 +366,9 @@ async fn an_account_is_one_persons() {
     link(&ana, &desk, "ana", "17").await;
     say(&ana, "from ana").await.unwrap();
     link(&bo, &desk, "bo", "17").await;
+    // Its program is told last, and says until then that it is Ana's.
+    assert_eq!(say(&ana, "still ana").await, Err(Code::NotLinked));
+    assert_eq!(say(&bo, "not yet").await, Err(Code::NotLinked));
     *assistant.person.lock().unwrap() = Some("bo");
     say(&bo, "from bo").await.unwrap();
     assert_eq!(say(&ana, "still ana").await, Err(Code::NotLinked));
@@ -411,23 +414,27 @@ async fn an_assistant_that_is_another_accounts_is_shown_to_no_one() {
     link(&ana, &desk, "ana", "17").await;
     // Its name is right. Its number is not, or whom it was linked for, as
     // after one of the two was restored from a copy; or it says neither.
-    for (id, person) in [
-        (Some("18"), Some("ana")),
-        (Some("17"), Some("bo")),
-        (Some("17"), None),
-        (None, Some("ana")),
-        (None, None),
+    for (app, id, person) in [
+        ("pub", Some("18"), Some("ana")),
+        ("pub", Some("17"), Some("bo")),
+        ("pub", Some("17"), None),
+        ("pub", None, Some("ana")),
+        ("pub", None, None),
+        ("other", Some("17"), Some("ana")),
     ] {
         let at = home.dir.path().join("id/17.sock");
         let _ = std::fs::remove_file(&at);
         let mut other = Assistant::new("acc-17");
-        other.account_id = id;
+        (other.app, other.account_id) = (app, id);
         *other.person.lock().unwrap() = person;
         let other = other.at(&at);
         assert_eq!(say(&ana, "a secret").await, Err(Code::NotLinked));
         let followed = follow(&ana, FollowArgs::default()).await;
         assert_eq!(followed.err(), Some(Code::NotLinked));
-        assert!(!other.heard().contains("a secret"), "{id:?} {person:?}");
+        assert!(
+            !other.heard().contains("a secret"),
+            "{app} {id:?} {person:?}"
+        );
     }
     // And with both right it is hers.
     std::fs::remove_file(home.dir.path().join("id/17.sock")).unwrap();
@@ -446,6 +453,7 @@ async fn only_an_owner_links_and_never_from_a_page_the_assistant_can_change() {
         ("no one's app", Code::NoPerson),
         ("ana's agent", Code::NoPerson),
         ("setup", Code::NoPerson),
+        ("the builder", Code::NoPerson),
     ] {
         let client = home.client(device).await;
         for method in [LINK, LINKING, STOP_LINKING] {
@@ -466,7 +474,13 @@ async fn a_person_who_has_the_app_no_longer_is_forgotten() {
     let setup = home.client("setup").await;
     link(&ana, &desk, "ana", "17").await;
     link(&bo, &desk, "bo", "18").await;
-    for device in ["ana's app", "bo's app", "ana's agent", "no one's app"] {
+    for device in [
+        "ana's app",
+        "bo's app",
+        "ana's agent",
+        "no one's app",
+        "the builder",
+    ] {
         let client = home.client(device).await;
         assert_eq!(forget(&client, "ana", 9).await, Err(Code::ReadOnly));
     }

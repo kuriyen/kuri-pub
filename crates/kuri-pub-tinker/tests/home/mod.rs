@@ -43,6 +43,14 @@ pub fn device(person: &str, role: &str, owner: bool) -> Value {
     ])
 }
 
+/// The claims of a service of the home.
+pub fn service(name: &str) -> Value {
+    Value::Map(vec![
+        (text("service"), text(name)),
+        (text("role"), text("service")),
+    ])
+}
+
 pub struct Known(HashMap<PeerId, Value>);
 
 impl Authorizer for Known {
@@ -62,6 +70,8 @@ impl Authorizer for Known {
 /// `answers`, or with silence.
 #[derive(Clone)]
 pub struct Assistant {
+    /// The app it says it is for.
+    pub app: &'static str,
     pub account: &'static str,
     /// The account's number, if it was linked.
     pub account_id: Option<&'static str>,
@@ -83,6 +93,7 @@ pub struct Assistant {
 impl Assistant {
     pub fn new(account: &'static str) -> Assistant {
         Assistant {
+            app: "pub",
             account,
             account_id: None,
             person: Arc::default(),
@@ -125,7 +136,8 @@ impl Assistant {
         let person = *self.person.lock().unwrap();
         let person = person.map(|person| format!(r#""person":"{person}","#));
         let welcome = format!(
-            r#"{{"result":"welcome","v":1,"host":"stand-in","app":"pub","account":"{}",{}{}{welcome}}}"#,
+            r#"{{"result":"welcome","v":1,"host":"stand-in","app":"{}","account":"{}",{}{}{welcome}}}"#,
+            self.app,
             self.account,
             id.unwrap_or_default(),
             person.unwrap_or_default()
@@ -198,13 +210,9 @@ pub fn devices() -> Vec<(&'static str, Value)> {
                 (text("role"), text("agent")),
             ]),
         ),
-        (
-            "setup",
-            Value::Map(vec![
-                (text("service"), text("setup")),
-                (text("role"), text("service")),
-            ]),
-        ),
+        ("setup", service("setup")),
+        ("the builder", service("builder")),
+        ("the previewer", service("previewer")),
     ]
 }
 
