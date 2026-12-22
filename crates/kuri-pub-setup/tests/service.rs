@@ -691,6 +691,28 @@ async fn a_setup_started_anew_says_what_everyone_may_use() {
     assert_eq!(apps(&home), [one.to_owned(), two.to_owned()].into());
 }
 
+/// The bridge knows everyone's assistant by one name. So two people's can have
+/// it, and each acts for its own person, with what that person was given.
+#[tokio::test(start_paused = true)]
+async fn everyones_assistant_can_have_the_same_name() {
+    let home = Home::new().await;
+    let bo = json!({"person": "bo", "minor": false, "owner": false});
+    home.make(contract::ADD_PERSON, bo).await;
+    home.make(contract::ADD_SERVICE, json!({"service": "builder"}))
+        .await;
+    for (person, seed, makes) in [("ana", 1, true), ("bo", 2, false)] {
+        let assistant = json!({"person": person, "role": "agent", "agent": "tinker"});
+        let issued: Issued = home.ana(contract::PAIR, assistant).await.unwrap();
+        let key = home.redeem(&issued.ticket, seed);
+        home.settled().await;
+        let world = home.world.lock();
+        let device = &world.gateway.devices()[&key];
+        assert_eq!(device.person, person);
+        assert_eq!(device.agent.as_deref(), Some("tinker"));
+        assert_eq!(!world.gateway.may_use(&key).is_empty(), makes, "{person}");
+    }
+}
+
 /// No service is asked to forget someone while the gateway is not known to
 /// keep them out: they would be known there again at once.
 #[tokio::test(start_paused = true)]

@@ -659,8 +659,10 @@ for an owner who has lost every device.
     change is what was written there.
 
   It does not take an agent's ticket yet, with the role `agent` and the
-  agent's name: it keeps agents by changes of their own. Until the two agree
-  on one way, setup can pair no agent in a home with kuri-dot itself.
+  agent's name: it keeps agents by changes of their own, and gives a name to
+  one agent in the home, where the assistant's is the same for everyone.
+  Until the two agree on one way, setup can pair no agent in a home with
+  kuri-dot itself.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.
@@ -717,10 +719,18 @@ ask household
 Setup says who may use what of a service, and does not start it yet: the
 README says how each is run and paired. The bridge's own configuration names
 no person (`tinker.md`, "Running it"): each owner links their assistant on
-the setup page. Nor does setup serve the pages: they are built from the Kuri
-app, and a web server has them at the addresses under `[pages]`. The first
-one under `preview` is where a ticket to look is good, so it is the
-previewer's own `url`.
+the setup page. Two of its keys are easily missed: without `answered_at`, the
+site where people answer, no page has a button that opens it, and `agent` is
+the name the assistant is paired under, for each person it makes changes for:
+
+```sh
+ask pair '{"person": "ana", "role": "agent", "agent": "tinker"}'
+```
+
+Nor does setup serve the pages: they are built from the Kuri app, and a web
+server has them at the addresses under `[pages]`. The first one under
+`preview` is where a ticket to look is good, so it is the previewer's own
+`url`.
 
 ## Adding a service
 
@@ -986,6 +996,12 @@ So does the assistant's: for each person an owner lets it act for, a
 pairing as an agent for that person, which allows the builder's methods for
 the apps turned on and nothing else. Taking an app or a person away takes
 it from the pairing in the same change.
+
+That pairing has one name for everyone, `tinker`: what `pair` takes as
+`agent` is the `agent` in the bridge's configuration (`tinker.md`, "Running
+it"). The builder asks the bridge for a person's words by the name of the
+agent that hands their change in. So under another name, or with none in the
+configuration, an owner is shown the change without those words.
 
 The builder also needs the assistant's program that finds its secrets,
 which setup installs beside it. Without one the builder does not start.
