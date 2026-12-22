@@ -2246,6 +2246,8 @@ dependencies = [
  "kuri-link",
  "kuri-pub",
  "serde",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

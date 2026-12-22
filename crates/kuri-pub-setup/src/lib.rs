@@ -5,4 +5,5 @@
 #![warn(missing_docs)]
 
 pub mod forgets;
+pub mod gateway;
 pub mod grants;

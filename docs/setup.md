@@ -237,8 +237,10 @@ The household in kuri-dot is a numbered log of changes:
 Every change goes one way, through setup:
 1. An owner asks for it on a setup step.
 2. Setup writes it to kuri-dot, which gives it the next number.
-3. Setup brings the gateway to that number: its copy of the household, and
-   the scopes of the devices the change touches.
+3. Setup brings the gateway to that number: the scopes of the devices, and
+   then its copy of the household. That order matters after the gateway has
+   started again, since the household is what lets it serve devices at
+   all: none is served with more than it now has.
 4. Setup asks each service the change concerns to `forget` whoever it
    took away (below), and keeps asking until each has answered.
 5. Only when the gateway has answered with that number, and every `forget`
@@ -371,10 +373,13 @@ The household page lets an owner:
 - give a service to a person, or take it back.
 
 **Pairing a device** is a change like any other. Setup writes the ticket
-it asked the gateway for into kuri-dot, for a person and a role. When the
+it asked the gateway for into kuri-dot, for a person and a role. The ticket
+itself allows nothing. When the
 device redeems it, the gateway tells setup through the control socket,
 and setup writes the device into kuri-dot, so the household page lists it
-and every later change reaches it. Removing a person, or a role they may
+and every later change reaches it. Only then does setup give the device
+what its role and person have, so one that kuri-dot does not hold can use
+nothing. Removing a person, or a role they may
 no longer use, first withdraws their tickets not yet redeemed. A ticket
 is for one role, good for ten minutes and for one device:
 - `app`: a QR code the native app scans. The relay never takes an `app`
