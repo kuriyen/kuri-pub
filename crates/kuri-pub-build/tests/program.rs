@@ -22,8 +22,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use kuri_link::{
-    AuthRequest, Authorizer, BoxFuture, Caller, Denied, Gateway, Given, Household, Node, PairedAs,
-    Pairing, PeerSet, Person, Relays, Role, Scope, Value,
+    Gateway, Given, Household, Node, PairedAs, Pairing, PeerSet, Person, Relays, Role, Scope,
 };
 use kuri_pub::build::Event;
 use kuri_pub::{Channel, Code, Digest, Kind, Manifest, ManifestBuilder, Name, Origin, Version};
@@ -129,26 +128,6 @@ env = "env"
     .unwrap();
 }
 
-/// Admits the gateway's paired keys as it does, and says of one paired as the
-/// service `agent-WHO` what a gateway says of an agent paired for WHO, which
-/// the Kuri Link this is built with cannot pair yet.
-struct WithAgents(PeerSet);
-
-impl Authorizer for WithAgents {
-    fn authorize<'a>(&'a self, req: AuthRequest<'a>) -> BoxFuture<'a, Result<Caller, Denied>> {
-        Box::pin(async move {
-            let mut caller = self.0.authorize(req).await?;
-            let service = caller.service().map(|s| s.as_str().to_owned());
-            if let Some(person) = service.as_deref().and_then(|s| s.strip_prefix("agent-")) {
-                let said = [("agent", "tinker"), ("for", person), ("role", "agent")];
-                let said = said.map(|(k, v)| (Value::Text(k.into()), Value::Text(v.into())));
-                caller.claims = Value::Map(said.to_vec());
-            }
-            Ok(caller)
-        })
-    }
-}
-
 /// A home on loopback: a gateway that pairs phones and back ends, and a
 /// depot behind it. Ana owns it; Bo and Cy live there.
 struct Home {
@@ -174,7 +153,7 @@ impl Home {
         let gateway_node = Node::builder()
             .relays(Relays::None)
             .bind_addr(loopback())
-            .authorizer(WithAgents(peers))
+            .authorizer(peers)
             .pairing(phones.clone())
             .gateway(gateway.clone())
             .bind()
@@ -250,7 +229,10 @@ impl Home {
     /// The agent that acts for `whom`, as a client of the builder.
     async fn agent(&self, whom: &str) -> (Node, Builder) {
         let app = kuri_pub::build::app_for(&kind(), &name()).unwrap();
-        let agent = PairedAs::Service(person(&format!("agent-{whom}")));
+        let agent = PairedAs::Agent {
+            name: person("tinker"),
+            acts_for: person(whom),
+        };
         let (node, client) = self.client(&app, agent).await;
         (node, Builder(client))
     }

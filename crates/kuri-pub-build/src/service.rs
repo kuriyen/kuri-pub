@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::build::{self, BaseArgs, BaseReply, Event, MakeArgs};
 use kuri_pub::methods::VersionItem;
 use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Origin, Version};
@@ -85,26 +85,11 @@ fn storage(e: impl std::fmt::Display) -> Fault {
     Fault::new(Code::Storage, e.to_string())
 }
 
-/// Whom the calling agent acts for: `{"role": "agent", "agent": NAME,
-/// "for": PERSON}`, as the gateway paired it. The person's own devices claim
-/// `person` instead, and are not taken for it: they hand in no tree.
+/// Whom the calling agent acts for, as the gateway paired it. The person's
+/// own devices are no agent, and are not taken for one: they hand in no tree.
 fn acts_for(caller: &Caller) -> Option<String> {
-    let Value::Map(entries) = &caller.claims else {
-        return None;
-    };
-    let said = |key: &str| -> Option<&str> {
-        let mut values = entries.iter().filter_map(|(k, v)| match k {
-            Value::Text(k) if k == key => Some(v),
-            _ => None,
-        });
-        match (values.next(), values.next()) {
-            (Some(Value::Text(text)), None) => Some(text),
-            _ => None,
-        }
-    };
-    let agent = said("role")? == "agent" && said("agent").is_some();
-    let person = said("for").and_then(|name| Person::new(name).ok())?;
-    agent.then(|| person.as_str().to_owned())
+    let agent = caller.agent()?;
+    Some(agent.acts_for.as_str().to_owned())
 }
 
 impl Builder {

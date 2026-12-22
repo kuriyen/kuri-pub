@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kuri_link::{
     AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode, Node,
@@ -70,7 +70,9 @@ impl Sandbox for Copy {
     fn build(&self, tree: &Path) -> Result<Built, String> {
         assert_eq!(self.at_once.fetch_add(1, Ordering::SeqCst), 0, "one build");
         let page = fs::read_to_string(tree.join("page.txt")).unwrap();
-        while page == "slow" && !self.go.load(Ordering::SeqCst) {
+        // Not for ever: a test that failed would wait for this to end.
+        let late = Instant::now() + Duration::from_secs(20);
+        while page == "slow" && !self.go.load(Ordering::SeqCst) && Instant::now() < late {
             std::thread::sleep(Duration::from_millis(5));
         }
         fs::create_dir_all(tree.join("out")).unwrap();
