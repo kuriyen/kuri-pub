@@ -52,6 +52,11 @@ a fresh install reaches through the app what the hand setup reaches.
   release and that the builder cannot patch: the setup page, and the
   native app on an owner's device. If the builder is ever allowed to
   change the native app, the same rule takes its owner methods away.
+  On a desktop two programs of one user can read each other's files, so a
+  desktop program built from a change runs in a sandbox that cannot read
+  other programs' data, or not under the same user on a machine that also
+  has the setup page or the assistant's own program. In a browser the
+  different origins do this, and on a phone the system does.
 - **A secret is made where it is used and never shown.** Pairing tickets
   between machines, Kavita's admin key and each reader's key are made by
   the program that needs them, kept in its state, and never shown to a
@@ -749,10 +754,31 @@ several paths (`drive.md`, "How folders are told apart"):
 
 Setup writes what the page is served with:
 - its headers, and the relay its policy names;
-- `/.kuri/app.json`;
+- `/.kuri/app.json`, what the server says of this home (below);
 - the follower's channels.
 
 The owner never writes web server configuration.
+
+**`/.kuri/app.json`.** The everyday page's server answers it itself, outside
+the version's files, so no version of the page can say it differently:
+
+```json
+{
+  "kind": "app", "name": "kuri-pub", "channel": "stable",
+  "setup": "https://setup.example",
+  "elsewhere": {"chat": "https://chat.example"}
+}
+```
+
+- `kind`, `name` and `channel` are what the page is: the name the depot
+  keeps it under, and the channel the server serves.
+- `setup` is the setup page's address.
+- `elsewhere` has, by app, the address of each other program of this home
+  that the page may only open, and never contain: in the system's browser
+  or as another program, never in a frame or a web view of its own. Setup
+  writes only names the home has, so one it does not run is not there.
+- An address is there only as `https://`, or as `http://localhost` in a
+  test. Setup writes no other.
 
 The setup page gains channel moves, for every app pub keeps:
 - put back an earlier version;
@@ -898,7 +924,9 @@ to nothing else.
   - the setup page, in `setup/`, as an app of its own that the builder
     never patches, built by itself from an upstream release;
   - it is opened in the system's browser or as another program, with no
-    more than the app's name in the link.
+    more than the app's name in the link;
+  - the everyday page draws a tab for each app setup says its device may
+    use, and only opens what `elsewhere` lists.
 - **The open edition's installer:**
   - `install` in one process, and `apply`;
   - a second manifest;
