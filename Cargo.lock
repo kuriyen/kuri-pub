@@ -2090,6 +2090,7 @@ name = "kuri-pub"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "kuri-link",
  "libc",
  "serde",
  "sha2 0.10.9",

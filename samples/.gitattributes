@@ -1,0 +1,4 @@
+# The bytes are the point: nothing is to change them on the way.
+* -text
+*.cbor binary
+*.bin binary

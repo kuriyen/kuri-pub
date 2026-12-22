@@ -1,0 +1,10 @@
+# `pub-preview`
+
+Shows a person a version made for them, before anyone keeps it
+([preview.md](../../docs/preview.md)).
+
+The one method, `look`, has arguments and a reply, and there is no stream.
+
+`url` opens the candidate in a browser, once, within `secs` seconds. Open it as
+it is. What stands after the `#` is a secret, so write it into no log and send
+it nowhere.

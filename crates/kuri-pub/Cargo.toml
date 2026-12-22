@@ -18,4 +18,6 @@ unicode-normalization = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
+# The faults in `samples/` are Kuri Link's own type, as its callers get them.
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.8.0" }
 tempfile = "3"
