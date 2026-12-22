@@ -209,6 +209,9 @@ The household page, the services page and each service's own setup page
 are one web app of their own, the setup page. The app's page, the one the
 builder may change, holds none of them.
 
+- Its source is in the Kuri app's repository, beside the other front ends,
+  in a directory of its own, `setup/`. It is built by itself, from an
+  upstream release and never from a patched tree.
 - It ships in the installer's release, and setup serves those bytes and
   no others, on an origin of its own, separate from the app's page and
   from the preview.
@@ -235,6 +238,19 @@ builder may change, holds none of them.
 
 Here an owner reaches the setup steps from a browser. The native app on an
 owner's device reaches the same methods with its `app` role.
+
+**How it is opened.** The app's page or the native app opens it in the
+system's browser, or as another program, and never in a web view of its
+own. Whoever holds a web view can read what it shows and act in it, so in
+one, an app the assistant has changed could act on the setup page for the
+person.
+
+**What a link to it may carry.** The name of the app it is opened for,
+`?app=KIND/NAME`, and that as a hint only. The page shows which app it is
+about. It takes no words to say and no answer from a link, since anything
+can open one: what is said, and what is agreed to, the person says on the
+page itself. The link that pairs a browser is another one, and carries its
+ticket ("Pairing a device", below).
 
 ## The household
 
@@ -743,10 +759,14 @@ to nothing else.
   - each service starts unconfigured;
   - `pub` checks the role on its changes;
   - the tools service;
-  - the setup service, and the setup page as an app of its own that the
-    builder never patches;
+  - the setup service;
   - the file-side program;
   - `stack/home.yaml`.
+- **The Kuri app:**
+  - the setup page, in `setup/`, as an app of its own that the builder
+    never patches, built by itself from an upstream release;
+  - it is opened in the system's browser or as another program, with no
+    more than the app's name in the link.
 - **The open edition's installer:**
   - `install` in one process, and `apply`;
   - a second manifest;
