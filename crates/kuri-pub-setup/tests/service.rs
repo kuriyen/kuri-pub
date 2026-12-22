@@ -734,6 +734,45 @@ async fn a_device_that_is_gone_again_is_no_ones() {
     assert_eq!(home.withdrawn(), [issued.name.as_str()]);
 }
 
+/// The assistant is an owner's, and no one's to give. So whoever is no owner
+/// any more does not have it, and the bridge to it is to forget them.
+#[tokio::test(start_paused = true)]
+async fn the_assistant_is_an_owners_for_as_long_as_they_are_one() {
+    let home = a_home_with_previews().await;
+    home.make(contract::ADD_SERVICE, json!({"service": "tinker"}))
+        .await;
+    let adult = json!({"person": "bo", "minor": false});
+    home.make(contract::SET_MINOR, adult).await;
+    let (tinker, builder) = ("tinker", "builder");
+    for person in ["ana", "bo"] {
+        let given = json!({"person": person, "service": tinker});
+        assert_eq!(home.refused(contract::GIVE, given).await, "not_owner");
+    }
+    let services = home.household().await.services;
+    let to_give = |name| services.iter().any(|s| s.service == name && s.given);
+    assert!(!to_give(tinker) && to_give(builder));
+    // What their assistant may do for them is given.
+    let given = json!({"person": "bo", "service": builder});
+    home.make(contract::GIVE, given).await;
+
+    let mut phone = json!({"person": "bo", "owner": true});
+    home.make(contract::SET_OWNER, phone.clone()).await;
+    let app = home.paired("bo", "app", 1).await;
+    let talks = |home: &Home| {
+        let world = home.world.lock();
+        world.gateway.may_use(&app).contains("pub-tinker/say")
+    };
+    assert!(talks(&home));
+    assert_eq!(home.world.lock().forget, [""; 0]);
+    phone["owner"] = json!(false);
+    home.make(contract::SET_OWNER, phone).await;
+    assert!(!talks(&home));
+    // Nor were they given the previewer. The rest they keep.
+    let mut forget = home.world.lock().forget.clone();
+    forget.sort();
+    assert_eq!(forget, ["previewer bo", "tinker bo"]);
+}
+
 /// A service that cannot forget one person is still asked for the others.
 #[tokio::test(start_paused = true)]
 async fn one_who_cannot_be_forgotten_keeps_no_one_else_waiting() {
@@ -812,7 +851,7 @@ async fn an_owner_is_shown_the_household() {
         runs.map(|s| s.service.as_str()).collect::<Vec<_>>(),
         ["drive"]
     );
-    assert_eq!(household.services.len(), 5);
+    assert_eq!(household.services.len(), 6);
     assert_eq!(household.trouble, None);
 
     // Its key may be said in capitals, as the gateway takes it.

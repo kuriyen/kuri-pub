@@ -340,6 +340,7 @@ impl Setup {
                 .into_iter()
                 .map(|service| ServiceItem {
                     runs: runs.contains(&service),
+                    given: self.catalog.is_given(&service),
                     service,
                 })
                 .collect(),

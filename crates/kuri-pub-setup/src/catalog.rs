@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use kuri_link::Scope;
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::FORGET;
-use kuri_pub::{drive, library, methods, preview};
+use kuri_pub::{drive, library, methods, preview, tinker};
 
 use crate::contract;
 use crate::grants::{self, Served, Services};
@@ -24,14 +24,17 @@ pub const PUB: &str = "pub";
 pub const LIBRARY: &str = "library";
 /// The drive.
 pub const DRIVE: &str = "drive";
+/// The bridge to the home's assistant, through which owners talk with it.
+pub const TINKER: &str = "tinker";
 
 /// The services a home can run, by name.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog(Services);
 
 impl Catalog {
-    /// pub's services. The builder and its previewer are among them if there
-    /// is an app the builder may change: `builder` names those as
+    /// pub's services. Those of "Ask for a change", which are the builder, its
+    /// previewer and the bridge to the assistant, are among them if there is
+    /// an app the builder may change: `builder` names those as
     /// [`kuri_pub::build::app_for`] does.
     pub fn new(builder: impl IntoIterator<Item = String>) -> Catalog {
         let one = |app: &str, table| vec![served(app, table)];
@@ -50,6 +53,7 @@ impl Catalog {
                 access::PREVIEWER.to_owned(),
                 one(preview::APP, access::PREVIEW),
             );
+            services.insert(TINKER.to_owned(), one(tinker::APP, access::TINKER));
         }
         Catalog(services)
     }
@@ -68,6 +72,14 @@ impl Catalog {
     pub fn apps(&self, service: &str) -> Vec<String> {
         let served = self.0.get(service).into_iter().flatten();
         served.map(|s| s.app.clone()).collect()
+    }
+
+    /// Whether giving `service` to someone gives them anything: whether it has
+    /// a method that is not an owner's or another service's.
+    pub fn is_given(&self, service: &str) -> bool {
+        let served = self.0.get(service).into_iter().flatten();
+        let mut methods = served.flat_map(|s| s.methods);
+        methods.any(|m| !matches!(m.kind, MethodKind::Owner | MethodKind::Service))
     }
 
     /// What a home that runs `running` serves its devices: those services,
@@ -127,12 +139,91 @@ fn served(app: &str, methods: &'static [Method]) -> Served {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::grants::Holder;
     use crate::household::Role;
 
     fn running(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Tables of [`access`] that are no service's here, each with why.
+    const LEFT_OUT: [(&str, &str); 1] =
+        [("FILES", "it starts the services, and is none an owner adds")];
+
+    /// An app pub gains is given to no one until it is some service's here,
+    /// and nothing else would say so: its own tests pair devices by hand. So
+    /// the tables are taken from where they are written. A new one fails this
+    /// until it is known, or is in [`LEFT_OUT`].
+    #[test]
+    fn every_app_of_pubs_is_known() {
+        let written: BTreeSet<&str> = include_str!("../../kuri-pub/src/access.rs")
+            .lines()
+            .filter_map(|line| line.strip_prefix("pub const ")?.split_once(": &[Method]"))
+            .map(|(table, _)| table)
+            .collect();
+        let build = "pub-build:app:page";
+        let known: [(&str, &str, &[Method]); 6] = [
+            ("PUB", methods::APP, access::PUB),
+            ("LIBRARY", library::APP, access::LIBRARY),
+            ("DRIVE", drive::APP, access::DRIVE),
+            ("BUILD", build, access::BUILD),
+            ("PREVIEW", preview::APP, access::PREVIEW),
+            ("TINKER", tinker::APP, access::TINKER),
+        ];
+        let left_out = LEFT_OUT.iter().map(|(table, _)| *table);
+        let here: BTreeSet<&str> = known.iter().map(|(t, ..)| *t).chain(left_out).collect();
+        assert_eq!(written, here);
+
+        let catalog = Catalog::new([build.to_owned()]);
+        let served: BTreeMap<&str, &[Method]> = catalog
+            .0
+            .values()
+            .flatten()
+            .map(|s| (s.app.as_str(), s.methods))
+            .collect();
+        let known: BTreeMap<&str, &[Method]> = known
+            .into_iter()
+            .map(|(_, app, methods)| (app, methods))
+            .collect();
+        assert_eq!(served, known);
+    }
+
+    /// Owners talk with the assistant, in the native app and on the setup
+    /// page. What it can change never does, and no one else does, given the
+    /// service by name or not.
+    #[test]
+    fn only_owners_talk_with_the_assistant() {
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let serving = catalog.serving(&running(&[access::BUILDER, access::PREVIEWER, TINKER]));
+        let given: BTreeSet<String> = [TINKER.to_owned()].into();
+        for (owner, role, talks) in [
+            (true, Role::App, true),
+            (true, Role::Setup, true),
+            (true, Role::Page, false),
+            (true, Role::Preview, false),
+            (true, Role::Agent, false),
+            (false, Role::App, false),
+            (false, Role::Setup, false),
+            (false, Role::Page, false),
+        ] {
+            let who = Holder {
+                owner,
+                given: given.clone(),
+                ..Holder::default()
+            };
+            let scope = grants::device(role, Some(&who), &serving);
+            for method in access::TINKER {
+                // A service's, such as `forget`, are no device's.
+                let talks = talks && method.kind == MethodKind::Owner;
+                let may = scope.allows(tinker::APP, method.name);
+                assert_eq!(may, talks, "{role}, an owner: {owner}, {}", method.name);
+            }
+        }
+        // A home that changes no app has no assistant to talk with.
+        assert!(!Catalog::new([]).knows(TINKER));
     }
 
     /// Setup's own methods are an owner's from the first change on, and are
@@ -177,6 +268,17 @@ mod tests {
         }
     }
 
+    /// What a service may ask of another is what names it in the contract's
+    /// tables, and is said nowhere else.
+    #[test]
+    fn the_builder_asks_pub_and_the_bridge() {
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let scope = grants::service(access::BUILDER, &catalog.0);
+        assert!(scope.allows(methods::APP, methods::OFFER));
+        assert!(scope.allows(tinker::APP, kuri_pub::told::TOLD));
+        assert!(!scope.allows(tinker::APP, tinker::SAY));
+    }
+
     #[test]
     fn only_what_the_home_runs_is_served() {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
@@ -216,6 +318,7 @@ mod tests {
                 "pub-library/folders",
                 "pub-library/forget",
                 "pub-preview/forget",
+                "pub-tinker/forget",
                 "pub/forget",
             ]
         );

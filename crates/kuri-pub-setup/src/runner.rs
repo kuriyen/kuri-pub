@@ -671,6 +671,17 @@ where
                     format!("this home cannot run a service called {service:?}"),
                 ));
             }
+            // It would be nothing they can use. And someone who then stops
+            // being an owner would still have it, by name, so it would never
+            // be asked to forget them.
+            Change::Grant { service, .. }
+                if self.catalog.knows(service) && !self.catalog.is_given(service) =>
+            {
+                return Err(fault(
+                    NOT_OWNER,
+                    format!("{service} is for owners alone, and they all have it"),
+                ));
+            }
             // No ticket is to make a device that its person could no longer
             // have. An owner who cannot stop being one keeps theirs.
             Change::SetOwner {

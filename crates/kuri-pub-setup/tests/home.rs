@@ -173,7 +173,8 @@ impl Phone {
         let mut can = BTreeSet::new();
         for (app, methods) in apps() {
             let client = self.app(app).await.unwrap();
-            for method in methods.iter().map(|m| m.name).chain([FORGET]) {
+            let methods: BTreeSet<&str> = methods.iter().map(|m| m.name).chain([FORGET]).collect();
+            for method in methods {
                 // With no arguments, a method of setup's own changes nothing,
                 // unless it is a ticket to look that is asked for.
                 match client.call(method, Value::Null).await {
@@ -249,6 +250,7 @@ fn apps() -> BTreeMap<&'static str, &'static [Method]> {
         ("pub", access::PUB),
         (BUILD, access::BUILD),
         ("pub-preview", access::PREVIEW),
+        ("pub-tinker", access::TINKER),
     ])
 }
 
@@ -370,6 +372,7 @@ async fn a_household() {
         behind(&control, "pub", Stand::default()).await,
         behind(&control, BUILD, Stand::default()).await,
         behind(&control, "pub-preview", Stand::default()).await,
+        behind(&control, "pub-tinker", Stand::default()).await,
     ];
     let mut setup = Setup {
         config: write_config(scratch.path(), &dir),
@@ -491,10 +494,21 @@ async fn a_household() {
     )
     .await;
     assert_eq!(agent.can().await, of(&[BUILD], &[Agent]));
-    let previewer = json!({"service": "previewer"});
-    ana.make(contract::ADD_SERVICE, previewer).await;
-    let previewer_is = json!({"person": "bo", "service": "previewer"});
-    ana.make(contract::GIVE, previewer_is).await;
+    // The rest of "Ask for a change". The conversation is for owners, and
+    // cannot be given to bo.
+    for service in ["previewer", "tinker"] {
+        ana.make(contract::ADD_SERVICE, json!({"service": service}))
+            .await;
+        let given = json!({"person": "bo", "service": service});
+        let given = ana.asks::<Made>(contract::GIVE, given).await;
+        assert_eq!(given.is_ok(), service == "previewer", "{given:?}");
+    }
+    soon("bo can look", async || {
+        bo.told().await.contains("pub-preview")
+    })
+    .await;
+    assert!(!bo.told().await.contains("pub-tinker"));
+    assert!(ana.told().await.contains("pub-tinker"));
 
     // Pages: the setup page is an owner's alone, and the app's page has no
     // owner's method, its person an owner or not.
@@ -504,7 +518,7 @@ async fn a_household() {
         .await;
     let link = issued.link.unwrap();
     assert!(link.starts_with("https://pub.example/#"));
-    let run = ["pub-drive", BUILD, "pub-preview"];
+    let run = ["pub-drive", BUILD, "pub-preview", "pub-tinker"];
     let mut pages = of(&run, &[Read, Member]);
     pages.extend(of(&[contract::APP], &[Read]));
     assert_eq!(page.can().await, pages);

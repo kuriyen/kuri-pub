@@ -51,7 +51,8 @@ pub const SET_OWNER: &str = "set_owner";
 pub const ADD_SERVICE: &str = "add_service";
 /// `call`: the home stops running a service; [`ServiceArgs`], [`Made`].
 pub const REMOVE_SERVICE: &str = "remove_service";
-/// `call`: gives a person a service; [`GiveArgs`], [`Made`].
+/// `call`: gives a person a service; [`GiveArgs`], [`Made`]. `not_owner` for
+/// one that owners alone use, who all have it.
 pub const GIVE: &str = "give";
 /// `call`: takes a service back from a person; [`GiveArgs`], [`Made`].
 pub const TAKE_BACK: &str = "take_back";
@@ -323,6 +324,9 @@ pub struct ServiceItem {
     pub service: String,
     /// Whether the home runs it.
     pub runs: bool,
+    /// Whether it can be given to someone. Not what owners alone use, which
+    /// they all have, nor what this setup does not know.
+    pub given: bool,
 }
 
 /// The addresses of a home's pages, each page's first the one a link opens

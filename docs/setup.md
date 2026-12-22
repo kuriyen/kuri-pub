@@ -592,13 +592,13 @@ since who lives in the home and what they have are for its owners to see:
 |---|---|---|
 | `apps` | none | which apps the calling device may use; a read method |
 | `look_ticket` | none | a ticket for a preview of the caller's own, and the link that opens the page with it; a member method |
-| `household` | none | everyone, with their devices, their tickets and what they were given; the services and which run; the pages' addresses; how far the changes are done, and what each other one waits for |
+| `household` | none | everyone, with their devices, their tickets and what they were given; the services, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
 | `set_minor` | `{person, minor}` | says whether they are under age |
 | `set_owner` | `{person, owner}` | makes them an owner, or no longer one |
 | `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it |
-| `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back |
+| `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back; one that owners alone use is not given |
 | `pair` | `{person, role, agent?, origin?}` | a ticket for one device, and for a page the link that opens it |
 | `withdraw` | `{ticket}` | a ticket not yet redeemed can no longer be |
 | `unpair` | `{device}` | removes a device |
@@ -915,7 +915,10 @@ for:
 
 Its two pairings come from setup:
 - the one it serves through;
-- the one it calls `pub` with, as the service `builder`.
+- the one it calls others with, as the service `builder`: `pub`, and the
+  bridge, for what the person said to the assistant. What it may use of them
+  is what names it in the contract's tables (`kuri_pub::access`), as for
+  every service.
 
 So does the assistant's: for each person an owner lets it act for, a
 pairing as an agent for that person, which allows the builder's methods for
@@ -931,6 +934,19 @@ machine, beside the web server, and has two pairings: one it serves
 `pub-preview` through, and one as the service `previewer`, which reads
 versions from `pub`. The web server sends the preview's address to it, and
 to nothing else.
+
+It adds as well the **bridge** (`tinker.md`), through which an owner talks
+with the assistant on the setup page and in the native app. It runs beside
+the assistant, as its user, and has one pairing, which it serves `pub-tinker`
+through. All its methods but `forget` are owner methods, so no page a change
+can reach has them, nor has a preview, an agent or anyone who is no owner. So
+`tinker` is no one's to give: `give` refuses it, and it is asked to forget
+whoever stops being an owner, with the link to their assistant.
+
+The builder, the previewer and the bridge are three services in the
+household, `builder`, `previewer` and `tinker`, since each is a program that
+can be removed by itself. For an owner they are one choice, "Ask for a
+change".
 
 ## Every hand step, and where it goes
 
