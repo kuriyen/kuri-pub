@@ -61,6 +61,12 @@ const fn member(name: &'static str) -> Method {
     }
 }
 
+/// What keeps something of whoever has pub, in the order it is asked to
+/// forget them, each once the one before has answered. The builder may be
+/// about to offer the depot a candidate made for them, which has to be there
+/// before the depot drops what it holds. The previewer reads from the depot.
+pub const IN_TURN: [&str; 3] = [access::BUILDER, PUB, access::PREVIEWER];
+
 /// The services a home can run, by name.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog(Services);
@@ -107,6 +113,31 @@ impl Catalog {
     pub fn apps(&self, service: &str) -> Vec<String> {
         let served = self.0.get(service).into_iter().flatten();
         served.map(|s| s.app.clone()).collect()
+    }
+
+    /// The apps to ask, in turn, to forget someone whom `service` has to, each
+    /// with the service whose it is. Of the services another's asks as well
+    /// ([`Catalog::asked_with`]), those the home runs. None for a service
+    /// this setup does not know.
+    pub fn in_turn(&self, service: &str, running: &BTreeSet<String>) -> Vec<(String, String)> {
+        let in_turn = match service {
+            PUB => IN_TURN.as_slice(),
+            _ => &[service],
+        };
+        in_turn
+            .iter()
+            .filter(|one| **one == service || running.contains(**one))
+            .flat_map(|one| {
+                let apps = self.apps(one).into_iter();
+                apps.map(|app| ((*one).to_owned(), app))
+            })
+            .collect()
+    }
+
+    /// The service, if there is one, that `service` is asked with to forget
+    /// someone, and not by itself, when both have to.
+    pub fn asked_with(service: &str) -> Option<&'static str> {
+        (service != PUB && IN_TURN.contains(&service)).then_some(PUB)
     }
 
     /// Whether giving `service` to someone gives them anything: whether it has
@@ -367,6 +398,35 @@ mod tests {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
         assert!(catalog.knows("builder") && catalog.knows("previewer"));
         assert_eq!(catalog.apps("builder"), ["pub-build:app:page"]);
+    }
+
+    /// Whoever loses pub is forgotten by the three that keep something of
+    /// them, or by those of the three the home runs.
+    #[test]
+    fn pubs_programs_forget_in_turn() {
+        let catalog = Catalog::new(["pub-build:app:a", "pub-build:mod:b"].map(str::to_owned));
+        let asked = |service: &str, runs: &[&str]| -> Vec<String> {
+            let apps = catalog.in_turn(service, &running(runs)).into_iter();
+            apps.map(|(of, app)| format!("{of} {app}")).collect()
+        };
+        let builder = ["builder pub-build:app:a", "builder pub-build:mod:b"];
+        let all = ["previewer", "pub", "drive", "builder"];
+        assert_eq!(
+            asked(PUB, &all),
+            [&builder[..], &["pub pub", "previewer pub-preview"]].concat()
+        );
+        assert_eq!(asked(PUB, &["pub"]), ["pub pub"]);
+        assert_eq!(asked(PUB, &all[..2]), ["pub pub", "previewer pub-preview"]);
+        assert_eq!(asked(access::BUILDER, &all), builder);
+        assert_eq!(asked(DRIVE, &all), ["drive pub-drive"]);
+        assert!(asked("music", &["music"]).is_empty());
+        let with_pub = [access::BUILDER, access::PREVIEWER];
+        for service in catalog.names().filter(|s| !with_pub.contains(s)) {
+            assert_eq!(Catalog::asked_with(service), None, "{service}");
+        }
+        for service in with_pub {
+            assert_eq!(Catalog::asked_with(service), Some(PUB), "{service}");
+        }
     }
 
     /// Setup writes the household and has services forget, and reads or

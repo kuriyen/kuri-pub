@@ -63,7 +63,9 @@ struct Inner {
     deaf: bool,
     /// The one person services cannot forget, if there is one.
     stuck: Option<String>,
-    /// Which service was asked to forget whom.
+    /// The one app that does not answer, if there is one.
+    silent_app: Option<&'static str>,
+    /// Which app was asked to forget whom.
     forget: Vec<String>,
 }
 
@@ -118,12 +120,11 @@ impl Control for World {
 }
 
 impl Forgetful for World {
-    async fn forget(&self, forget: &Forget) -> Result<(), String> {
+    async fn forget(&self, app: &str, forget: &Forget) -> Result<(), String> {
         let mut world = self.lock();
-        world
-            .forget
-            .push(format!("{} {}", forget.service, forget.person));
-        match world.deaf || world.stuck.as_ref() == Some(&forget.person) {
+        world.forget.push(format!("{app} {}", forget.person));
+        let silent = world.silent_app == Some(app);
+        match world.deaf || silent || world.stuck.as_ref() == Some(&forget.person) {
             true => Err("it does not hear".into()),
             false => Ok(()),
         }
@@ -921,7 +922,7 @@ async fn no_one_is_forgotten_while_the_gateway_does_not_answer() {
     assert!(!made.done);
     {
         let mut world = home.world.lock();
-        assert!(world.forget.iter().all(|asked| asked == "drive bo"));
+        assert!(world.forget.iter().all(|asked| asked == "pub-drive bo"));
         assert!(!world.forget.is_empty());
         world.gone = true;
     }
@@ -933,7 +934,7 @@ async fn no_one_is_forgotten_while_the_gateway_does_not_answer() {
     assert_eq!(home.world.lock().forget, [""; 0]);
     home.world.lock().gone = false;
     tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(home.world.lock().forget, ["drive bo"]);
+    assert_eq!(home.world.lock().forget, ["pub-drive bo"]);
     assert_eq!(home.household().await.done, made.number);
 }
 
@@ -988,7 +989,111 @@ async fn the_assistant_is_an_owners_for_as_long_as_they_are_one() {
     // Nor were they given the previewer. The rest they keep.
     let mut forget = home.world.lock().forget.clone();
     forget.sort();
-    assert_eq!(forget, ["previewer bo", "tinker bo"]);
+    assert_eq!(forget, ["pub-preview bo", "pub-tinker bo"]);
+}
+
+/// A home where bo was given pub and the builder, and is paired; bo's app.
+async fn a_home_where_bo_has_pub() -> (Home, String) {
+    let home = a_home_with_previews().await;
+    home.make(setup::ADD_SERVICE, json!({"service": "pub"}))
+        .await;
+    for service in ["pub", "builder"] {
+        let given = json!({"person": "bo", "service": service});
+        home.make(setup::GIVE, given).await;
+    }
+    let args = json!({"person": "bo", "role": "agent", "agent": "tinker"});
+    let issued: Issued = home.ana(setup::PAIR, args).await.unwrap();
+    let agent = home.redeem(&issued.ticket, 1);
+    home.settled().await;
+    (home, agent)
+}
+
+/// What was made for whoever lost pub goes from the builder, the depot and
+/// the previewer, in that order: none is asked before the one before it has
+/// answered, whatever comes between, a restart of setup too.
+#[tokio::test(start_paused = true)]
+async fn pubs_programs_forget_in_turn() {
+    const TURN: [&str; 3] = ["pub-build:app:kuri-pub bo", "pub bo", "pub-preview bo"];
+    let (mut home, agent) = a_home_where_bo_has_pub().await;
+    let makes = |home: &Home| {
+        let world = home.world.lock();
+        world
+            .gateway
+            .may_use(&agent)
+            .contains("pub-build:app:kuri-pub/make")
+    };
+    assert!(makes(&home) && home.world.lock().forget.is_empty());
+
+    home.world.lock().silent_app = Some("pub-build:app:kuri-pub");
+    let lost = json!({"person": "bo", "service": "pub"});
+    let made: Made = home.ana(setup::TAKE_BACK, lost).await.unwrap();
+    assert!(!made.done);
+    // Bo was given the builder, and would be known there again.
+    assert!(!makes(&home));
+    let mut asked = 0;
+    for (turn, silent) in [Some("pub"), Some("pub-preview"), None].iter().enumerate() {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        {
+            let world = home.world.lock();
+            let since = &world.forget[asked..];
+            assert!(since.len() > 2, "{since:?}");
+            // Each time from the first on, to the one that does not answer.
+            for (i, app) in since.iter().enumerate() {
+                assert_eq!(app, TURN[i % (turn + 1)], "{since:?}");
+            }
+        }
+        let household = home.household().await;
+        let [waits] = household.waiting.as_slice() else {
+            panic!("{household:?}");
+        };
+        assert_eq!((waits.service.as_str(), waits.number), ("pub", made.number));
+        let (app, _) = TURN[turn].split_once(' ').unwrap();
+        let why = waits.why.as_deref().unwrap();
+        assert!(why.starts_with(&format!("{app}: ")), "{why}");
+        assert_eq!(household.done, made.number - 1);
+
+        let Home { world, setup, dir } = home;
+        drop(setup);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        {
+            let mut world = world.lock();
+            world.silent_app = *silent;
+            asked = world.forget.len();
+        }
+        home = Home::start(world, dir, &["pub-build:app:kuri-pub"], Vec::new());
+    }
+    home.settled().await;
+    assert_eq!(home.world.lock().forget[asked..], TURN);
+    let household = home.household().await;
+    assert_eq!((household.waiting.len(), household.done), (0, made.number));
+    assert!(makes(&home), "the builder is still theirs");
+}
+
+/// Someone who is removed is forgotten by each once, the three that go
+/// together in their order.
+#[tokio::test(start_paused = true)]
+async fn someone_removed_is_forgotten_by_each_once() {
+    let (home, _) = a_home_where_bo_has_pub().await;
+    home.make(setup::REMOVE_PERSON, json!({"person": "bo"}))
+        .await;
+    home.settled().await;
+    let asked = home.world.lock().forget.clone();
+    let of_drive = |asked: &&String| asked.as_str() == "pub-drive bo";
+    assert_eq!(asked.iter().filter(of_drive).count(), 1);
+    let others: Vec<&String> = asked.iter().filter(|a| !of_drive(a)).collect();
+    let turn = ["pub-build:app:kuri-pub bo", "pub bo", "pub-preview bo"];
+    assert_eq!(others, turn);
+
+    // Whoever loses the builder alone is forgotten there alone.
+    home.make(setup::ADD_PERSON, json!({"person": "cy"})).await;
+    for service in ["pub", "builder"] {
+        let given = json!({"person": "cy", "service": service});
+        home.make(setup::GIVE, given).await;
+    }
+    home.world.lock().forget.clear();
+    let builder = json!({"person": "cy", "service": "builder"});
+    home.make(setup::TAKE_BACK, builder).await;
+    assert_eq!(home.world.lock().forget, ["pub-build:app:kuri-pub cy"]);
 }
 
 /// A service that cannot forget one person is still asked for the others.

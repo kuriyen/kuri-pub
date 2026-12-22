@@ -182,13 +182,14 @@ impl Forgets {
     }
 
     /// `forget` was answered. Whether that settles what was owed: an answer
-    /// to one asked before the account moved on changes nothing.
+    /// to one asked before the account moved on changes nothing. One that was
+    /// asked for a later change than this account owes covers it.
     pub fn answered(&mut self, forget: &Forget) -> bool {
         let Some(owed) = self.owed.get_mut(&forget.service) else {
             return false;
         };
         let last = owed.get(&forget.person).map(|owed| owed.last);
-        if last != Some(forget.number) {
+        if last.is_none_or(|last| last > forget.number) {
             return false;
         }
         owed.remove(&forget.person);

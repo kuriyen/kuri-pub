@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::Catalog;
 use crate::forgets::{Forget, Forgets, OutOfOrder};
 use crate::gateway::{AtGateway, Control, ControlError};
 use crate::grants::{self, Services};
@@ -96,15 +97,19 @@ impl Kept {
     }
 
     /// A service has answered `forget`. Whether that was still owed. Someone
-    /// given the service back meanwhile was kept from it until now, so the
-    /// gateway is to be told again what their devices may use.
+    /// given the service back meanwhile was kept from it until now, as they
+    /// were from what was asked with it, so the gateway is to be told again
+    /// what their devices may use.
     pub fn answered(&mut self, forget: &Forget) -> bool {
         if !self.forgets.answered(forget) {
             return false;
         }
-        let runs = self.home.services.contains(&forget.service);
+        let service = forget.service.as_str();
+        let kept_from =
+            |other: &str| other == service || Catalog::asked_with(other) == Some(service);
+        let mut runs = self.home.services.iter().filter(|other| kept_from(other));
         let holder = self.home.holder(&forget.person, &self.forgets);
-        if runs && holder.is_some_and(|h| h.has(&forget.service)) {
+        if holder.is_some_and(|holder| runs.any(|other| holder.has(other))) {
             self.gateway.say_again(forget.number);
         }
         true

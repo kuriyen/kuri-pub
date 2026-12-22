@@ -28,6 +28,7 @@ use kuri_link::{PeerId, Person, Scope};
 use kuri_pub::setup;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::catalog::{IN_TURN, PUB};
 use crate::forgets::Forgets;
 use crate::grants::{self, Holder, Services};
 
@@ -561,10 +562,18 @@ impl Home {
     /// What `person` has of the services, with what `forgets` still keeps
     /// them from; `None` for someone the household does not hold.
     pub fn holder(&self, person: &str, forgets: &Forgets) -> Option<Holder> {
-        self.persons.get(person).map(|resident| Holder {
+        let resident = self.persons.get(person)?;
+        let mut withheld = forgets.withheld(person);
+        // The builder and the previewer are asked to forget whoever has yet to
+        // be forgotten by the depot, whatever they were given of the two.
+        // Used by them meanwhile, either would know them again.
+        if withheld.contains(PUB) && self.services.contains(PUB) {
+            withheld.extend(IN_TURN.map(str::to_owned));
+        }
+        Some(Holder {
             owner: resident.owner,
             given: resident.given.clone(),
-            withheld: forgets.withheld(person),
+            withheld,
         })
     }
 

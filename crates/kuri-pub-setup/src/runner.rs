@@ -69,9 +69,48 @@ const PAUSE: Duration = Duration::from_millis(500);
 
 /// The services of the home, as setup calls them.
 pub trait Forgetful: Send + Sync + 'static {
-    /// Asks the service to forget the person. Whether it has answered that
-    /// it did; if not, why.
-    fn forget(&self, forget: &Forget) -> impl Future<Output = Result<(), String>> + Send;
+    /// Asks `app` to forget the person. Whether it has answered that it did;
+    /// if not, why.
+    fn forget(&self, app: &str, forget: &Forget)
+    -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// What came of a `forget`.
+struct Forgot {
+    forget: Forget,
+    /// The services that were asked, the one that owes it among them.
+    asked: BTreeSet<String>,
+    /// Whether all have answered that they did; if not, why.
+    answer: Result<(), String>,
+}
+
+/// Has `apps`, each with the service whose it is, forget the person one after
+/// another: none is asked before the one before it has answered. Begun again
+/// after a failure, it begins with the first, which answers again.
+async fn forget_in_turn(
+    services: Arc<impl Forgetful>,
+    forget: Forget,
+    apps: Vec<(String, String)>,
+) -> Forgot {
+    let asked = apps.iter().map(|(service, _)| service.clone()).collect();
+    let mut answer = match apps.is_empty() {
+        true => Err(format!("this setup does not know {}", forget.service)),
+        false => Ok(()),
+    };
+    for (_, app) in &apps {
+        answer = services.forget(app, &forget).await;
+        if let Err(why) = &mut answer {
+            if apps.len() > 1 {
+                *why = format!("{app}: {why}");
+            }
+            break;
+        }
+    }
+    Forgot {
+        forget,
+        asked,
+        answer,
+    }
 }
 
 /// Where things stand.
@@ -289,7 +328,7 @@ pub struct Runner<L, G, S, D> {
     look: Instant,
     look_for_devices: Instant,
     asked: BTreeMap<String, Asked>,
-    asking: JoinSet<(Forget, Result<(), String>)>,
+    asking: JoinSet<Forgot>,
     /// By device that asked for one, the ticket to look that it was given
     /// last. A ticket is a secret, and is kept nowhere else.
     looks: BTreeMap<String, Look>,
@@ -557,7 +596,15 @@ where
     /// Asks each service that owes a `forget` for one of those it owes,
     /// unless it is being asked, or has just not answered.
     fn ask(&mut self) {
-        let due = self.kept.due();
+        let owed = self.kept.due();
+        // Those that another's asks for are asked with it, and not before.
+        let with_another = |forget: &Forget| {
+            Catalog::asked_with(&forget.service).is_some_and(|with| {
+                let mut owed = owed.iter();
+                owed.any(|other| other.service == with && other.person == forget.person)
+            })
+        };
+        let due: Vec<&Forget> = owed.iter().filter(|f| !with_another(f)).collect();
         let owes = |service: &str| due.iter().any(|f| f.service == service);
         self.asked
             .retain(|service, asked| asked.busy || owes(service));
@@ -579,22 +626,25 @@ where
             }
             let owed = || due.iter().filter(|f| f.service == *service);
             let next = owed().find(|f| Some(&f.person) > asked.last.as_ref());
-            let Some(forget) = next.or_else(|| owed().next()).cloned() else {
+            let Some(&forget) = next.or_else(|| owed().next()) else {
                 continue;
             };
             asked.busy = true;
             asked.last = Some(forget.person.clone());
-            let services = self.services.clone();
-            self.asking.spawn(async move {
-                let answer = services.forget(&forget).await;
-                (forget, answer)
-            });
+            let apps = self.catalog.in_turn(service, &self.kept.home.services);
+            self.asking
+                .spawn(forget_in_turn(self.services.clone(), forget.clone(), apps));
         }
     }
 
     /// Takes in what a service answered to a `forget`.
-    fn heard(&mut self, answer: Result<(Forget, Result<(), String>), JoinError>) {
-        let Ok((forget, answer)) = answer else {
+    fn heard(&mut self, answer: Result<Forgot, JoinError>) {
+        let Ok(Forgot {
+            forget,
+            asked: services,
+            answer,
+        }) = answer
+        else {
             // Which it was is not known. Asked twice, none is worse off.
             for asked in self.asked.values_mut().filter(|asked| asked.busy) {
                 asked.busy = false;
@@ -615,8 +665,18 @@ where
                 }
             }
         }
-        if answer.is_ok() && self.kept.answered(&forget) {
-            self.saved = false;
+        if answer.is_err() {
+            return;
+        }
+        // What others owed about the same person was asked for with it.
+        for service in services {
+            let theirs = Forget {
+                service,
+                ..forget.clone()
+            };
+            if self.kept.answered(&theirs) {
+                self.saved = false;
+            }
         }
     }
 

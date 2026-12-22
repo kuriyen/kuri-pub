@@ -12,6 +12,8 @@
 //! - what a device can use is what a household since the last change that was
 //!   shown as done gives it, and never less than what all of those give it;
 //! - a service knows no one it was to forget in a change shown as done;
+//! - whoever loses pub is forgotten by the builder, the depot and the
+//!   previewer one after another;
 //! - what was shown as done stays done, whoever dies.
 //!
 //! At the end of each run everything asked for is done, and setup, started
@@ -34,10 +36,10 @@ use std::time::Duration;
 use kuri_link::NodeKey;
 use kuri_pub::Fault;
 use kuri_pub::access::{Method, MethodKind};
-use kuri_pub_setup::catalog::Catalog;
+use kuri_pub_setup::catalog::{Catalog, IN_TURN, PUB};
 use kuri_pub_setup::forgets::{Forget, Forgets};
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
-use kuri_pub_setup::grants::{self, Served, Services};
+use kuri_pub_setup::grants::{Served, Services};
 use kuri_pub_setup::household::{Change, Device, Home, Role};
 use kuri_pub_setup::log::{Log, LogError, Page};
 use kuri_pub_setup::runner::{Forgetful, Handle, Runner, View};
@@ -310,13 +312,37 @@ impl World {
         answer
     }
 
-    /// `forget`, asked of a service.
-    fn forget(&mut self, forget: &Forget) {
-        let Forget {
-            service,
-            person,
-            number,
-        } = forget;
+    /// Whether `home` runs pub and `person` was not given it.
+    fn without_pub(home: &Home, person: &str) -> bool {
+        let holder = home.holder(person, &Forgets::default());
+        home.services.contains(PUB) && holder.is_none_or(|holder| !holder.was_given(PUB))
+    }
+
+    /// `app` is about to be asked to forget someone. If that is since they
+    /// lost pub, whatever is asked before it has answered as much. What came to
+    /// that since, from someone who has it again, is of after.
+    fn asked(&mut self, app: &str, forget: &Forget) {
+        let Forget { person, number, .. } = forget;
+        let before = match app {
+            PUB => IN_TURN[0],
+            _ if app == IN_TURN[2] => PUB,
+            _ => return,
+        };
+        let mut since = (*number..=self.dot.newest()).map(|n| self.dot.home(n));
+        let lost =
+            since.all(|home| home.services.contains(before) && World::without_pub(home, person));
+        let before_it = self.services.get(before);
+        let answered = before_it.and_then(|service| service.forgot.get(person));
+        if lost && answered.is_none_or(|last| last < number) {
+            self.wrong(format!(
+                "{app} was asked to forget {person} before {before} had"
+            ));
+        }
+    }
+
+    /// `forget`, asked of `service`, whose app has its name.
+    fn forget(&mut self, service: &String, forget: &Forget) {
+        let Forget { person, number, .. } = forget;
         let at = self.services.entry(service.clone()).or_default();
         if at.forgot.get(person).is_some_and(|last| last >= number) {
             return;
@@ -398,6 +424,15 @@ impl World {
         }
     }
 
+    /// Whether `rule` is of a service that `device`'s person may be kept from
+    /// though they have it, since they lost pub after what was shown as done.
+    fn kept_from(&self, rule: &str, device: &Device) -> bool {
+        let with_pub = of_service(rule).and_then(|service| Catalog::asked_with(service));
+        let without = |n: u64| World::without_pub(self.dot.home(n), &device.person);
+        let mut since = self.told + 1..=self.dot.newest();
+        with_pub.is_some() && since.any(|n| without(n) && !without(n - 1))
+    }
+
     fn holds(&self) -> Result<(), String> {
         let newest = self.dot.newest();
         let at = |number: u64| &self.entitled[usize::try_from(number).unwrap()];
@@ -453,7 +488,7 @@ impl World {
                     let entitled = at(n).get(key);
                     entitled.is_some_and(|(is, rules)| is == device && rules.contains(rule))
                 });
-                if still && !may_use.contains(rule) {
+                if still && !may_use.contains(rule) && !self.kept_from(rule, device) {
                     return Err(format!(
                         "{} of {} cannot use {rule}, though {} was shown as done",
                         short(key),
@@ -542,8 +577,7 @@ fn claims_by(home: &Home, device: &Device) -> (bool, bool, bool) {
 fn entitled(home: &Home) -> BTreeMap<String, (Device, BTreeSet<String>)> {
     let serving = catalog().serving(&home.services);
     let entitled = home.devices.iter().map(|(key, device)| {
-        let holder = home.holder(&device.person, &Forgets::default());
-        let scope = grants::device(device.role, holder.as_ref(), &serving);
+        let scope = home.allows(device, &Forgets::default(), &serving);
         let rules = scope.rules().map(|rule| rule.to_string()).collect();
         (key.clone(), (device.clone(), rules))
     });
@@ -551,7 +585,7 @@ fn entitled(home: &Home) -> BTreeMap<String, (Device, BTreeSet<String>)> {
 }
 
 /// The services of the model home. Each serves one app of the same name.
-const NAMES: [&str; 3] = ["drive", "library", "builder"];
+const NAMES: [&str; 5] = ["drive", "library", "builder", "pub", "previewer"];
 
 const fn method(name: &'static str, kind: MethodKind) -> Method {
     let services = &[];
@@ -716,10 +750,11 @@ impl Control for Reach {
 }
 
 impl Forgetful for Reach {
-    async fn forget(&self, forget: &Forget) -> Result<(), String> {
-        let forget = forget.clone();
-        let what = format!("{forget:?}");
-        let answer = self.wait(Of::Remote, what, move |w| w.forget(&forget));
+    async fn forget(&self, app: &str, forget: &Forget) -> Result<(), String> {
+        let (app, forget) = (app.to_owned(), forget.clone());
+        let what = format!("{app}: {forget:?}");
+        self.shared.lock().asked(&app, &forget);
+        let answer = self.wait(Of::Remote, what, move |w| w.forget(&app, &forget));
         answer.await.ok_or_else(|| "no answer".into())
     }
 }
@@ -1114,6 +1149,31 @@ fn someone_looks(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
     })
 }
 
+/// Someone who has pub loses it, has it back before it was forgotten, and
+/// loses it again, with the builder theirs all along. Then they have it once
+/// more, the previewer goes, and they are removed.
+fn someone_loses_pub(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        home.ask(None, add("ana", false, true)).await;
+        for each in IN_TURN {
+            home.ask(None, service(each)).await;
+        }
+        home.ask(ana, add("bo", false, false)).await;
+        home.ask(ana, give("bo", "builder")).await;
+        home.make(ana, give("bo", "pub")).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        home.ask(ana, take_back("bo", "pub")).await;
+        home.ask(ana, give("bo", "pub")).await;
+        home.make(ana, take_back("bo", "pub")).await;
+        home.make(ana, give("bo", "pub")).await;
+        let service = "previewer".to_owned();
+        home.make(ana, Change::RemoveService { service }).await;
+        let person = "bo".into();
+        home.make(ana, Change::RemovePerson { person }).await;
+    })
+}
+
 /// Runs `story` with what goes wrong in `plan`; whom each step of it was
 /// asked of.
 fn run(story: Story, plan: &Plan) -> Vec<Of> {
@@ -1280,6 +1340,11 @@ fn one_thing_goes_wrong_as_someone_looks() {
 }
 
 #[test]
+fn one_thing_goes_wrong_as_someone_loses_pub() {
+    within(LIMIT, || one_thing_goes_wrong(someone_loses_pub));
+}
+
+#[test]
 fn setup_dies_as_it_keeps_something_and_then_the_machine_does() {
     within(LIMIT, || {
         setup_dies_and_then_the_machine(someone_comes_and_goes);
@@ -1294,6 +1359,7 @@ fn several_things_go_wrong_in_each_story() {
             an_owner_for_a_while,
             a_phone_is_passed_on,
             someone_looks,
+            someone_loses_pub,
         ] {
             several_things_go_wrong(story);
         }

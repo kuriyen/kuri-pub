@@ -33,7 +33,9 @@ use crate::service::Setup;
 
 /// The longest the log may take to answer, connecting to it included.
 const LOG_WAIT: Duration = Duration::from_secs(10);
-/// The longest a service may take to forget someone.
+/// The longest a service may take to forget someone. One that takes longer, as
+/// the builder does until a candidate it is handing over is, is asked again,
+/// and answers once it has.
 const FORGET_WAIT: Duration = Duration::from_secs(30);
 /// How long pairing may take.
 const PAIR_WAIT: Duration = Duration::from_secs(10);
@@ -224,23 +226,14 @@ impl Log for Services {
 }
 
 impl Forgetful for Services {
-    /// Asks every app of the service, since each may keep something. One
-    /// this setup does not know cannot be asked.
-    async fn forget(&self, forget: &Forget) -> Result<(), String> {
-        let apps = self.inner.catalog.apps(&forget.service);
-        if apps.is_empty() {
-            return Err(format!("this setup does not know {}", forget.service));
-        }
+    async fn forget(&self, app: &str, forget: &Forget) -> Result<(), String> {
         let args = ForgetArgs {
             person: forget.person.clone(),
             number: forget.number,
         };
-        for app in apps {
-            // Whatever it answers with, it has answered that it did.
-            let answer: Result<Value, Missed> = self.call(&app, FORGET, &args, FORGET_WAIT).await;
-            answer.map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        // Whatever it answers with, it has answered that it did.
+        let answer: Result<Value, Missed> = self.call(app, FORGET, &args, FORGET_WAIT).await;
+        answer.map(drop).map_err(|e| e.to_string())
     }
 }
 

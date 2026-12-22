@@ -4,7 +4,6 @@
 
 mod dot;
 
-use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -208,9 +207,10 @@ fn add(person: &str) -> Change {
     }
 }
 
-fn forget(service: &str) -> Forget {
+/// Bo, whom some service is to forget.
+fn bo() -> Forget {
     Forget {
-        service: service.into(),
+        service: "any".into(),
         person: "bo".into(),
         number: 5,
     }
@@ -246,7 +246,7 @@ async fn setup_pairs_itself_and_writes_the_log() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_app_of_a_service_is_asked_to_forget() {
+async fn a_service_is_told_whom_to_forget() {
     within(async {
         let home = Home::new().await;
         let builds = [Forgetting::default(), Forgetting::default()];
@@ -255,12 +255,11 @@ async fn every_app_of_a_service_is_asked_to_forget() {
             home.serves("pub-build:app:two", builds[1].clone()).await,
         ];
         let setup = home.setup().await;
-        setup.forget(&forget("builder")).await.unwrap();
-        for build in builds {
-            let person = "bo".into();
-            let asked = build.asked.lock().unwrap();
-            assert_eq!(*asked, [ForgetArgs { person, number: 5 }]);
-        }
+        setup.forget("pub-build:app:two", &bo()).await.unwrap();
+        assert!(builds[0].asked.lock().unwrap().is_empty());
+        let person = "bo".into();
+        let asked = builds[1].asked.lock().unwrap();
+        assert_eq!(*asked, [ForgetArgs { person, number: 5 }]);
     })
     .await;
 }
@@ -278,22 +277,16 @@ async fn a_service_that_did_not_forget_is_not_said_to_have() {
         let _behind = [
             home.serves("pub-drive", fails).await,
             home.serves("pub-library", Older).await,
-            home.serves("pub-build:app:one", Forgetting::default())
-                .await,
         ];
         let setup = home.setup().await;
-        let why = BTreeMap::from([
-            ("drive", "the disk is full"),
-            ("library", "no_such_method"),
+        for (app, why) in [
+            ("pub-drive", "the disk is full"),
+            ("pub-library", "no_such_method"),
             // Nothing serves it.
             ("pub", "no answer"),
-            // Half of it is off.
-            ("builder", "no answer"),
-            ("music", "does not know"),
-        ]);
-        for (service, why) in why {
-            let refused = setup.forget(&forget(service)).await.unwrap_err();
-            assert!(refused.contains(why), "{service}: {refused}");
+        ] {
+            let refused = setup.forget(app, &bo()).await.unwrap_err();
+            assert!(refused.contains(why), "{app}: {refused}");
         }
     })
     .await;

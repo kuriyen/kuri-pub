@@ -579,6 +579,13 @@ every start, so no one ever carries one to it.
   the same number, which kuri-dot answers with the number it has. If it
   still cannot tell, the owner is told so, and the gateway is told nothing
   until the log can say.
+- **pub's programs forget one after another.** Someone is given `pub`, and
+  the builder and the previewer keep something of them as well. So when they
+  lose `pub`, setup asks the builder first, then the depot, then the
+  previewer, each once the one before has answered, and counts the `forget`
+  as answered when all have. One the home does not run is left out. Until
+  then they are kept from all three, though they were given one of the
+  others by name.
 - **Nothing is shown as done before setup has it on disk.**
 
 What setup keeps is one file: the household up to some change, which
