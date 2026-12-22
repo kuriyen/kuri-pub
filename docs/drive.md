@@ -45,6 +45,11 @@ Know these too before you rely on it:
 
 ## Setting it up
 
+In a home that has setup, none of this is done by hand: the program that runs
+pub's services where the files are runs the drive too, and an owner adds it
+from the setup page ([files.md](files.md)). What follows is for a drive that
+runs by itself.
+
 You need:
 
 - the machine that stores the files. It runs Linux 3.10 or later, with

@@ -8,6 +8,11 @@
 //! share = "/srv/pub/mods"             # where versions are delivered to;
 //!                                     # without it none is
 //! user = "pub-depot"                  # whom it runs as
+//!
+//! [drive]
+//! roots = ["/srv"]                    # what the owners may share from
+//! user = "pub-drive"
+//! max_file_gib = 64                   # the largest file it takes
 //! ```
 //!
 //! A service that has no section here cannot be started. `user` needs the
@@ -15,6 +20,10 @@
 //! user.
 //!
 //! Every path is absolute, and a key the file does not know is refused.
+//!
+//! What the drive keeps out is not written here, since whoever writes the file
+//! would have to know it: it is every folder that is this program's or the
+//! depot's ([`Config::parse`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -38,6 +47,8 @@ pub const OWN: &str = "own";
 pub enum Name {
     /// The depot, which keeps what pub publishes.
     Depot,
+    /// The drive, which serves the home's own files.
+    Drive,
 }
 
 impl Name {
@@ -45,6 +56,7 @@ impl Name {
     pub fn as_str(self) -> &'static str {
         match self {
             Name::Depot => "depot",
+            Name::Drive => "drive",
         }
     }
 }
@@ -66,14 +78,8 @@ pub enum Settings {
         /// Where it delivers versions to.
         share: Option<PathBuf>,
     },
-}
-
-impl Settings {
-    /// The folders it works in.
-    pub fn folders(&self) -> impl Iterator<Item = &PathBuf> {
-        let Settings::Depot { store, share } = self;
-        [store].into_iter().chain(share)
-    }
+    /// The drive's.
+    Drive(kuri_pub_drive::config::Config),
 }
 
 /// An account of the machine.
@@ -83,8 +89,8 @@ pub struct User {
     pub uid: u32,
     /// Its own group's.
     pub gid: u32,
-    /// Every group it is in, its own first, as a login gives them. A user
-    /// mostly gets at what several of them use by one of these.
+    /// Every group it is in, its own first, as a login gives them. A drive's
+    /// user mostly gets at the files of a home by one of them.
     pub groups: Vec<u32>,
 }
 
@@ -120,6 +126,7 @@ pub struct Config {
 struct Written {
     state: PathBuf,
     depot: Option<Depot>,
+    drive: Option<Drive>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,8 +137,20 @@ struct Depot {
     user: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drive {
+    roots: Vec<String>,
+    max_file_gib: Option<u64>,
+    user: Option<String>,
+}
+
+/// A folder that is some program's own, and what it is.
+type Own = (String, PathBuf);
+
 impl Config {
-    /// Reads and checks the configuration at `path`.
+    /// Reads and checks the configuration at `path`, for the program that
+    /// asks.
     pub fn read(path: &Path) -> Result<Config, String> {
         let said = |e: String| format!("{}: {e}", path.display());
         let size = std::fs::metadata(path).map_err(|e| said(e.to_string()))?;
@@ -149,18 +168,29 @@ impl Config {
                 group: all(GROUP)?,
             })
         };
-        Config::parse(&text, accounts).map_err(said)
+        let program = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+        let mut around = Vec::new();
+        for (what, file) in [("this file", path), ("this program", &program)] {
+            let file = file.canonicalize().map_err(|e| said(e.to_string()))?;
+            let folder = file.parent().expect("a file is in a folder");
+            around.push((format!("the folder {what} is in"), folder.to_owned()));
+        }
+        Config::parse(&text, &around, accounts).map_err(said)
     }
 
     /// Reads and checks a configuration's text. `accounts` is what the
     /// machine says of its accounts, asked for only if a user is named.
+    ///
+    /// The drive is told to keep out of the state, of the depot's folders and
+    /// of those `around`, which are where this file and the program are:
+    /// whoever may change a file there is, or passes for, a service.
     pub fn parse(
         text: &str,
+        around: &[Own],
         accounts: impl Fn() -> Result<Accounts, String>,
     ) -> Result<Config, String> {
         let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
-        // Each folder that is some program's own, and what it is.
-        let mut folders = vec![("state".to_owned(), written.state.clone())];
+        let mut folders: Vec<Own> = vec![("state".into(), written.state.clone())];
         let mut services = BTreeMap::new();
         if let Some(Depot { store, share, user }) = written.depot {
             folders.push(("depot.store".into(), store.clone()));
@@ -171,10 +201,26 @@ impl Config {
             };
             services.insert(Name::Depot, service);
         }
+        apart(&folders)?;
+        if let Some(drive) = written.drive {
+            folders.extend(around.iter().cloned());
+            let user = account("drive", drive.user, &accounts)?;
+            let state = written.state.join(Name::Drive.as_str());
+            let keep_out = folders.iter().map(|(_, path)| path.clone()).collect();
+            let settings = kuri_pub_drive::config::Config::new(
+                state,
+                drive.roots,
+                keep_out,
+                drive.max_file_gib,
+            );
+            let settings = settings.map_err(|e| format!("drive: {e}"))?;
+            of_use(&settings.roots, &folders)?;
+            let settings = Settings::Drive(settings);
+            services.insert(Name::Drive, Service { settings, user });
+        }
         if services.is_empty() {
             return Err("no service: there is nothing this program could run".into());
         }
-        apart(&folders)?;
         Ok(Config {
             state: written.state,
             services,
@@ -224,11 +270,29 @@ fn account(
     Ok(Some(found))
 }
 
+/// Refuses a root that is, or is inside, a folder the drive keeps out: no
+/// place could ever be made in it, and nobody would see why.
+fn of_use(roots: &[String], keep_out: &[Own]) -> Result<(), String> {
+    for root in roots {
+        let real = resolved(Path::new(root));
+        for (what, path) in keep_out {
+            if real.starts_with(resolved(path)) {
+                return Err(format!(
+                    "drive.roots: {root} is, or is inside, {} ({what}): nothing in there is ever \
+                     shared",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuses folders that say where they are by something else, and two of
 /// which one is, holds or is inside the other. The share is read by the whole
 /// home, so a state in it would give the keys away, and a store the
 /// candidates of everyone.
-fn apart(folders: &[(String, PathBuf)]) -> Result<(), String> {
+fn apart(folders: &[Own]) -> Result<(), String> {
     for (what, path) in folders {
         let plain = |c: Component| matches!(c, Component::RootDir | Component::Normal(_));
         if !path.is_absolute() || !path.components().all(plain) {
@@ -286,7 +350,7 @@ mod tests {
     }
 
     fn parse(text: &str) -> Result<Config, String> {
-        Config::parse(text, accounts)
+        Config::parse(text, &[], accounts)
     }
 
     #[test]
@@ -311,8 +375,63 @@ mod tests {
 
         // With no user named the accounts are not even read.
         let least = "state = '/var/pub'\n[depot]\nstore = '/srv/store'";
-        let config = Config::parse(least, || panic!("read")).unwrap();
+        let config = Config::parse(least, &[], || panic!("read")).unwrap();
         assert_eq!(config.services[&Name::Depot].user, None);
+    }
+
+    #[test]
+    fn the_drive_is_kept_out_of_what_is_the_programs() {
+        let around = [
+            ("the folder this file is in".into(), "/etc/pub".into()),
+            ("the folder this program is in".into(), "/opt/pub".into()),
+        ];
+        let of = |text: &str| Config::parse(text, &around, accounts);
+        let drive = |config: Config| match &config.services[&Name::Drive].settings {
+            Settings::Drive(drive) => drive.clone(),
+            other => panic!("{other:?}"),
+        };
+        let all = of("state = '/srv/state'\n\
+                      [depot]\nstore = '/srv/store'\nshare = '/srv/mods'\n\
+                      [drive]\nroots = ['/srv', '/mnt/usb']\nmax_file_gib = 2");
+        let all = drive(all.unwrap());
+        assert_eq!(all.state, Path::new("/srv/state/drive"));
+        assert_eq!(all.roots, ["/srv", "/mnt/usb"]);
+        let kept = [
+            "/srv/state",
+            "/srv/store",
+            "/srv/mods",
+            "/etc/pub",
+            "/opt/pub",
+        ];
+        assert_eq!(all.keep_out, kept.map(PathBuf::from));
+        assert_eq!(all.max_file, 2 << 30);
+        // Setup says it, and until then the drive answers no one else.
+        assert_eq!(all.library, None);
+
+        // There need be no depot.
+        let least = "state = '/var/pub'\n[drive]\nroots = ['/srv']\nuser = 'pub-depot'";
+        let config = of(least).unwrap();
+        assert_eq!(
+            config.services[&Name::Drive].user.as_ref().unwrap().uid,
+            201
+        );
+        let kept = ["/var/pub", "/etc/pub", "/opt/pub"];
+        assert_eq!(drive(config).keep_out, kept.map(PathBuf::from));
+
+        for (root, what) in [
+            ("/srv/state", "(state)"),
+            ("/srv/store/blobs", "(depot.store)"),
+            ("/srv/mods", "(depot.share)"),
+            ("/etc/pub", "(the folder this file is in)"),
+            ("/opt/pub/films", "(the folder this program is in)"),
+        ] {
+            let e = of(&format!(
+                "state = '/srv/state'\n[depot]\nstore = '/srv/store'\nshare = '/srv/mods'\n\
+                 [drive]\nroots = ['/srv/films', '{root}']"
+            ));
+            let e = e.unwrap_err();
+            assert!(e.contains(root) && e.contains(what), "{e}");
+        }
     }
 
     #[test]
@@ -340,8 +459,16 @@ mod tests {
                 "unknown field",
             ),
             (
-                "state = '/var/pub'\n[drive]\nroots = ['/']",
+                "state = '/var/pub'\n[drive]\nroots = ['/srv']\nkeep_out = []",
                 "unknown field",
+            ),
+            (
+                "state = '/var/pub'\n[drive]\nroots = []",
+                "drive: roots is empty",
+            ),
+            (
+                "state = '/var/pub'\n[drive]\nroots = ['/srv']\nuser = 'pub'",
+                "drive.user: this machine has no user pub",
             ),
         ] {
             let e = parse(text).unwrap_err();

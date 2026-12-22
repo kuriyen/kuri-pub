@@ -2211,6 +2211,7 @@ dependencies = [
  "kuri-pub",
  "kuri-pub-client",
  "kuri-pub-depot",
+ "kuri-pub-drive",
  "rustix",
  "serde",
  "serde_json",

@@ -138,6 +138,10 @@ It asks what only a person can answer:
      - an SSH account;
      - the share the install machine reads the books through, and which
        folder on the file server that share is.
+   - These folders are written into the file-side program's configuration as
+     the drive's roots, all that the home's owners may ever share from,
+     whether or not they add the drive now. So adding it later is one step on
+     the setup page, like any other service.
    - Before the owner types the SSH password, the installer shows the
      file server's host key fingerprint and asks the owner to confirm it.
      It keeps the key, and any later SSH session that meets another key
@@ -162,13 +166,17 @@ Applying it, in this order:
    that calls a service calls it as setup, and setup keeps that pairing
    afterwards.
 2. Over SSH:
-   - the installer puts the file-side program there;
+   - the installer puts the file-side program there, with its
+     configuration, and makes a user for the depot and one for the drive,
+     the second in the groups that have the home's folders;
    - it has the program make its folders and try in each what its services
      do there, and stops if any of that fails (`files.md`, "Setting it up").
      A trial says more than the kernel's version: what fails is as often
-     the file system, or who may write;
+     the file system, or who may write. It shows the owner which folders the
+     drive could only read, or not open;
    - it gives the program a back-end ticket the gateway just issued, and
      the program pairs with it;
+   - it has the machine start the program at every boot;
    - it checks the share's mark.
 3. Still over SSH, before the depot first starts, the installer publishes
    the page into the depot's store, from the release it was shipped with.
@@ -478,9 +486,10 @@ Choosing one asks only what that service must know, then setup:
 3. **Gives it its folders.** Each service gets only the folders the owner
    picked, and read-only where it only reads.
    - The library gets the books share, mounted read-only.
-   - The drive gets the folders it may make places of, as its roots. It
-     walks every path from a root's handle, so it reaches nothing outside
-     them, on a NAS without mount namespaces too.
+   - The drive has the folders it may make places of, as its roots, from
+     the file-side program's configuration, which the installer wrote and
+     setup cannot change. It walks every path from a root's handle, so it
+     reaches nothing outside them, on a NAS without mount namespaces too.
 4. **Widens the owners' devices to it**, by role.
 5. **Calls it**, as setup, through `check`, the service method each
    service has for being checked, and shows the service as running only
@@ -694,7 +703,9 @@ to nothing else.
 | `library.toml` `[readers]` | library page, step 3 |
 | a Kavita user made for any paired person | only for a household person the library was given to |
 | Kavita installed, its admin, libraries and ratings | library page, steps 1 to 4 |
-| the drive's config: its `state`, `roots`, `keep_out` and `library` | setup starts it with its folders, and tells it the library's |
+| the drive's config: its `state` and `keep_out` | the file-side program works them out |
+| its `roots`, and its user | first install, in the file-side program's configuration |
+| its `library` | setup tells it |
 | Kavita's and the bridge's mounts | setup: the books share, read-only |
 | the depot's start script, `--bind`, `--peers`, `--share` | first install: the file-side program starts it, paired through the gateway |
 | the web server's headers and `app.json` | setup, from the manifest |
@@ -742,7 +753,7 @@ to nothing else.
   - `install` in one process, and `apply`;
   - a second manifest;
   - a program put on another machine over SSH, after the owner confirms
-    its host key, and paired there;
+    its host key, paired there, and started there at every boot;
   - the share's mark;
   - the page published before it is served;
   - the setup page shipped in the release, served on its own address with

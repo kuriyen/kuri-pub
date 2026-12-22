@@ -2,9 +2,7 @@
 
 Two of pub's services change files: the depot, which keeps what pub publishes, and the drive. Both run on the machine that has the files, since a change made over NFS or SMB cannot be made safely (setup.md, "The machines"). That may be the install machine, or a NAS that is too old or too small for containers.
 
-`kuri-pub-files` runs them there. It is one static binary, which the installer puts on that machine and starts at every boot. The home's setup then starts and stops the services through it, over Kuri Link, so nothing after the install needs a shell on that machine.
-
-It runs the depot today. The drive joins it when its places are the owner's to add in the app (drive.md).
+`kuri-pub-files` runs them there. It is one static binary, which the installer puts on that machine and has started at every boot. The home's setup then starts and stops the services through it, over Kuri Link, so nothing after the install needs a shell on that machine.
 
 ## What setup may ask
 
@@ -32,7 +30,7 @@ On the Kuri Link app `pub-files` (`kuri_pub::files` is this in code):
 1. Setup asks `services` for its `key`, and unpairs that key at the gateway.
 2. Setup calls `stop`.
 
-The other way round the key is lost, and the gateway refuses the next one: an app belongs to the back end that registered it first, until that one is unpaired. What the service keeps besides its pairing stays where it is, the depot's store say, and so do the files it serves.
+The other way round the key is lost, and the gateway refuses the next one: an app belongs to the back end that registered it first, until that one is unpaired. What the service keeps besides its pairing stays where it is, the depot's store or the drive's list of places, and so do the files it serves. A drive that is added again has the places it had.
 
 Faults are kuri-pub's `code: detail`:
 - `not_found`: this machine runs no service of that name.
@@ -65,19 +63,29 @@ state = "/var/lib/kuri-pub-files"
 store = "/srv/pub/store"
 share = "/srv/pub/mods"
 user = "pub-depot"
+
+[drive]
+roots = ["/srv", "/mnt/usb"]
+user = "pub-drive"
 ```
 
 - `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that others can look into.
 - `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose a folder is that was there before it.
 - The state, the store and the share are to be apart: none is, holds or is inside another. The whole home reads the share, so a key in it would be no key, and a store in it would show everyone the candidates made for one person.
+- `roots` are the folders the home's owners may share from. The drive shares nothing for being given one: an owner picks folders in them, in the app, and says who reads and who changes each (drive.md, "Places"). So write here all that may ever be shared, though the home adds the drive later, or adding it would take a hand on this machine. The user in `user` has to be able to read those folders, and to change those that are changed through the drive, mostly by a group.
+- `max_file_gib` is the largest file the drive takes, 64 if it is not said.
+- Each `user` is made beforehand, with what the machine has for that. On a NAS that is its settings: it may put back what was written in `/etc/passwd` by hand. Where the program runs as root, name one for each service: one without a `user` is root's as well.
 - Every path is written whole, from `/`. A key the file does not know is refused.
+- Put the file in a folder of its own, with the program: `/opt/kuri-pub-files`, say. Only root may be able to write there: at every boot root runs what is in it.
+- The program reads the file as it starts, so start it again after a change.
+
+**What the drive keeps out is not written**, since whoever writes the file would have to know it. The program tells the drive to keep out the state, with every service's folder in it, the depot's store, the share, and the folders that this file and the program itself are in. Whoever could change a file there could pass for a service, or have the program run what they like. They may be in a root: no place may meet them, and no owner is shown them. A root inside one of them is refused, since no place could ever be made in it. While one of them is not there, as when its disk is not mounted, every place of the drive's is closed (drive.md, "How folders are told apart").
 
 Then, in this order:
 
 ```sh
 kuri-pub-files prepare files.toml
 kuri-pub-files publish files.toml app kuri-pub 1.0 page/tree page/out stable
-kuri-pub-files files.toml
 ```
 
 1. **`prepare`** makes the folders that are not there, each for its service's user, and has each service try all of its own as that user: write a file, sync it, lock it, rename it. It names every folder where that fails. It changes nothing that is there, so it can be run again.
@@ -85,8 +93,10 @@ kuri-pub-files files.toml
    - It gives a folder to a service's user only if it made that folder itself in the same moment. What has the name already stays whose it was, a link too, wherever it leads. So the folder a store or a share is to be in may be one that others can write to.
    - The folders above that one may not, unless each there can move only what is their own, as in `/tmp`: whoever could turn the way elsewhere would have root make a folder where nobody meant one. `prepare` then names the folder that others can change and makes nothing. Make the store or the share by hand, for the service's user, and run it again.
    - It refuses a folder that comes from another machine over NFS or SMB. This program belongs on that machine.
+   - In the drive's roots, which are the home's, it writes nothing. It says of the folders in each which the drive's user can read and change, which only read, and which not open: `drive: the root /srv: it can read and change family, films; only read photos; not open lost+found`. It fails if a root is not there, if that user can open nothing in it, or if no folder in it could ever be shared, since the drive could not tell it from one it keeps out (drive.md, "How folders are told apart"). What should be otherwise is put right now, while there is a hand on this machine.
 2. **`publish`** puts a first version in the depot's store before the depot runs: the page, from the release, with the source it was built from, so that a builder can change it. It points the channel to it, unless that points somewhere already. The service's own user does it, who has to be able to read both folders. Done as root, it would leave files the depot could not write to.
-3. The first time, leave a ticket from the gateway's `pair back-end` at `state/own/gateway.ticket` before the last command. The program pairs, removes it, and needs none again. It then runs until it is stopped.
+3. **A ticket** from the gateway's `pair back-end` goes to `state/own/gateway.ticket`. The program pairs with it as it first starts, removes it, and needs none again.
+4. **Have it started at boot**, in the way of the machine: `kuri-pub-files files.toml`. It then runs until it is stopped.
 
 **Which folder a share is.** `kuri-pub-files mark FOLDER` leaves a small file with a random name and a random text in it, and prints both. The other machine looks for it through the share, and only the folder that was meant has it. `kuri-pub-files unmark FOLDER NAME` removes it. A mark that nobody came back for goes with the next one.
 
@@ -94,6 +104,6 @@ It needs Linux, from 3.10 on, with `/proc` mounted, and neither a container nor 
 
 ## Not yet
 
-- **The drive.** Its section in the configuration names the roots its places may be in, and the program tells it to keep out of the state, the store and the share.
+- **Another root later.** Which folders there may be is written on this machine alone, so a disk that is added after the install takes the installer again.
 - **Starting at boot.** The installer has to set that up in the way of the machine it finds.
 - **A newer version of the program** is put in place over SSH today. An update through setup is still to be designed.

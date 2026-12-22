@@ -13,11 +13,12 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kuri_link::Client;
+use kuri_link::{Client, NodeBuilder};
 use kuri_pub::{Channel, Code, Kind, Name, Version};
 use kuri_pub_client::publish::ready;
 use kuri_pub_client::{Pub, resident};
 use kuri_pub_depot::{Depot, DepotService};
+use kuri_pub_drive::service::Drive;
 use rustix::process::{Signal, getpid, getuid, kill_process};
 use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
 use rustix::{fs::Gid, fs::Uid};
@@ -203,7 +204,15 @@ async fn serve(state: &Path, settings: Settings, ticket: Option<String>) -> Resu
     match settings {
         Settings::Depot { store, share } => {
             let depot = DepotService(Arc::new(depot(&store, share)?));
-            let serve = |node: kuri_link::NodeBuilder| node.serve(kuri_pub::APP, depot);
+            let serve = |node: NodeBuilder| node.serve(kuri_pub::APP, depot);
+            resident::run_alone(state, serve).await
+        }
+        Settings::Drive(config) => {
+            let drive = Drive::new(config)?;
+            for line in drive.says() {
+                eprintln!("{line}");
+            }
+            let serve = |node: NodeBuilder| node.serve(kuri_pub::drive::APP, drive);
             resident::run_alone(state, serve).await
         }
     }
@@ -212,7 +221,9 @@ async fn serve(state: &Path, settings: Settings, ticket: Option<String>) -> Resu
 /// Puts `release` in the store, which no running depot may have open, and
 /// points its channel to it unless that points somewhere already.
 async fn publish(state: &Path, settings: Settings, release: Release) -> Result<(), String> {
-    let Settings::Depot { store, share } = settings;
+    let Settings::Depot { store, share } = settings else {
+        return Err("only a depot has a store".into());
+    };
     let Release {
         kind,
         name,
@@ -243,13 +254,33 @@ async fn publish(state: &Path, settings: Settings, release: Release) -> Result<(
     Ok(())
 }
 
-/// Does in each of its folders what the service will, and says every folder
-/// where that fails, not only the first.
+/// Finds out whether the service could work in its folders, and says every
+/// one where it could not, not only the first.
 fn try_folders(settings: &Settings) -> Result<(), String> {
     let mut wrong = Vec::new();
-    for at in settings.folders() {
-        if let Err(e) = try_in(at) {
+    let mut fails = |at: &Path, tried: io::Result<()>| {
+        if let Err(e) = tried {
             wrong.push(format!("{}: {e}", at.display()));
+        }
+    };
+    match settings {
+        // All of them are its own, so it does there what it will do later.
+        Settings::Depot { store, share } => {
+            [store].into_iter().chain(share).for_each(|at| {
+                fails(at, on_this_machine(at).and_then(|()| try_in(at)));
+            });
+        }
+        // These are the home's. Nothing is written before an owner shares one.
+        Settings::Drive(config) => {
+            for root in config.roots.iter().map(Path::new) {
+                // One that is not there is among what the drive says.
+                fails(root, on_this_machine(root).or_else(not_there));
+            }
+            let seen = kuri_pub_drive::look::look(config);
+            for line in seen.roots {
+                eprintln!("{line}");
+            }
+            wrong.extend(seen.wrong);
         }
     }
     if wrong.is_empty() {
@@ -259,13 +290,27 @@ fn try_folders(settings: &Settings) -> Result<(), String> {
     }
 }
 
-fn try_in(dir: &Path) -> io::Result<()> {
+fn not_there(e: io::Error) -> io::Result<()> {
+    match e.kind() {
+        io::ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    }
+}
+
+/// Refuses a folder whose files come from another machine.
+fn on_this_machine(dir: &Path) -> io::Result<()> {
     let on = rustix::fs::statfs(dir)?.f_type;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    if let Some(share) = of_another_machine(on as u32) {
-        let why = format!("it is on another machine, over {share}: run this program there");
-        return Err(io::Error::other(why));
+    match of_another_machine(on as u32) {
+        None => Ok(()),
+        Some(share) => {
+            let why = format!("it is on another machine, over {share}: run this program there");
+            Err(io::Error::other(why))
+        }
     }
+}
+
+fn try_in(dir: &Path) -> io::Result<()> {
     let name = |n: u8| dir.join(format!(".kuri-pub-try-{}-{n}", std::process::id()));
     let (first, then) = (name(1), name(2));
     let tried = (|| {
@@ -336,6 +381,7 @@ mod tests {
             assert_eq!(of_another_machine(magic), is, "{magic:x}");
         }
         let dir = tempfile::tempdir().unwrap();
+        assert!(on_this_machine(dir.path()).is_ok());
         assert!(try_in(dir.path()).is_ok());
     }
 

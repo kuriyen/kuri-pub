@@ -12,6 +12,7 @@
 //! | `own/` | this program's own key and address |
 //! | `own/lock` | held while it runs: two would start each service twice |
 //! | `depot/` | the depot's key and address; its store is where the configuration says |
+//! | `drive/` | the drive's, and the list of its places |
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, TryLockError};
@@ -301,11 +302,17 @@ impl It {
     /// they are in: where a disk is not mounted, or a name is mistyped, that
     /// would be made too, and filled in the wrong place.
     fn make_folders(&self) -> Result<(), String> {
+        // The share is for the whole home, the store for no one else. The
+        // drive has none but the home's own, which are there or are not.
+        let folders: Vec<(&PathBuf, u32)> = match &self.service.settings {
+            Settings::Depot { store, share } => {
+                let share = share.iter().map(|share| (share, 0o755));
+                [(store, 0o700)].into_iter().chain(share).collect()
+            }
+            Settings::Drive(_) => Vec::new(),
+        };
         let mut wrong = Vec::new();
-        for at in self.service.settings.folders() {
-            // The share is for the whole home, the store for no one else.
-            let Settings::Depot { store, .. } = &self.service.settings;
-            let mode = if at == store { 0o700 } else { 0o755 };
+        for (at, mode) in folders {
             if let Err(e) = folder::make(at, mode, self.service.user.as_ref()) {
                 let why = match e.kind() {
                     io::ErrorKind::NotFound => "the folder it is to be in is not there".into(),
@@ -487,6 +494,61 @@ mod tests {
     use super::*;
     use crate::config::User;
 
+    /// The service `name` in the state `state`, as `uid` and `gid`, with its
+    /// folders, or the drive's one root, in `with`.
+    fn it(name: Name, state: &Path, with: &Path, (uid, gid): (u32, u32)) -> It {
+        let settings = match name {
+            Name::Depot => Settings::Depot {
+                store: with.join("store"),
+                share: Some(with.join("mods")),
+            },
+            Name::Drive => {
+                let root = with.join("root").to_str().unwrap().to_owned();
+                let of = state.join("drive");
+                let drive = kuri_pub_drive::config::Config::new(of, vec![root], vec![], None);
+                Settings::Drive(drive.unwrap())
+            }
+        };
+        let groups = vec![gid];
+        It {
+            name,
+            at: state.join(name.as_str()),
+            service: Service {
+                settings,
+                user: Some(User { uid, gid, groups }),
+            },
+            up: AtomicBool::new(false),
+            said: Mutex::default(),
+        }
+    }
+
+    /// Whatever root makes for a service is made by the one function that
+    /// looks where that leads ([`crate::folder`]).
+    #[test]
+    fn nothing_is_made_for_a_service_where_others_can_turn_the_way() {
+        let home = tempfile::tempdir().unwrap();
+        let (open, within) = (home.path().join("open"), home.path().join("open/in"));
+        std::fs::create_dir_all(&within).unwrap();
+        let all = std::fs::Permissions::from_mode(0o777);
+        std::fs::set_permissions(&open, all).unwrap();
+        let is = home.path().metadata().unwrap();
+        let which = format!("others can change {}", open.display());
+        for name in [Name::Depot, Name::Drive] {
+            let it = it(name, &within, &within, (is.uid(), is.gid()));
+            let said = it.make_folder().unwrap_err().to_string();
+            assert!(said.starts_with(&which), "{name}: {said}");
+            match name {
+                Name::Depot => {
+                    let said = it.make_folders().unwrap_err();
+                    assert_eq!(said.matches(&which).count(), 2, "{said}");
+                }
+                // A root is the home's: it is there, or it is not.
+                Name::Drive => it.make_folders().unwrap(),
+            }
+        }
+        assert_eq!(std::fs::read_dir(&within).unwrap().count(), 0);
+    }
+
     /// `sudo` or a container; it changes nothing outside its own folder.
     #[test]
     #[ignore = "needs root"]
@@ -499,23 +561,19 @@ mod tests {
         };
         std::fs::create_dir(at("theirs")).unwrap();
         symlink(at("nowhere"), at("mods")).unwrap();
-        let it = It {
-            name: Name::Depot,
-            at: at("depot"),
-            service: Service {
-                settings: Settings::Depot {
-                    store: at("store"),
-                    share: Some(at("mods")),
-                },
-                user: Some(User {
-                    uid: 7101,
-                    gid: 7102,
-                    groups: vec![7102],
-                }),
-            },
-            up: AtomicBool::new(false),
-            said: Mutex::default(),
-        };
+
+        // The drive's, which something else has the name of first.
+        let drive = it(Name::Drive, home.path(), home.path(), (7103, 7104));
+        symlink(at("theirs"), at("drive")).unwrap();
+        drive.make_folder().unwrap();
+        assert_eq!((owner("drive"), owner("theirs")), ((0, 0), (0, 0)));
+        std::fs::remove_file(at("drive")).unwrap();
+        drive.make_folder().unwrap();
+        drive.make_folders().unwrap();
+        assert_eq!(owner("drive"), (7103, 7104));
+        assert!(!at("root").exists());
+
+        let it = it(Name::Depot, home.path(), home.path(), (7101, 7102));
         it.make_folder().unwrap();
         it.make_folders().unwrap();
         assert_eq!(owner("depot"), (7101, 7102));
