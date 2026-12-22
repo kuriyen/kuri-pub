@@ -205,7 +205,7 @@ Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
-The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The crate's enum has them too, so one parser reads both apps' faults.
+The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
 
 A facade answers `storage` while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 

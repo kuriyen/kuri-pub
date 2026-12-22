@@ -216,6 +216,14 @@ it once ([docs/preview.md](docs/preview.md)):
 kuri-pub-preview CONFIG
 ```
 
+An owner talks with the home's assistant, which makes such changes, in the
+native app or on the setup page, through a bridge that runs beside it
+([docs/tinker.md](docs/tinker.md)):
+
+```text
+kuri-pub-tinker CONFIG
+```
+
 To see what a version is, and for a builder's change what was asked and
 the diff:
 

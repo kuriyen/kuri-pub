@@ -57,13 +57,18 @@ pub enum Code {
     /// From a depot: only an owner keeps a candidate, and only the home's
     /// builder offers one.
     ReadOnly,
+    /// From `pub-tinker`: the person has no assistant here.
+    NotLinked,
+    /// From `pub-tinker`: the assistant's conversation is not running. It
+    /// may come back by itself.
+    NoConversation,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 17] = [
+pub const CODES: [Code; 19] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -81,6 +86,8 @@ pub const CODES: [Code; 17] = [
     Code::Busy,
     Code::NoPerson,
     Code::ReadOnly,
+    Code::NotLinked,
+    Code::NoConversation,
 ];
 
 impl Code {
@@ -104,6 +111,8 @@ impl Code {
             Code::Busy => "busy",
             Code::NoPerson => "no_person",
             Code::ReadOnly => "read_only",
+            Code::NotLinked => "not_linked",
+            Code::NoConversation => "no_conversation",
             Code::Unknown(code) => code,
         }
     }

@@ -11,7 +11,7 @@
 
 use ciborium::Value;
 
-use crate::{build, drive, library, methods, preview};
+use crate::{build, drive, library, methods, preview, tinker};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -124,6 +124,16 @@ pub const BUILD: &[Method] = &[
 /// The previewer's methods, of the app [`preview::APP`].
 pub const PREVIEW: &[Method] = &[method(preview::LOOK, Read, &[])];
 
+/// The assistant's bridge's methods, of the app [`tinker::APP`]. What it is
+/// told it does as its person, and what it says may be anything it read: so
+/// all four are an owner's, and none is any page's the assistant can change.
+pub const TINKER: &[Method] = &[
+    method(tinker::FOLLOW, Owner, &[]),
+    method(tinker::SAY, Owner, &[]),
+    method(tinker::ANSWER, Owner, &[]),
+    method(tinker::STOP, Owner, &[]),
+];
+
 /// Whether `claims`, those of a person's device, say the person is an owner
 /// of the household. What they leave out, say twice, or say as anything but
 /// true is not said.
@@ -170,6 +180,11 @@ mod tests {
             (DRIVE, &drive::CALLS, &drive::OPENS),
             (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
             (PREVIEW, &[preview::LOOK], &[]),
+            (
+                TINKER,
+                &[tinker::SAY, tinker::ANSWER, tinker::STOP],
+                &[tinker::FOLLOW],
+            ),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -192,6 +207,9 @@ mod tests {
         // nothing else; no device and no service does so in its place.
         for method in BUILD {
             assert_eq!((method.kind, method.services), (Agent, &[][..]));
+        }
+        for method in TINKER {
+            assert_eq!((method.kind, method.services), (Owner, &[][..]));
         }
         // The builder makes candidates and moves nothing.
         for name in ["publish", "set_channel", "deliver"] {

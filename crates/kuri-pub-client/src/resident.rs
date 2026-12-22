@@ -6,6 +6,8 @@
 //! few seconds without a word from the peer, and a depot can go that quiet
 //! in the middle of a stream.
 //!
+//! A program that calls nothing has the first alone ([`run_alone`]).
+//!
 //! What it keeps, all in one directory:
 //!
 //! | Path | What |
@@ -37,29 +39,50 @@ pub async fn run(
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
     reached: impl Fn(Pub),
 ) -> Result<(), String> {
+    both(state, serve, Some(&reached)).await
+}
+
+/// [`run`] for a program that serves and calls nothing: it has no client, no
+/// `client.key` and no `home`, and needs only the ticket of a back end.
+pub async fn run_alone(
+    state: &Path,
+    serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
+) -> Result<(), String> {
+    both(state, serve, None).await
+}
+
+async fn both(
+    state: &Path,
+    serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
+    reached: Option<&dyn Fn(Pub)>,
+) -> Result<(), String> {
     std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     let key = |name| {
         let path = state.join(name);
         kuri_link::load_or_create_key(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
-    let (backend_key, client_key) = (key("backend.key")?, key("client.key")?);
+    let backend_key = key("backend.key")?;
+    let client_key = reached.map(|_| key("client.key")).transpose()?;
     let (gateway_file, home_file) = (state.join("gateway"), state.join("home"));
     // Both are found before anything binds, so a program with nothing to
     // reach says so at once.
     let gateway = find(&gateway_file, &state.join("gateway.ticket"))?;
-    let home = find(&home_file, &state.join("home.ticket"))?;
+    let home = reached
+        .map(|_| find(&home_file, &state.join("home.ticket")))
+        .transpose()?;
 
     let node = serve(Node::builder().secret_key(backend_key).relays(Relays::None))
         .behind_gateway(gateway.addr().clone())
         .bind()
         .await
         .map_err(|e| e.to_string())?;
-    let client = Node::builder()
-        .secret_key(client_key)
-        .relays(Relays::None)
-        .bind()
-        .await
-        .map_err(|e| e.to_string())?;
+    let client = match client_key {
+        Some(key) => {
+            let client = Node::builder().secret_key(key).relays(Relays::None);
+            Some(client.bind().await.map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
     let gateway = match gateway {
         Found::Kept(addr) => addr,
         Found::Ticket(ticket, path) => {
@@ -72,36 +95,52 @@ pub async fn run(
             addr
         }
     };
-    let home = match home {
-        Found::Kept(addr) => addr,
-        Found::Ticket(ticket, path) => {
-            let addr = client
-                .pair(&ticket)
-                .await
-                .map_err(|e| format!("pairing the client: {e}"))?;
-            keep(&home_file, &addr)?;
-            used(&path)?;
-            addr
-        }
-    };
+    let mut home_addr = None;
+    if let (Some(client), Some(home)) = (&client, home) {
+        home_addr = Some(match home {
+            Found::Kept(addr) => addr,
+            Found::Ticket(ticket, path) => {
+                let addr = client
+                    .pair(&ticket)
+                    .await
+                    .map_err(|e| format!("pairing the client: {e}"))?;
+                keep(&home_file, &addr)?;
+                used(&path)?;
+                addr
+            }
+        });
+    }
     eprintln!(
-        "serving as {} through the gateway {}; calling {} as {}",
+        "serving as {} through the gateway {}",
         node.id().fmt_short(),
         gateway.id.fmt_short(),
-        kuri_pub::APP,
-        client.id().fmt_short(),
     );
+    if let Some(client) = &client {
+        eprintln!("calling {} as {}", kuri_pub::APP, client.id().fmt_short());
+    }
 
     let mut gateway_at = node.gateway_addr().expect("behind a gateway");
     let mut registration = node.registration().expect("behind a gateway");
     let stop = stopped();
     tokio::pin!(stop);
-    let (closed, client_closed) = (node.closed(), client.closed());
+    let closed = node.closed();
+    let client_closed = {
+        let closed = client.as_ref().map(Node::closed);
+        async {
+            match closed {
+                Some(closed) => closed.await,
+                None => std::future::pending().await,
+            }
+        }
+    };
     tokio::pin!(closed, client_closed);
     // `pub` is dialed until it answers once; Kuri Link dials it again by
     // itself after that. Until then every request is refused with `storage`.
-    let dial = || client.connect(home.clone(), kuri_pub::APP);
-    let mut dialing = Some(Box::pin(dial()));
+    let dial = || {
+        let (client, home) = (client.as_ref()?, home_addr.clone()?);
+        Some(Box::pin(client.connect(home, kuri_pub::APP)))
+    };
+    let mut dialing = dial();
     let retry = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(retry);
     let mut waiting = false;
@@ -133,7 +172,9 @@ pub async fn run(
                 match found {
                     Ok(pub_client) => {
                         home_at = pub_client.peer_addr_updates();
-                        reached(Pub(pub_client));
+                        if let Some(reached) = reached {
+                            reached(Pub(pub_client));
+                        }
                         eprintln!("reached {} through the gateway", kuri_pub::APP);
                     }
                     Err(e) => {
@@ -149,7 +190,7 @@ pub async fn run(
             }
             () = &mut retry, if waiting => {
                 waiting = false;
-                dialing = Some(Box::pin(dial()));
+                dialing = dial();
             }
             changed = async { home_at.as_mut().expect("following").changed().await }, if home_at.is_some() => {
                 let Some(at) = home_at.as_mut().filter(|_| changed.is_ok()) else {
@@ -166,7 +207,9 @@ pub async fn run(
     };
     drop(dialing);
     node.shutdown().await;
-    client.shutdown().await;
+    if let Some(client) = client {
+        client.shutdown().await;
+    }
     result
 }
 
