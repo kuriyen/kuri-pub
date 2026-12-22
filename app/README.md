@@ -16,7 +16,7 @@ removes it from the address bar and the history as soon as it has read it.
 
 A page that should only browse, such as a candidate being looked at
 (docs/preview.md), pairs with a ticket limited to the contract's read-only
-methods (§3). With Kuri Link 0.7.0's gateway:
+methods (§3). With the gateway of Kuri Link 0.7 or later:
 
 ```sh
 kuri-link-gateway pair browser --role preview --app pub/kinds --app pub/list --app pub/versions \

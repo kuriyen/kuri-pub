@@ -1,6 +1,6 @@
 //! Setup's commands against Kuri Link's own gateway program, which is not a
-//! dependency: `KURI_LINK_GATEWAY` names it. It must be newer than 0.7.0,
-//! which refuses to narrow a device before it is given the household.
+//! dependency: `KURI_LINK_GATEWAY` names it. It must be 0.8.0 or later: 0.7.0
+//! refuses to narrow a device before it is given the household.
 //!
 //! ```text
 //! KURI_LINK_GATEWAY=…/kuri-link-gateway cargo test -p kuri-pub-setup -- --ignored
