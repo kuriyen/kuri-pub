@@ -21,6 +21,10 @@ The agent has no method of `pub` at all. The builder has `put` and `offer` and, 
 
 On a machine that has the toolchains of the app it changes and can run the sandbox: not on the storage host and not on a facade, which keep no work trees. Which machine is configuration.
 
+**Not where the agent can reach its keys.** What an owner decides is worth nothing if an agent can take the builder's key and offer in its name, or a key that publishes. Two programs of one user can read each other's files, so the builder runs as a user of its own, whose `state` nobody else may enter. Two things follow:
+- **The search for secrets needs the agent's user**, since only that one can read the logins it looks for. Where both are on one machine, the builder may run that one program as that user, and nothing else, and what it is shown that user may read and not write.
+- **No key that may `publish`, `put` or `set_channel` is kept** on the machine the agent runs on, unless the agent's user cannot read it.
+
 The builder is two Kuri Link nodes in one process, with two keys:
 - **Its back end**, behind the home's gateway, serves one Kuri Link app for each app it may change, `pub-build:KIND:NAME` (below). The gateway pairs it as a back end (`pair back-end`), as it does a depot or a facade.
 - **Its client**, a second node that is not behind the gateway, calls `pub` through it, paired as the service `builder`. A node behind a gateway puts a short idle timeout on every connection it makes, which a facade already had to avoid in the same way.
@@ -100,7 +104,7 @@ In this order, which is what keeps the machine's files and the agent's secrets o
 
 ### The search for secrets
 
-The agent has its person's secrets to hand, a login or a token. One copy, from text that talked it into it or a mistake of the model's, would put one into the source, the diff, the log, or files that a web server gives to browsers. The builder does not know those secrets, and must not. So the search is a program that whoever runs the agent provides, named by `[check]` in the configuration: `PROGRAM PERSON PATH...`, which exits 0 when it found nothing, 1 when it found something, naming each find on a line, and any other way when it could not look. It has the builder's environment, which is where it is told what else it must know, such as where the agent keeps its keys. A search not made stops the candidate, as a find does. A builder with no `[check]` does not start.
+The agent has its person's secrets to hand, a login or a token. One copy, from text that talked it into it or a mistake of the model's, would put one into the source, the diff, the log, or files that a web server gives to browsers. The builder does not know those secrets, and must not. So the search is a program that whoever runs the agent provides, named by `[check]` in the configuration: `PROGRAM ACCOUNT PATH...`, which exits 0 when it found nothing, 1 when it found something, naming each find on a line, and any other way when it could not look. It has the builder's environment, which is where it is told what else it must know, such as where the agent keeps its keys. ACCOUNT is the one in which that person's agent runs, which `[check.accounts]` names for each person: the household and the machine need not call them the same, and a search in another's account would find nothing and say so. A search not made stops the candidate, as a find does, and none is made for a person who is not named there. A builder with no `[check]` does not start.
 
 It finds a secret copied as it is, in the forms the program knows. It does not find one that was meant to be hidden. What stands in the way of that is that the build has no network, and that a candidate is shown only to its person and the owners.
 

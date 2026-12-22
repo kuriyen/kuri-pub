@@ -102,8 +102,8 @@ mkdir -p "$tree/out" && cp "$tree/page.txt" "$tree/out/index.txt" && echo built
 
 /// Stands in for the program that finds the agent's secrets.
 const CHECK: &str = r#"#!/bin/sh
-person=$1; shift
-grep -rl "login of $person" "$@" && exit 1 || exit 0
+account=$1; shift
+grep -rl "login of $account" "$@" && exit 1 || exit 0
 "#;
 
 /// A configuration in `dir`, every path in it relative, and the stand-ins.
@@ -120,6 +120,10 @@ fn configure(dir: &Path) {
 apps = ["app/page"]
 [check]
 program = "check.sh"
+[check.accounts]
+ana = "ana"
+bo = "bobs"
+cy = "cy"
 [sandbox]
 script = "sandbox.sh"
 env = "env"
@@ -323,7 +327,7 @@ async fn tickets_pair_both_nodes_once_and_an_agent_hands_a_change_in() {
     let asked = vec!["x".into()];
     let made = bos.make(&tree, asked, None, &mut |_| {}).await;
     assert!(made.unwrap_err().to_string().contains("fetch"));
-    let event = change(&bos, &tree, "his page, and the login of bo\n").await;
+    let event = change(&bos, &tree, "his page, and the login of bobs\n").await;
     let Event::Failed(why) = event else {
         panic!("{event:?}");
     };

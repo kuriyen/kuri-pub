@@ -11,6 +11,9 @@
 //! program = "/usr/local/bin/holds-secret"  # see `kuri_pub_build::check`
 //! limit_secs = 120                     # one search; the default
 //!
+//! [check.accounts]                     # whose agent runs in which account
+//! ana = "ana"                          # the person, as the household names them
+//!
 //! [sandbox]
 //! script = "tools/build-sandbox.sh"
 //! env = "/var/lib/kuri-pub-build/env"  # made by `build-sandbox.sh prepare`
@@ -20,7 +23,9 @@
 //! Each app in `apps` is served as its own Kuri Link app,
 //! `pub-build:KIND:NAME`, and an agent is paired for the ones it may change.
 //! Naming none is refused, and so is naming no `[check]`: a builder that
-//! searches for nothing is not one to start without a word.
+//! searches for nothing is not one to start without a word. A tree from the
+//! agent of someone `[check.accounts]` does not name is not searched, and so
+//! not built.
 //!
 //! A relative path is taken from the file's own directory. A key the file
 //! does not know is refused: a misspelled one would otherwise leave its
@@ -36,10 +41,12 @@
 //! | `home`, `home.ticket` | the gateway's address as the client reaches it; a `pair` ticket for the service `builder` left there pairs it |
 //! | `jobs/` | a directory for each tree at work; emptied at start |
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use kuri_link::Person;
 use kuri_pub::build::app_for;
 use kuri_pub::{Channel, Kind, Name};
 use serde::Deserialize;
@@ -76,6 +83,8 @@ pub struct CheckConfig {
     /// What searches a tree, a log and a build's output for the secrets of
     /// the agent that wrote the change.
     pub program: PathBuf,
+    /// The account each person's agent runs in, by the person's name.
+    pub accounts: BTreeMap<String, String>,
     /// How long one search may take.
     #[serde(default = "check_limit")]
     pub limit_secs: u64,
@@ -121,6 +130,18 @@ impl Config {
         if served.is_empty() {
             return Err(at(&"apps names none: there is nothing to build"));
         }
+        if config.check.accounts.is_empty() {
+            return Err(at(&"[check.accounts] names no one: no tree could be built"));
+        }
+        for (person, account) in &config.check.accounts {
+            Person::new(person.as_str())
+                .map_err(|_| at(&format!("check.accounts: {person:?} is no person's name")))?;
+            if !is_account(account) {
+                return Err(at(&format!(
+                    "check.accounts: {account:?} is no account's name"
+                )));
+            }
+        }
         let dir = path.parent().unwrap_or(Path::new("."));
         for p in [
             &mut config.state,
@@ -157,10 +178,20 @@ impl Config {
             }),
             check: Arc::new(Program {
                 program: self.check.program.clone(),
+                accounts: self.check.accounts.clone(),
                 limit: Duration::from_secs(self.check.limit_secs),
             }),
         }
     }
+}
+
+/// Whether `name` can stand for an account as a program's argument: a plain
+/// name, which is neither a path nor an option.
+fn is_account(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// `apps` read: each `KIND/NAME` once, with the name it is served under.
@@ -204,6 +235,8 @@ state = "state"
 apps = ["app/kuri-pub"]
 [check]
 program = "check"
+[check.accounts]
+ana = "ana-1"
 [sandbox]
 script = "b.sh"
 env = "/env"
@@ -216,6 +249,7 @@ env = "/env"
         assert_eq!(c.channel, "stable");
         assert_eq!(c.sandbox.env, Path::new("/env"));
         assert!(c.check.program.is_absolute());
+        assert_eq!(c.check.accounts["ana"], "ana-1");
         assert_eq!((c.check.limit_secs, c.sandbox.limit_secs), (120, 1800));
         let served: Vec<_> = c.served().into_iter().map(|(app, ..)| app).collect();
         assert_eq!(served, ["pub-build:app:kuri-pub"]);
@@ -229,11 +263,25 @@ env = "/env"
                 WHOLE.replace(
                     "[check]
 program = \"check\"
+[check.accounts]
+ana = \"ana-1\"
 ",
                     "",
                 ),
                 "missing field `check`",
             ),
+            (
+                WHOLE.replace("[check.accounts]\nana = \"ana-1\"\n", ""),
+                "missing field `accounts`",
+            ),
+            (WHOLE.replace("ana = \"ana-1\"", ""), "names no one"),
+            (
+                WHOLE.replace("ana = ", "\"two words\" = "),
+                "no person's name",
+            ),
+            (WHOLE.replace("ana-1", ""), "no account's name"),
+            (WHOLE.replace("ana-1", "--help"), "no account's name"),
+            (WHOLE.replace("ana-1", "../ana"), "no account's name"),
             (
                 format!("channel = \"Not A Channel\"\n{WHOLE}"),
                 "build.toml",
