@@ -188,6 +188,7 @@ impl People {
             return self.leave(asker, session).await;
         };
         let access = maker.readers.access(asker.adult());
+        self.unsure(person).await?;
         let changed = self
             .kavita
             .give(&maker.admin, person.as_str(), &access)
@@ -233,6 +234,9 @@ impl People {
             ));
         };
         let access = maker.readers.access(asker.adult());
+        // One whose key was taken out of the persons file may be in the
+        // record still.
+        self.unsure(person).await?;
         let key = self
             .kavita
             .make_user(&maker.admin, person.as_str(), &access, |key| {
@@ -252,19 +256,35 @@ impl People {
         Ok(session)
     }
 
+    /// Forgets what `person` was given, in the record first, before it is
+    /// changed. So whatever comes of the change, and wherever the bridge
+    /// stops in it, nothing says a user was given what they may no longer
+    /// have, and Kavita is asked about one of whom nothing is said. While the
+    /// record cannot be written, nothing is changed.
+    async fn unsure(&self, person: &Person) -> Result<(), Fault> {
+        let mut users = self.users.write().await;
+        let mut now = given(&users);
+        if now.remove(person).is_none() {
+            return Ok(());
+        }
+        if let Some(record) = &self.record
+            && let Err(e) = config::write_given(record, &now)
+        {
+            eprintln!("kuri-pub-library: before changing what {person} is given: {e}");
+            return Err(storage(format!(
+                "what {person} may read is to change, and the bridge cannot write in its state"
+            )));
+        }
+        users.insert(person.clone(), User::Ours(None));
+        Ok(())
+    }
+
     /// Notes whose `person`'s user is, and writes down what was given if
-    /// that changed. A record that cannot be written costs only asking
-    /// Kavita again after the next start, so it is said and not an error.
+    /// that changed. The record says nothing of someone whose user was just
+    /// changed ([`People::unsure`]), so one that cannot be written now costs
+    /// only asking Kavita again after the next start: it is said, and is not
+    /// an error.
     async fn note(&self, person: &Person, user: User) {
-        let given = |users: &BTreeMap<Person, User>| -> Given {
-            users
-                .iter()
-                .filter_map(|(person, user)| match user {
-                    User::Ours(Some(access)) => Some((person.clone(), access.clone())),
-                    _ => None,
-                })
-                .collect()
-        };
         let mut users = self.users.write().await;
         let before = given(&users);
         users.insert(person.clone(), user);
@@ -277,6 +297,17 @@ impl People {
             eprintln!("kuri-pub-library: writing down what {person} was given: {e}");
         }
     }
+}
+
+/// What each of `users` was last given, where that is known.
+fn given(users: &BTreeMap<Person, User>) -> Given {
+    users
+        .iter()
+        .filter_map(|(person, user)| match user {
+            User::Ours(Some(access)) => Some((person.clone(), access.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whose `access` is, in a word.

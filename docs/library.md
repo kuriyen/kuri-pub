@@ -189,7 +189,11 @@ lists say now, not what they said when the user was made:
   `no_person` when someone has to act first (Kavita has no library of a
   name listed, or does not take the admin key), with `storage` when Kavita
   failed or cannot be reached.
-- What each user was last given is kept in `given` in the bridge's state.
+- What each user was last given is kept in `given` in the bridge's state. A
+  user is taken out of it before they are changed, and is in it again once
+  Kavita has kept the change, so a bridge that stops in between asks Kavita
+  when it starts again. While `given` cannot be written, no one in it is
+  changed, and who needs a change is refused with `storage`.
   What an admin changes for them in Kavita meanwhile stands, until what the
   household or the lists give them is something else; then they are given
   that, and only that. To give everyone what the lists say again, as after

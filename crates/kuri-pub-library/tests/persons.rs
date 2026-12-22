@@ -43,6 +43,9 @@ struct User {
 /// The test Kavita's libraries.
 const LIBRARIES: [(i64, &str); 2] = [(1, "Scans"), (2, "Comics")];
 
+/// What is done once.
+type Once = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct Fake {
     users: BTreeMap<String, User>,
@@ -56,6 +59,11 @@ struct Fake {
     refuse_update: bool,
     /// Whether it takes a change to a user and does not keep it.
     drop_update: bool,
+    /// Whether it keeps a change to a user and then answers 504, as a proxy
+    /// in front of it might.
+    lose_update: bool,
+    /// What happens elsewhere as it is asked this path.
+    meanwhile: Option<(&'static str, Once)>,
     /// Whether it leaves the email out of what it tells a user of
     /// themselves.
     hide_email: bool,
@@ -203,6 +211,9 @@ fn answer(
             .unwrap_or_else(|| "-".into()),
     };
     fake.seen.push(format!("{who} {method} {path}"));
+    if fake.meanwhile.as_ref().is_some_and(|(at, _)| *at == path) {
+        fake.meanwhile.take().unwrap().1();
+    }
     let ok = |v: serde_json::Value| ("200 OK", v.to_string().into_bytes());
     let bad = ("400 Bad Request", b"\"no\"".to_vec());
     let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -317,6 +328,9 @@ fn answer(
             }
             let name = json["username"].as_str().unwrap_or("").to_owned();
             fake.users.insert(name, user);
+            if fake.lose_update {
+                return ("504 Gateway Timeout", b"\"late\"".to_vec());
+            }
             ("200 OK", Vec::new())
         }
         ("POST", "/api/Account/invite") if who == "admin" => {
@@ -478,6 +492,7 @@ impl Setup {
         let fake = Arc::new(Mutex::new(fake));
         let at = kavita(fake.clone()).await;
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("kept")).unwrap();
         Setup { fake, at, dir }
     }
 
@@ -485,8 +500,22 @@ impl Setup {
         self.dir.path().join("persons")
     }
 
+    /// The record of what each was given, in a directory of its own.
     fn given(&self) -> std::path::PathBuf {
-        self.dir.path().join("given")
+        self.dir.path().join("kept/given")
+    }
+
+    /// From when it is called on, the record cannot be written.
+    fn stops_the_record(&self) -> impl FnOnce() + Send + 'static {
+        let (kept, away) = (self.dir.path().join("kept"), self.dir.path().join("away"));
+        move || std::fs::rename(kept, away).unwrap()
+    }
+
+    /// It can again, and is as it was then: what is found after a crash at
+    /// that moment.
+    fn record_is_back(&self) {
+        let (kept, away) = (self.dir.path().join("kept"), self.dir.path().join("away"));
+        std::fs::rename(away, kept).unwrap();
     }
 
     /// A bridge started from what an earlier one kept.
@@ -1229,7 +1258,90 @@ async fn a_change_asked_twice_at_once_is_made_once_and_to_the_end() {
     assert_eq!(s.updates().len(), 1);
 }
 
-/// A record that cannot be read, or written, costs asking Kavita again.
+/// The record never says someone was given what they may no longer have, so
+/// they are changed only once it says nothing of them.
+#[tokio::test]
+async fn no_reader_is_changed_while_the_record_says_what_they_had() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+    assert_eq!(sees(&bridge, &young).await.unwrap().len(), 1);
+
+    s.stops_the_record()();
+    for _ in 0..2 {
+        assert_eq!(sees(&bridge, &grown).await, Err(Code::Storage));
+        assert!(s.updates().is_empty(), "Kavita was asked to change them");
+    }
+    assert_eq!(
+        sees(&bridge, &young).await.unwrap().len(),
+        1,
+        "as they were"
+    );
+    s.record_is_back();
+    assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 2);
+}
+
+/// A reader is made an adult's, and the bridge is killed before it has written
+/// that down. By the time it starts again the household says they are under
+/// age, which is what they were when it last wrote.
+#[tokio::test]
+async fn a_change_that_was_not_written_down_is_not_taken_for_one_not_made() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+    sees(&bridge, &young).await.unwrap();
+
+    s.fake.lock().unwrap().meanwhile =
+        Some(("/api/Account/update", Box::new(s.stops_the_record())));
+    // A record that cannot be written now stops no one.
+    assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 2);
+    s.record_is_back();
+    drop(bridge);
+    let again = s.making(config::read_persons(&s.persons()).unwrap());
+    assert_eq!(sees(&again, &young).await, Ok(vec!["Scans".to_string()]));
+    assert_eq!(s.user("cy").libraries, [1]);
+}
+
+/// The same for one who is made: their key was taken out of `persons` by
+/// hand, and the record was left as it was.
+#[tokio::test]
+async fn a_reader_made_again_is_not_taken_for_who_they_were() {
+    let s = Setup::new().await;
+    let minors = readers().access(false);
+    let cy = kuri_link::Person::new("cy").unwrap();
+    config::write_given(&s.given(), &Given::from([(cy, minors)])).unwrap();
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+
+    s.fake.lock().unwrap().meanwhile = Some((
+        "/api/Account/create-auth-key",
+        Box::new(s.stops_the_record()),
+    ));
+    assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 2);
+    s.record_is_back();
+    drop(bridge);
+    let again = s.making(config::read_persons(&s.persons()).unwrap());
+    assert_eq!(sees(&again, &young).await, Ok(vec!["Scans".to_string()]));
+}
+
+/// Kavita made a change and could not say so: what the bridge knew before is
+/// no longer to be gone by, in this run either.
+#[tokio::test]
+async fn a_change_of_which_nothing_is_heard_is_not_taken_for_one_not_made() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+    sees(&bridge, &young).await.unwrap();
+    s.fake.lock().unwrap().lose_update = true;
+    assert_eq!(sees(&bridge, &grown).await, Err(Code::Storage));
+    s.fake.lock().unwrap().lose_update = false;
+    assert_eq!(s.user("cy").libraries, [1, 2]);
+    assert_eq!(sees(&bridge, &young).await, Ok(vec!["Scans".to_string()]));
+    assert_eq!(s.user("cy").libraries, [1]);
+}
+
+/// A record that was never there, and cannot be written, costs asking Kavita
+/// again.
 #[tokio::test]
 async fn a_record_that_cannot_be_written_does_not_stop_a_reader() {
     let s = Setup::new().await;

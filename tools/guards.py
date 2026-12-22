@@ -608,6 +608,10 @@ M = [
  ("drive: a place's name is in one form", "drive.rs", "    if !is_nfc(name) {", "    if false {", 0),
  ("drive: a place's name can be shown", "drive.rs", "    if name.chars().any(char::is_control) {", "    if false {", 0),
  ("drive: a place's name has no space at its ends", "drive.rs", "    if name.trim() != name {", "    if false {", 0),
+ ("library: what a reader had is forgotten before they are changed", "people.rs", "        self.unsure(person).await?;\n        let changed = self", "        let changed = self", 11),
+ ("library: what a reader had is forgotten before they are made again", "people.rs", "        self.unsure(person).await?;\n        let key = self", "        let key = self", 11),
+ ("library: no reader is changed while the record cannot be written", "people.rs", "            return Err(storage(format!(\n                \"what {person} may read is to change, and the bridge cannot write in its state\"\n            )));\n", "", 11),
+ ("library: a change of which nothing is heard is not known", "people.rs", "        users.insert(person.clone(), User::Ours(None));\n", "", 11),
 ]
 only = sys.argv[1:]
 bad = []

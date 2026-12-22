@@ -351,7 +351,9 @@ pub fn read_given(path: &Path) -> Result<Given, String> {
         .collect()
 }
 
-/// Writes `given` as the file at `path`, whole and in one step.
+/// Writes `given` as the file at `path`, whole and in one step, and there for
+/// good once this returns: the one before never comes back, not even after a
+/// power failure, to say what is no longer so.
 pub fn write_given(path: &Path, given: &Given) -> Result<(), String> {
     let given: BTreeMap<&str, &Access> = given
         .iter()
@@ -360,7 +362,8 @@ pub fn write_given(path: &Path, given: &Given) -> Result<(), String> {
     let mut text =
         serde_json::to_string_pretty(&given).map_err(|e| format!("{}: {e}", path.display()))?;
     text.push('\n');
-    replace(path, &text, || Ok(()))
+    replace(path, &text, || Ok(()))?;
+    sync_dir(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Makes `text` the file at `path`, if `still` agrees just before: written
@@ -393,10 +396,21 @@ fn replace(
         let _ = std::fs::remove_file(&new);
         return Err(format!("{}: {e}", path.display()));
     }
+    // It has the name, so whatever this says it is written.
+    let _ = sync_dir(path);
+    Ok(())
+}
+
+/// Brings the names in the directory of the file at `path` to the disk: a
+/// rename lasts once its directory does.
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    // Elsewhere a directory cannot be opened to be synced.
+    #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        // The rename lasts once the directory does.
-        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+        std::fs::File::open(dir)?.sync_all()?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
