@@ -168,7 +168,7 @@ pub const FILES: &[Method] = &[
 /// of the household. What they leave out, say twice, or say as anything but
 /// true is not said.
 pub fn is_owner(claims: &Value) -> bool {
-    says_yes(claims, "household") && says_yes(claims, "owner")
+    says(claims, "household") == Some(true) && says(claims, "owner") == Some(true)
 }
 
 /// Whether `claims` are those of a device from which an owner decides: an
@@ -180,8 +180,13 @@ pub fn decides(claims: &Value) -> bool {
         && matches!(said(claims, "role"), Some(Value::Text(role)) if role == "app" || role == "setup")
 }
 
-fn says_yes(claims: &Value, key: &str) -> bool {
-    matches!(said(claims, key), Some(Value::Bool(true)))
+/// What `claims` say under `key`, if they say it once, as true or false.
+/// Whoever asks takes nothing said for the narrowest it could be.
+pub fn says(claims: &Value, key: &str) -> Option<bool> {
+    match said(claims, key) {
+        Some(Value::Bool(yes)) => Some(*yes),
+        _ => None,
+    }
 }
 
 /// What `claims` say of `key`: nothing, if they say it twice.
@@ -330,6 +335,29 @@ mod tests {
         ] {
             assert!(!decides(&short), "{short:?}");
         }
+    }
+
+    #[test]
+    fn a_claim_says_yes_or_no_once_or_nothing() {
+        let claims = |values: &[Value]| {
+            let entries = values
+                .iter()
+                .map(|v| (Value::Text("minor".into()), v.clone()));
+            Value::Map(entries.collect())
+        };
+        let (yes, no) = (Value::Bool(true), Value::Bool(false));
+        for nothing in [
+            claims(&[]),
+            claims(&[Value::Text("false".into())]),
+            claims(&[Value::Integer(0.into())]),
+            claims(&[no.clone(), yes.clone()]),
+            claims(&[no.clone(), no.clone()]),
+            Value::Null,
+        ] {
+            assert_eq!(says(&nothing, "minor"), None, "{nothing:?}");
+        }
+        assert_eq!(says(&claims(&[yes]), "minor"), Some(true));
+        assert_eq!(says(&claims(&[no]), "minor"), Some(false));
     }
 
     #[test]

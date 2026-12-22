@@ -8,7 +8,8 @@
 //! anything but true or false is read as the narrowest it could be: not of
 //! the household, and under age.
 
-use kuri_link::{Caller, Person, Value};
+use kuri_link::{Caller, Person};
+use kuri_pub::access::says;
 use kuri_pub::{Code, Fault};
 
 /// A person of the household, asking.
@@ -51,24 +52,10 @@ impl Asker {
     }
 }
 
-/// What `claims` say under `key`, if they say it once, as true or false.
-fn says(claims: &Value, key: &str) -> Option<bool> {
-    let Value::Map(entries) = claims else {
-        return None;
-    };
-    let mut said = entries
-        .iter()
-        .filter(|(k, _)| matches!(k, Value::Text(k) if k == key));
-    match (said.next(), said.next()) {
-        (Some((_, Value::Bool(yes))), None) => Some(*yes),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuri_link::Origin;
+    use kuri_link::{Origin, Value};
 
     fn of(claims: &[(&str, Value)]) -> Result<Asker, Code> {
         Asker::of(&Caller {

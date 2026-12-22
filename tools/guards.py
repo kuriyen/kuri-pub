@@ -530,12 +530,10 @@ M = [
  ("tree: directory mode pinned", "tree.rs", "        executable: matches!(kind, EntryKind::Dir) || mode_field == \"0000755\",", "        executable: mode_field == \"0000755\",", 0),
  ("drive: only the household is served", "asker.rs", "        if says(&caller.claims, \"household\") != Some(true) {", "        if false {", 10),
  ("drive: an age not said is under age", "asker.rs", "says(&caller.claims, \"minor\") == Some(false)", "says(&caller.claims, \"minor\") != Some(true)", 10),
- ("drive: a claim said twice says nothing", "asker.rs", "        (Some((_, Value::Bool(yes))), None) => Some(*yes),", "        (Some((_, Value::Bool(yes))), _) => Some(*yes),", 10),
  ("drive: adults are the household's", "config.rs", "            Who::Adults => asker.adult(),", "            Who::Adults => true,", 10),
  ("drive: a list of adults of its own is refused", "config.rs", "        if written.adults.is_some() {", "        if false {", 10),
  ("library: only the household is served", "asker.rs", "        if says(&caller.claims, \"household\") != Some(true) {", "        if false {", 11),
  ("library: an age not said is under age", "asker.rs", "says(&caller.claims, \"minor\") == Some(false)", "says(&caller.claims, \"minor\") != Some(true)", 11),
- ("library: a claim said twice says nothing", "asker.rs", "        (Some((_, Value::Bool(yes))), None) => Some(*yes),", "        (Some((_, Value::Bool(yes))), _) => Some(*yes),", 11),
  ("library: a minor is not given an adult's", "config.rs", "        if adult {\n            Access {", "        if adult || !adult {\n            Access {", 11),
  ("library: a list of adults of its own is refused in words", "config.rs", "            .is_some_and(|readers| readers.get(\"adults\").is_some())", "            .is_some_and(|_| false)", 11),
  ("library: a reader out of step is changed", "people.rs", "                given.as_ref() == Some(&maker.readers.access(adult))", "                given.is_some()", 11),
@@ -612,6 +610,7 @@ M = [
  ("library: what a reader had is forgotten before they are made again", "people.rs", "        self.unsure(person).await?;\n        let key = self", "        let key = self", 11),
  ("library: no reader is changed while the record cannot be written", "people.rs", "            return Err(storage(format!(\n                \"what {person} may read is to change, and the bridge cannot write in its state\"\n            )));\n", "", 11),
  ("library: a change of which nothing is heard is not known", "people.rs", "        users.insert(person.clone(), User::Ours(None));\n", "", 11),
+ ("a claim said twice says nothing", "access.rs", "        (Some((_, value)), None) => Some(value),", "        (Some((_, value)), _) => Some(value),", 0),
 ]
 only = sys.argv[1:]
 bad = []

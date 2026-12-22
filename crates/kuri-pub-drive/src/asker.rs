@@ -13,8 +13,8 @@
 //! methods it was paired for; the drive looks again, so that one paired for
 //! too much by hand can still change nothing it should not.
 
-use kuri_link::{Caller, Role, Value};
-use kuri_pub::access::{self, Method, MethodKind};
+use kuri_link::{Caller, Role};
+use kuri_pub::access::{self, Method, MethodKind, says};
 use kuri_pub::{Code, Fault};
 
 /// A person of the household, asking through one of their devices.
@@ -92,24 +92,10 @@ pub(crate) fn is_change(method: &str) -> bool {
     Method::of(access::DRIVE, method).is_none_or(|m| m.kind != MethodKind::Read)
 }
 
-/// What `claims` say under `key`, if they say it once, as true or false.
-fn says(claims: &Value, key: &str) -> Option<bool> {
-    let Value::Map(entries) = claims else {
-        return None;
-    };
-    let mut said = entries
-        .iter()
-        .filter(|(k, _)| matches!(k, Value::Text(k) if k == key));
-    match (said.next(), said.next()) {
-        (Some((_, Value::Bool(yes))), None) => Some(*yes),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuri_link::Origin;
+    use kuri_link::{Origin, Value};
 
     fn of(claims: &[(&str, Value)]) -> Result<Asker, Code> {
         Asker::of(&Caller {
