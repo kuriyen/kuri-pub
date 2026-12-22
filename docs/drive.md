@@ -115,6 +115,11 @@ learn late or never that a PC changed a file, and FAT and exFAT keep too
 little of a file to tell. The drive refuses to change anything on those, by
 name; a place that is only read may be on them.
 
+A disk mounted inside a place is only read as well, since nothing can be
+renamed from one file system to another: every change there is refused,
+`storage`. To change what is on it, mount it elsewhere and make it a place of
+its own.
+
 One drive at a time changes a folder: a second, started on a folder of the
 first's, is refused.
 
@@ -162,6 +167,17 @@ The drive runs as one user of the storage host, which owns the places'
 folders or may write them, and nothing else. Every person's rights are the
 drive's own checks above; the host's permissions only bound them.
 
+**Who may open what the drive makes, over the share,** is said by the folder
+it is made in, and not by the drive's umask: a new folder has its folder's
+permissions, a new file the same without execute, and both its group if the
+folder hands that on (setgid). A file replaced keeps the permissions and the
+group it had. A person's own folder is made for the drive's user, and its
+group to read (0750); to let the person's own account in on the share, make
+the folder yourself before they first ask. Where access lists (ACLs) are
+used, a new file has the one that the place's top folder hands on, as it was
+when the drive first served the place, and not one that only a folder further
+down does: the drive makes it in its own folder at the top first.
+
 ## Paths
 
 A path is relative to its place, `/`-separated, and each segment keeps the
@@ -184,11 +200,14 @@ only in case from a name already in its folder: a PC over the share could
 open only one of the two. A name that is not UTF-8 is listed lossily,
 `bad`, with an empty `tag`, and cannot be found: it is for the home's own
 tools to rename. A path a request gives may hold no empty name, `.` or `..`,
-and no NUL.
+and no NUL. A name longer than the disk holds, 255 bytes on most, is
+`bad_name`.
 
-A folder `.kuri-drive` at the top of each place is the drive's own: its
-temporary files in `tmp`, and its trash. It is never listed and no path
-may name it, in any case (`.Kuri-Drive` too).
+A folder `.kuri-drive` at the top of each place that is changed is the
+drive's own: its temporary files in `tmp`, and its trash. It is never listed
+and no path may name it, in any case (`.Kuri-Drive` too). A PC sees it over
+the share, and only the drive's user can open it; Samba hides it with
+`veto files = /.kuri-drive/`.
 
 ## The contract
 
@@ -224,24 +243,29 @@ true, bad?: true}`.
   caller last saw, and then it is `conflict` if the file changed since.
   `move` and `remove` take the tag of what they act on, with the same
   rule, and `move` never replaces what is at `to`. So two devices, or a
-  device and a PC, never overwrite each other without being told.
+  device and a PC, never overwrite each other without being told. Of
+  devices that change one name at the same moment, one does what it asked
+  and each of the others is told `conflict`.
 - **Nothing is lost.** A file a `put` replaces goes to the trash, never
   under: it is moved there first, checked once out of the way, and put
   back, the `put` refused, if it changed since its tag was taken; and if
   the new file then cannot take its place, the old one goes back too. A
   `remove` is checked the same way. So even a write in the instant between
-  the last look and the move is kept.
+  the last look and the move is kept: under its name, or in the trash if
+  another file has taken that meanwhile.
 - **`put`** writes into the place's `.kuri-drive/tmp`, on the same
   filesystem, checking the size as it goes; on the end it `fsync`s the
-  file, renames it into place (`renameat2` with `RENAME_NOREPLACE`), and
-  `fsync`s the folder. A `put` over the size it said is `size_mismatch`;
-  one over `max_file_gib` is `too_large`, refused at the open. A dropped
-  `put` leaves nothing in the place or in `tmp`. A new name already taken
-  is refused at the open, before any byte. The file's folder is found
-  again by its path when the bytes are in: one moved or removed meanwhile
-  is not followed. Whatever an earlier run left half done in `tmp` or the
-  trash is cleared when the drive opens the place. Resuming a `put` is a
-  later addition, as for the depot.
+  file, renames it into place, and `fsync`s the folder. A `put` over the
+  size it said is `size_mismatch`; one over `max_file_gib` is `too_large`,
+  refused at the open, and so is one the disk has no room for now,
+  `storage`. That room is not kept for it: if the disk fills up meanwhile,
+  it ends with `storage`. A new name already taken is refused at the open,
+  too, before any byte. A `put` that ends early, however it does, leaves
+  nothing in the place or in `tmp`, and is begun again from its start:
+  resuming one is a later addition, as for the depot. The file's folder is
+  found again by its path when the bytes are in: one moved or removed
+  meanwhile is not followed. Whatever an earlier run left half done in
+  `tmp` or the trash is cleared when the drive opens the place.
 - **`get`** sends the file from `offset` to its size when it was opened,
   holding its last chunk back until the file is seen to be what it was
   then. So a file that was changed or cut short while it was sent never
@@ -260,12 +284,12 @@ true, bad?: true}`.
   of its own there, named by the time, with the path it came from written
   beside it, so a path of any length can be removed. `restore` puts it back
   if that path is free and its folder there. Only those who may change a
-  place see its trash. Emptying the trash is left to the home's own tools,
-  or a later method with an age.
-- `limit` defaults to 100 and is capped at 1000; `after` is the last name
-  seen, compared bytewise, so a listing does not shift under changes. Two
-  names listed alike (not UTF-8, so listed lossily) are never split across
-  two pages.
+  place see its trash.
+- `limit` defaults to 100 and is capped at 1000, and at 500 for `trash`,
+  whose items hold whole paths; `after` is the last name seen, compared
+  bytewise, so a listing does not shift under changes. Two names listed alike
+  (not UTF-8, so listed lossily) are never split across two pages. `next` is
+  there while there may be more, so a page is the last when it has none.
 
 Faults: the depot's `bad_name`, `bad_range`, `not_found`, `conflict`,
 `size_mismatch`, `too_large`, `storage`, and the library's `no_person`. A
@@ -274,6 +298,50 @@ series the library does not show; one they may read and not change refuses
 every change, and its trash, with `read_only`. Arguments the drive cannot
 read, a field it does not know included, are Kuri Link's own fault
 `bad_request` (contract.md §4).
+
+## On the disk
+
+**A name is given only if it is free**, which every change but making a
+folder stands on: by `renameat2`'s `RENAME_NOREPLACE` where the kernel and
+the file system have it (Linux 3.15 and later), and otherwise by linking the
+file under its new name, which fails if the name is taken, and then ending
+the old one. What a PC saves under the old name in between is seen, and goes
+back to it. A folder, which cannot be linked, is renamed once its new name
+is seen to be free, and a rename never replaces a folder that is not empty.
+The drive finds out which it is as it starts, and for each person's own
+folder the first time it is opened, and refuses a file system that can do
+neither. Where it links, its user must own a file, or be able to read and
+write it, to move it (`fs.protected_hardlinks`).
+
+**One change at a time.** The drive makes one change in a place at a time,
+and looks at nothing in the middle of one. A PC writing over the share waits
+for none of this:
+
+- For an instant while a file is replaced, between the old one's move to the
+  trash and the new one's into its place, a PC finds no file by that name. If
+  the power fails just then, the old file may be found in the trash, and
+  nothing by its name.
+- A file's times move with the kernel's clock, by steps of up to 10 ms. A PC
+  that writes a file twice in one step, leaving its size, gives both the same
+  tag. What the drive then replaces or removes is still in the trash, with
+  the last of what was written.
+
+### The trash
+
+What was removed or replaced is in `.kuri-drive/trash` at the top of its
+place, and nothing takes it away from there by itself. So a removal frees no
+room. It takes a little, and on a disk with not a byte left nothing can be
+removed through the drive.
+
+Empty it on this machine, as the drive's user or as root; the drive may be
+running. This is what was removed from `/srv/family` more than 30 days ago:
+
+```text
+find /srv/family/.kuri-drive/trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} +
+```
+
+A place with `{person}` has a trash in each person's folder:
+`/srv/home/*/.kuri-drive/trash`.
 
 ## Running it
 
@@ -294,16 +362,7 @@ and the first time it pairs once from a back-end ticket left there as
 `gateway.ticket`. It runs read-write only on the places' folders, with no
 other share mounted.
 
-It runs on the machine that stores the folders, beside them. Every change
-but making a folder stands on changing a name without replacing what is
-there: by `renameat2`'s `RENAME_NOREPLACE` where the kernel has it (Linux
-3.15 and later), and otherwise by linking the file under its new name,
-which fails if the name is taken, then unlinking the old one; a folder,
-which cannot be linked, is renamed once its new name is seen to be free,
-and a rename never replaces a folder that is not empty. It checks each
-place at start, and each person's own folder the first time it is
-opened, and refuses a file system that can do neither (a FAT disk, an SMB
-mount).
+It runs on the machine that stores the folders, beside them.
 
 ## Order of work
 

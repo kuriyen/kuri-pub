@@ -269,7 +269,8 @@ impl Drive {
             ));
         }
         let size = args.size;
-        let upload = blocking(move || place.begin_put(&args.path, args.replace.as_deref())).await?;
+        let upload =
+            blocking(move || place.begin_put(&args.path, size, args.replace.as_deref())).await?;
         Ok(Put { upload, size })
     }
 }

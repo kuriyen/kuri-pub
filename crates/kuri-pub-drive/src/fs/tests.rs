@@ -58,6 +58,45 @@ fn tmp_left(dir: &tempfile::TempDir) -> usize {
         .unwrap_or(0)
 }
 
+/// How many slots the trash has, whole or not.
+fn slots(dir: &tempfile::TempDir) -> usize {
+    fs::read_dir(dir.path().join(OWN_FOLDER).join("trash"))
+        .map(|r| r.count())
+        .unwrap_or(0)
+}
+
+/// What `n` devices are told who all do `f` at once.
+fn at_once<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let start = std::sync::Barrier::new(n);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..n)
+            .map(|i| {
+                let (start, f) = (&start, &f);
+                s.spawn(move || {
+                    start.wait();
+                    f(i)
+                })
+            })
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    })
+}
+
+/// The one of `told` that did it; each of the others was told `why`.
+fn only<T: std::fmt::Debug>(told: Vec<Result<T, Error>>, why: &Error) -> T {
+    let (done, not): (Vec<_>, Vec<_>) = told.into_iter().partition(Result::is_ok);
+    assert_eq!(done.len(), 1, "one does it: {done:?}, {not:?}");
+    for e in not {
+        assert_eq!(&e.unwrap_err(), why);
+    }
+    done.into_iter().next().unwrap().unwrap()
+}
+
+/// `place`, slow at every moment something else could get in between.
+fn slow(place: Place) -> Place {
+    place.hooked(|_| std::thread::sleep(std::time::Duration::from_millis(5)))
+}
+
 #[test]
 fn a_folder_lists_in_bytewise_order_a_page_at_a_time_without_the_drives_own() {
     let (dir, place) = place();
@@ -364,7 +403,7 @@ fn a_fetch_names_the_content_it_resumes() {
 #[test]
 fn an_upload_dropped_uncommitted_leaves_nothing() {
     let (dir, place) = place();
-    let mut upload = place.begin_put("half.bin", None).unwrap();
+    let mut upload = place.begin_put("half.bin", 1, None).unwrap();
     upload.file().write_all(b"half").unwrap();
     assert_eq!(tmp_left(&dir), 1);
     drop(upload);
@@ -379,13 +418,13 @@ fn a_replace_already_stale_is_refused_before_any_byte() {
     tick();
     fs::write(dir.path().join("a"), b"b").unwrap();
     assert!(matches!(
-        place.begin_put("a", Some(&seen.tag)),
+        place.begin_put("a", 1, Some(&seen.tag)),
         Err(Error::Conflict(_))
     ));
     assert_eq!(tmp_left(&dir), 0);
     // Made stale while the bytes came: refused at the commit.
     let seen = place.stat("a").unwrap();
-    let mut upload = place.begin_put("a", Some(&seen.tag)).unwrap();
+    let mut upload = place.begin_put("a", 1, Some(&seen.tag)).unwrap();
     upload.file().write_all(b"c").unwrap();
     fs::write(dir.path().join("a"), b"dd").unwrap();
     assert!(matches!(upload.commit(), Err(Error::Conflict(_))));
@@ -496,6 +535,14 @@ fn every_change_holds_by_linking_too() {
     a_write_between_the_last_look_and_a_replace_keeps_the_file();
     a_replace_that_fails_at_the_last_step_puts_the_old_file_back();
     a_rename_may_change_only_the_case_of_a_name();
+    a_file_a_pc_makes_in_the_middle_of_a_replace_is_kept();
+    what_cannot_go_back_stays_in_the_trash();
+    of_many_devices_at_one_name_one_changes_it();
+    a_file_is_there_all_the_while_it_is_replaced();
+    a_folder_swapped_for_a_link_leads_nowhere();
+    of_two_who_restore_one_removal_one_does();
+    a_disk_that_fills_up_midway_keeps_the_old_and_nothing_of_the_new();
+    names_a_windows_pc_cannot_hold_are_not_made_and_can_be_left();
     LINKING.set(false);
 }
 
@@ -543,7 +590,7 @@ fn what_an_earlier_run_left_half_done_is_cleared() {
 fn an_upload_whose_folder_goes_meanwhile_is_not_kept_there() {
     let (dir, place) = place();
     let d = place.mkdir("d").unwrap();
-    let mut upload = place.begin_put("d/report.pdf", None).unwrap();
+    let mut upload = place.begin_put("d/report.pdf", 1, None).unwrap();
     upload.file().write_all(b"pdf").unwrap();
     // Another device removes the folder while the bytes come.
     place.remove("d", &d.tag).unwrap();
@@ -563,7 +610,7 @@ fn an_upload_whose_folder_goes_meanwhile_is_not_kept_there() {
     assert_eq!(tmp_left(&dir), 0);
     // Nor out of the place, if a PC moves it away on the share.
     let e = place.mkdir("e").unwrap();
-    let mut upload = place.begin_put("e/x", None).unwrap();
+    let mut upload = place.begin_put("e/x", 1, None).unwrap();
     upload.file().write_all(b"x").unwrap();
     let outside = tempfile::tempdir_in(dir.path().parent().unwrap()).unwrap();
     fs::rename(dir.path().join("e"), outside.path().join("e")).unwrap();
@@ -600,9 +647,11 @@ fn a_write_between_the_last_look_and_a_removal_keeps_the_file() {
     let (dir, place) = place();
     let seen = put(&place, "notes.txt", b"one").unwrap();
     let path = dir.path().join("notes.txt");
-    let place = place.before_move(move || {
-        tick();
-        fs::write(&path, b"ONE, as a PC wrote it").unwrap();
+    let place = place.hooked(move |moment| {
+        if moment == Moment::Looked {
+            tick();
+            fs::write(&path, b"ONE, as a PC wrote it").unwrap();
+        }
     });
     assert!(matches!(
         place.remove("notes.txt", &seen.tag),
@@ -610,10 +659,7 @@ fn a_write_between_the_last_look_and_a_removal_keeps_the_file() {
     ));
     assert_eq!(read(&place, "notes.txt"), b"ONE, as a PC wrote it");
     assert!(place.trash(None, 10).unwrap().items.is_empty());
-    let left = fs::read_dir(dir.path().join(OWN_FOLDER).join("trash"))
-        .unwrap()
-        .count();
-    assert_eq!(left, 0, "no slot is left behind");
+    assert_eq!(slots(&dir), 0, "no slot is left behind");
 }
 
 #[test]
@@ -621,11 +667,13 @@ fn a_write_between_the_last_look_and_a_replace_keeps_the_file() {
     let (dir, place) = place();
     let seen = put(&place, "notes.txt", b"one").unwrap();
     let path = dir.path().join("notes.txt");
-    let place = place.before_move(move || {
-        tick();
-        fs::write(&path, b"ONE").unwrap();
+    let place = place.hooked(move |moment| {
+        if moment == Moment::Looked {
+            tick();
+            fs::write(&path, b"ONE").unwrap();
+        }
     });
-    let mut upload = place.begin_put("notes.txt", Some(&seen.tag)).unwrap();
+    let mut upload = place.begin_put("notes.txt", 1, Some(&seen.tag)).unwrap();
     upload.file().write_all(b"two").unwrap();
     assert!(matches!(upload.commit(), Err(Error::Conflict(_))));
     assert_eq!(fs::read(dir.path().join("notes.txt")).unwrap(), b"ONE");
@@ -637,7 +685,7 @@ fn a_write_between_the_last_look_and_a_replace_keeps_the_file() {
 fn a_replace_that_fails_at_the_last_step_puts_the_old_file_back() {
     let (dir, place) = place();
     let seen = put(&place, "notes.txt", b"one").unwrap();
-    let mut upload = place.begin_put("notes.txt", Some(&seen.tag)).unwrap();
+    let mut upload = place.begin_put("notes.txt", 1, Some(&seen.tag)).unwrap();
     upload.file().write_all(b"two").unwrap();
     // The new bytes are gone from tmp: the rename into place fails.
     for f in fs::read_dir(dir.path().join(OWN_FOLDER).join("tmp")).unwrap() {
@@ -653,12 +701,12 @@ fn a_put_to_a_name_taken_is_refused_before_any_byte() {
     let (dir, place) = place();
     put(&place, "photo.jpg", b"jpeg").unwrap();
     assert!(matches!(
-        place.begin_put("photo.jpg", None),
+        place.begin_put("photo.jpg", 1, None),
         Err(Error::Conflict(_))
     ));
     assert_eq!(tmp_left(&dir), 0);
     // A name taken in another case while the bytes came: refused at the end.
-    let mut upload = place.begin_put("notes.txt", None).unwrap();
+    let mut upload = place.begin_put("notes.txt", 1, None).unwrap();
     upload.file().write_all(b"n").unwrap();
     fs::write(dir.path().join("Notes.txt"), b"N").unwrap();
     assert!(matches!(upload.commit(), Err(Error::Conflict(_))));
@@ -679,4 +727,675 @@ fn a_rename_may_change_only_the_case_of_a_name() {
         place.rename("Notes.txt", "d/NOTES.txt", &moved.tag),
         Err(Error::Conflict(_))
     ));
+}
+
+/// Without `RENAME_NOREPLACE` a file has both its names for an instant. A PC
+/// that saves in it, by renaming a new file over the old name, loses nothing.
+#[test]
+fn a_file_a_pc_saves_in_the_middle_of_a_move_is_kept() {
+    let (dir, place) = place();
+    let seen = put(&place, "plan.txt", b"one").unwrap();
+    let path = dir.path().join("plan.txt");
+    let place = place.linking().hooked(move |moment| {
+        if moment == Moment::Linked {
+            let new = path.with_extension("new");
+            fs::write(&new, b"as a PC saved it").unwrap();
+            fs::rename(&new, &path).unwrap();
+        }
+    });
+    place.rename("plan.txt", "old plan.txt", &seen.tag).unwrap();
+    assert_eq!(read(&place, "old plan.txt"), b"one");
+    assert_eq!(read(&place, "plan.txt"), b"as a PC saved it");
+    assert_eq!(slots(&dir), 0);
+
+    // Or removes it: the move is done all the same.
+    let seen = place.stat("old plan.txt").unwrap();
+    let path = dir.path().join("old plan.txt");
+    let place = place.hooked(move |moment| {
+        if moment == Moment::Linked {
+            fs::remove_file(&path).unwrap();
+        }
+    });
+    place.rename("old plan.txt", "kept.txt", &seen.tag).unwrap();
+    assert_eq!(read(&place, "kept.txt"), b"one");
+    assert_eq!(slots(&dir), 0);
+}
+
+#[test]
+fn a_file_a_pc_makes_in_the_middle_of_a_replace_is_kept() {
+    let (dir, place) = place();
+    let seen = put(&place, "notes.txt", b"one").unwrap();
+    let path = dir.path().join("notes.txt");
+    let place = place.hooked(move |moment| {
+        if moment == Moment::Taken {
+            fs::write(&path, b"a PC's").unwrap();
+        }
+    });
+    assert_eq!(
+        place.put("notes.txt", 3, Some(&seen.tag), &mut &b"two"[..]),
+        Err(taken())
+    );
+    assert_eq!(read(&place, "notes.txt"), b"a PC's");
+    // The one before it has no name to go back to, and is not lost either.
+    let trash = place.trash(None, 10).unwrap();
+    assert_eq!((trash.items.len(), trash.items[0].size), (1, 3));
+    assert_eq!(tmp_left(&dir), 0);
+}
+
+#[test]
+fn what_cannot_go_back_stays_in_the_trash() {
+    let (dir, place) = place();
+    let seen = put(&place, "notes.txt", b"one").unwrap();
+    let path = dir.path().join("notes.txt");
+    // Written between the look and the move, and its name taken again
+    // before it can go back.
+    let place = place.hooked(move |moment| match moment {
+        Moment::Looked => {
+            tick();
+            fs::write(&path, b"written").unwrap();
+        }
+        Moment::Taken => fs::write(&path, b"new").unwrap(),
+        _ => {}
+    });
+    assert_eq!(place.remove("notes.txt", &seen.tag), Err(changed()));
+    assert_eq!(read(&place, "notes.txt"), b"new");
+    let trash = place.trash(None, 10).unwrap();
+    assert_eq!((trash.items.len(), trash.items[0].size), (1, 7));
+}
+
+/// Devices at one name at once: as if one came after another. One does what
+/// it asked, and each of the others is told why not, never that the file it
+/// sees is not there.
+#[test]
+fn of_many_devices_at_one_name_one_changes_it() {
+    let (dir, place) = place();
+    let place = slow(place);
+    let new = |i: usize| format!("from {i}").into_bytes();
+    let made = only(
+        at_once(6, |i| put(&place, "plan.txt", &new(i)).map(|_| i)),
+        &taken(),
+    );
+    assert_eq!(read(&place, "plan.txt"), new(made));
+
+    let seen = place.stat("plan.txt").unwrap();
+    let kept = only(
+        at_once(6, |i| {
+            place
+                .put("plan.txt", 6, Some(&seen.tag), &mut &new(i)[..])
+                .map(|_| i)
+        }),
+        &changed(),
+    );
+    assert_eq!(read(&place, "plan.txt"), new(kept));
+    assert_eq!(
+        place.trash(None, 10).unwrap().items.len(),
+        1,
+        "one replaced"
+    );
+    assert_eq!(tmp_left(&dir), 0);
+
+    // One name in many cases is one name on a PC.
+    let one = |made: Vec<Result<Entry, Error>>| {
+        assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
+        made.into_iter().find_map(Result::ok).unwrap()
+    };
+    let cases = ["report", "Report", "REPORT", "rEport", "reporT", "repOrt"];
+    one(at_once(6, |i| put(&place, cases[i], b"r")));
+    only(at_once(6, |_| place.mkdir("photos")), &taken());
+    let cases = ["films", "Films", "FILMS", "fIlms", "filmS", "fiLms"];
+    let films = one(at_once(6, |i| place.mkdir(cases[i])));
+    let away = |i: usize| format!("{}/{i}", films.name);
+    let seen: Vec<_> = (0..6).map(|i| put(&place, &away(i), b"f")).collect();
+    let cases = ["list", "List", "LIST", "lIst", "lisT", "liSt"];
+    one(at_once(6, |i| {
+        place.rename(&away(i), cases[i], &seen[i].as_ref().unwrap().tag)
+    }));
+
+    // Removed, moved and replaced by different devices: only one of them.
+    let seen = place.stat("plan.txt").unwrap();
+    let done = at_once(6, |i| match i % 3 {
+        0 => place.remove("plan.txt", &seen.tag).is_ok(),
+        1 => place.rename("plan.txt", "moved.txt", &seen.tag).is_ok(),
+        _ => place
+            .put("plan.txt", 3, Some(&seen.tag), &mut &b"new"[..])
+            .is_ok(),
+    });
+    assert_eq!(done.iter().filter(|done| **done).count(), 1, "{done:?}");
+}
+
+/// Between a replaced file's move into the trash and the new one's into its
+/// place, no file has the name: no device is told so.
+#[test]
+fn a_file_is_there_all_the_while_it_is_replaced() {
+    let (_dir, place) = place();
+    let place = &slow(place);
+    put(place, "a", b"0").unwrap();
+    std::thread::scope(|s| {
+        let replaced = s.spawn(|| {
+            for _ in 0..10 {
+                let seen = place.stat("a").unwrap();
+                place.put("a", 1, Some(&seen.tag), &mut &b"1"[..]).unwrap();
+            }
+        });
+        while !replaced.is_finished() {
+            place.stat("a").unwrap();
+            place.open_file("a", None).unwrap();
+            assert_eq!(names_of(&place.list("", None, 10).unwrap()), ["a"]);
+            // Told that it is there, and never that it is not.
+            assert_eq!(place.begin_put("a", 1, None).err(), Some(taken()));
+        }
+    });
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_leads_nowhere() {
+    let (dir, place) = place();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("file"), b"theirs").unwrap();
+    fs::write(outside.path().join("only theirs"), b"theirs").unwrap();
+    let at = |name: &str| dir.path().join(name);
+    fs::create_dir(at("d")).unwrap();
+    fs::write(at("d/file"), b"ours").unwrap();
+    symlink(outside.path(), at("link")).unwrap();
+    std::thread::scope(|s| {
+        let place = &place;
+        let asked = s.spawn(move || {
+            let mut ours = 0;
+            for i in 0..150 {
+                if let Ok((mut file, _)) = place.open_file("d/file", None) {
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes).unwrap();
+                    assert_eq!(bytes, b"ours");
+                    ours += 1;
+                }
+                assert!(place.stat("d/only theirs").is_err());
+                if let Ok(page) = place.list("d", None, 10) {
+                    assert!(!names_of(&page).contains(&"only theirs"), "{page:?}");
+                }
+                let _ = place.mkdir(&format!("d/made {i}"));
+                let _ = put(place, &format!("d/put {i}"), b"x");
+                if let Ok(seen) = place.stat("d/file") {
+                    let _ = place.rename("d/file", "d/moved", &seen.tag);
+                    let _ = place.rename("d/moved", "d/file", &seen.tag);
+                }
+            }
+            ours
+        });
+        // `d` is the folder, then nothing, then the link, then nothing.
+        while !asked.is_finished() {
+            fs::rename(at("d"), at("away")).unwrap();
+            fs::rename(at("link"), at("d")).unwrap();
+            fs::rename(at("d"), at("link")).unwrap();
+            fs::rename(at("away"), at("d")).unwrap();
+        }
+        assert!(asked.join().unwrap() > 0, "it was the folder at times");
+    });
+    let mut left: Vec<_> = fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["file", "only theirs"], "nothing made or taken there");
+    assert_eq!(fs::read(outside.path().join("file")).unwrap(), b"theirs");
+}
+
+#[test]
+fn the_drives_own_folder_is_never_a_link() {
+    for link in [OWN_FOLDER, ".kuri-drive/tmp", ".kuri-drive/trash"] {
+        let (dir, place) = place();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("theirs"), b"theirs").unwrap();
+        if link != OWN_FOLDER {
+            fs::create_dir(dir.path().join(OWN_FOLDER)).unwrap();
+        }
+        symlink(outside.path(), dir.path().join(link)).unwrap();
+        // What an earlier run left is cleared at the start: not there.
+        assert!(place.ready().is_err(), "{link}");
+        assert!(outside.path().join("theirs").exists(), "{link}");
+    }
+}
+
+/// No path climbs out of its place, whichever method is given it.
+#[test]
+fn no_path_leaves_its_place() {
+    let (dir, place) = place();
+    let d = place.mkdir("d").unwrap();
+    let a = put(&place, "d/a", b"a").unwrap();
+    let top = dir.path().file_name().unwrap().to_str().unwrap();
+    for path in [
+        "..",
+        "../x",
+        "d/..",
+        "d/../..",
+        "d/../../x",
+        ".",
+        "./d",
+        "d/.",
+        "d/./a",
+        "/",
+        "/etc/passwd",
+        "d/",
+        "d//a",
+        "d/a\0",
+        &format!("../{top}/d/a"),
+    ] {
+        let bad = |what: &str, e: Option<Error>| {
+            assert!(
+                matches!(e, Some(Error::BadName(_))),
+                "{what} {path:?}: {e:?}"
+            );
+        };
+        bad("list", place.list(path, None, 10).err());
+        bad("stat", place.stat(path).err());
+        bad("get", place.open_file(path, None).err());
+        bad("put", place.begin_put(path, 1, None).err());
+        bad("replace", place.begin_put(path, 1, Some(&a.tag)).err());
+        bad("mkdir", place.mkdir(path).err());
+        bad("move", place.rename(path, "x", &a.tag).err());
+        bad("move to", place.rename("d/a", path, &a.tag).err());
+        bad("remove", place.remove(path, &d.tag).err());
+        bad("restore", place.restore(path).err());
+    }
+    // The top is a folder to list, and nothing to change.
+    assert!(place.list("", None, 10).is_ok() && place.stat("").is_ok());
+    assert!(place.begin_put("", 1, None).is_err());
+    assert!(place.mkdir("").is_err() && place.remove("", &d.tag).is_err());
+    assert_eq!(read(&place, "d/a"), b"a");
+    assert_eq!((slots(&dir), tmp_left(&dir)), (0, 0));
+}
+
+/// A disk mounted inside a place: here `/proc`, which every root has, and
+/// where no folder can be made whatever the drive tries.
+#[test]
+fn a_folder_on_another_file_system_is_only_read() {
+    let place = Place::of(opened(std::path::Path::new("/")));
+    assert!(place.stat("proc/version").is_ok());
+    let e = place.mkdir("proc/kuri").unwrap_err().to_string();
+    assert!(e.contains("another file system"), "{e}");
+}
+
+#[test]
+fn a_very_large_folder_is_listed_a_page_at_a_time_while_it_changes() {
+    let (dir, place) = place();
+    let at = |name: &str| dir.path().join(name);
+    for i in 0..3000 {
+        fs::write(at(&format!("{i:04}")), b"").unwrap();
+    }
+    for limit in [1000, 299] {
+        let (mut seen, mut after, mut pages) = (Vec::new(), None, 0);
+        loop {
+            let page = place.list("", after.as_deref(), limit).unwrap();
+            assert!(page.items.len() <= limit as usize);
+            seen.extend(page.items.into_iter().map(|e| e.name));
+            pages += 1;
+            // Names come before where the listing is, and after it, and go.
+            fs::write(at(&format!("0000 {limit} {pages}")), b"").unwrap();
+            fs::write(at(&format!("9 {limit} {pages}")), b"").unwrap();
+            fs::remove_file(at(&format!("9 {limit} {pages}"))).unwrap();
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert!(seen.is_sorted(), "in order, and none twice");
+        seen.dedup();
+        let stayed = seen.iter().filter(|name| name.len() == 4).count();
+        assert_eq!(stayed, 3000, "each that was there all the while");
+        assert_eq!(pages, seen.len().div_ceil(limit as usize));
+    }
+    // A whole page gone between its names being read and being looked at.
+    let gone = std::sync::atomic::AtomicBool::new(false);
+    let path = dir.path().to_owned();
+    let place = place.hooked(move |moment| {
+        if moment == Moment::Listed && !gone.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            for i in 100..110 {
+                fs::remove_file(path.join(format!("{i:04}"))).unwrap();
+            }
+        }
+    });
+    let page = place.list("", Some("0099"), 10).unwrap();
+    assert_eq!(names_of(&page)[0], "0110", "what follows it");
+}
+
+#[test]
+fn the_trash_is_shown_a_page_at_a_time_and_only_whole() {
+    let (dir, place) = place();
+    let mut ids = Vec::new();
+    for i in 0..7 {
+        let name = format!("{i}.txt");
+        let seen = put(&place, &name, b"x").unwrap();
+        ids.push(place.remove(&name, &seen.tag).unwrap());
+    }
+    ids.reverse();
+    let (mut seen, mut after) = (Vec::new(), None);
+    for _ in 0..10 {
+        let page = place.trash(after.as_deref(), 3).unwrap();
+        assert!(!page.items.is_empty() && page.items.len() <= 3);
+        seen.extend(page.items.into_iter().map(|t| t.trashed));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, ids, "each once, newest first");
+
+    // Records that are not what the drive writes: whoever changed them on
+    // the host, nothing is put anywhere by them.
+    let trash = dir.path().join(OWN_FOLDER).join("trash");
+    let long = vec![b'x'; 5000];
+    let odd: [&[u8]; 9] = [
+        b"",
+        b"..",
+        b"../out",
+        b"d/../../out",
+        b"/tmp/out",
+        b".kuri-drive/tmp/out",
+        b"nul\0",
+        b"caf\xe9",
+        &long,
+    ];
+    for (i, record) in odd.iter().enumerate() {
+        let slot = trash.join(format!("9000000000000000000{i}-odd"));
+        fs::create_dir(&slot).unwrap();
+        fs::write(slot.join("path"), record).unwrap();
+        fs::write(slot.join("item"), b"kept").unwrap();
+    }
+    // One whose record is a link, one with no record, one with no item.
+    for (i, what) in ["link", "none", "empty"].iter().enumerate() {
+        let slot = trash.join(format!("9100000000000000000{i}-{what}"));
+        fs::create_dir(&slot).unwrap();
+        match *what {
+            "link" => {
+                fs::write(slot.join("item"), b"kept").unwrap();
+                fs::write(slot.join("real"), b"linked.txt").unwrap();
+                symlink("real", slot.join("path")).unwrap();
+            }
+            "none" => fs::write(slot.join("item"), b"kept").unwrap(),
+            _ => fs::write(slot.join("path"), b"empty.txt").unwrap(),
+        }
+    }
+    // They are the newest, and more than a page: it is of what follows.
+    let page = place.trash(None, 3).unwrap();
+    let shown: Vec<&str> = page.items.iter().map(|t| t.trashed.as_str()).collect();
+    assert_eq!(shown, ids[..3]);
+    for slot in fs::read_dir(&trash).unwrap() {
+        let id = slot.unwrap().file_name().into_string().unwrap();
+        if id.starts_with('9') {
+            assert!(place.restore(&id).is_err(), "{id}");
+            assert!(!id.ends_with("odd") || trash.join(&id).join("item").exists());
+        }
+    }
+    assert!(names_of(&place.list("", None, 10).unwrap()).is_empty());
+    assert!(!dir.path().parent().unwrap().join("out").exists());
+}
+
+/// A page of the trash fits one answer, however long the paths in it.
+#[test]
+fn a_page_of_the_trash_is_never_more_than_an_answer_holds() {
+    let (dir, place) = place();
+    let trash = dir.path().join(OWN_FOLDER).join("trash");
+    let path = ["x".repeat(200).as_str(); 5].join("/");
+    for i in 0..501 {
+        let slot = trash.join(format!("{i:020}-{:016x}", 0));
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("path"), &path).unwrap();
+        fs::write(slot.join("item"), b"").unwrap();
+    }
+    let first = place.trash(None, kuri_pub::drive::MAX_LIMIT).unwrap();
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&first, &mut bytes).unwrap();
+    assert!(bytes.len() < 1 << 20, "{} bytes", bytes.len());
+    let rest = place.trash(first.next.as_deref(), 1000).unwrap();
+    assert_eq!(first.items.len() + rest.items.len(), 501);
+    assert_eq!(rest.next, None);
+}
+
+#[test]
+fn of_two_who_restore_one_removal_one_does() {
+    let (dir, place) = place();
+    let place = slow(place);
+    let seen = put(&place, "a", b"a").unwrap();
+    let id = place.remove("a", &seen.tag).unwrap();
+    let done = at_once(4, |_| place.restore(&id));
+    assert_eq!(done.iter().filter(|r| r.is_ok()).count(), 1, "{done:?}");
+    assert_eq!(read(&place, "a"), b"a");
+    assert_eq!(slots(&dir), 0);
+}
+
+#[test]
+fn a_file_there_is_no_room_for_is_refused_before_any_byte() {
+    let (dir, place) = place();
+    let e = place.begin_put("film.mkv", u64::MAX, None).unwrap_err();
+    assert!(e.to_string().contains("no room"), "{e}");
+    let seen = put(&place, "a", b"a").unwrap();
+    assert!(matches!(
+        place.begin_put("a", u64::MAX, Some(&seen.tag)),
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(tmp_left(&dir), 0);
+}
+
+/// A disk may fill up with the bytes on their way, or only say so once they
+/// are written out.
+#[test]
+fn a_disk_that_fills_up_midway_keeps_the_old_and_nothing_of_the_new() {
+    let (dir, place) = place();
+    let seen = put(&place, "a", b"the old").unwrap();
+    let full = || fs::File::options().write(true).open("/dev/full").unwrap();
+
+    let mut upload = place.begin_put("a", 3, Some(&seen.tag)).unwrap();
+    upload.file = full();
+    let e = upload.file().write_all(b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+    drop(upload);
+
+    for (name, replace) in [("a", Some(seen.tag.as_str())), ("b", None)] {
+        let mut upload = place.begin_put(name, 3, replace).unwrap();
+        // It takes no `fsync`.
+        upload.file = full();
+        assert!(matches!(upload.commit(), Err(Error::Storage(_))), "{name}");
+    }
+    assert_eq!(names_of(&place.list("", None, 10).unwrap()), ["a"]);
+    assert_eq!(place.stat("a").unwrap(), seen, "as it was");
+    assert_eq!((tmp_left(&dir), slots(&dir)), (0, 0));
+}
+
+#[test]
+fn a_name_longer_than_the_disk_can_hold_is_a_bad_name() {
+    let (dir, place) = place();
+    let a = put(&place, "a", b"a").unwrap();
+    // 256 bytes, of fewer characters.
+    let long = "書".repeat(85) + "x";
+    for e in [
+        put(&place, &long, b"x"),
+        place.mkdir(&long),
+        place.rename("a", &long, &a.tag),
+        place.stat(&long),
+    ] {
+        assert!(matches!(e, Err(Error::BadName(_))), "{e:?}");
+    }
+    assert_eq!((tmp_left(&dir), slots(&dir)), (0, 0));
+    let fits = "書".repeat(85);
+    put(&place, &fits, b"x").unwrap();
+    assert_eq!(read(&place, &fits), b"x");
+}
+
+/// Names no Windows PC could open over the share: none is made, by any
+/// method, and one that is there already can be read and be taken away.
+#[test]
+fn names_a_windows_pc_cannot_hold_are_not_made_and_can_be_left() {
+    let (dir, place) = place();
+    put(&place, "good", b"g").unwrap();
+    for bad in [
+        "a:b",
+        "a?",
+        "a*",
+        "a\"b",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\\b",
+        "con",
+        "NUL.txt",
+        "com1",
+        "Aux.tar.gz",
+        "ends in.",
+        "ends in ",
+        "bell\u{7}",
+        "e\u{301}", // é, as a Mac writes it
+    ] {
+        let is_bad =
+            |r: Result<Entry, Error>| assert!(matches!(r, Err(Error::BadName(_))), "{bad:?}");
+        is_bad(put(&place, bad, b"x"));
+        is_bad(place.mkdir(bad));
+        let good = place.stat("good").unwrap();
+        is_bad(place.rename("good", bad, &good.tag));
+
+        fs::write(dir.path().join(bad), b"there").unwrap();
+        let page = place.list("", None, 10).unwrap();
+        let there = page.items.iter().find(|e| e.name == bad).unwrap();
+        assert!(there.bad, "{bad:?}");
+        assert_eq!(read(&place, bad), b"there");
+        // Changed under the name it has, taken out and put back.
+        let there = place
+            .put(bad, 3, Some(&there.tag), &mut &b"new"[..])
+            .unwrap();
+        let id = place.remove(bad, &there.tag).unwrap();
+        let back = place.restore(&id).unwrap();
+        place.rename(bad, "was bad", &back.tag).unwrap();
+        assert_eq!(read(&place, "was bad"), b"new");
+        fs::remove_file(dir.path().join("was bad")).unwrap();
+    }
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Who else may read and change what the drive makes is said by the folder
+/// it is in, whatever umask the drive runs with.
+#[test]
+fn what_is_made_has_the_permissions_of_its_folder() {
+    // Wider and narrower than the umask tests run with (022).
+    for (folder, dir_mode, file_mode) in [
+        (0o755, 0o755, 0o644),
+        (0o2770, 0o2770, 0o660),
+        (0o1777, 0o777, 0o666),
+        (0o700, 0o700, 0o600),
+    ] {
+        let (dir, place) = place();
+        set_mode(dir.path(), folder);
+        place.mkdir("d").unwrap();
+        put(&place, "a", b"a").unwrap();
+        put(&place, "d/b", b"b").unwrap();
+        let made = |name: &str| mode(&dir.path().join(name));
+        assert_eq!(made("d"), dir_mode, "in {folder:o}");
+        assert_eq!(
+            (made("a"), made("d/b")),
+            (file_mode, file_mode),
+            "in {folder:o}"
+        );
+
+        // A file replaced keeps who it was for.
+        for kept in [0o600, 0o751] {
+            set_mode(&dir.path().join("a"), kept);
+            let seen = place.stat("a").unwrap();
+            place.put("a", 1, Some(&seen.tag), &mut &b"c"[..]).unwrap();
+            assert_eq!(made("a"), kept);
+        }
+    }
+    // Permissions an access list has given it stay.
+    let (dir, _) = place();
+    let given = dir.path().join("given");
+    fs::write(&given, b"").unwrap();
+    set_mode(&given, 0o640);
+    permit(fs::File::open(&given).unwrap(), 0o666, None).unwrap();
+    assert_eq!(mode(&given), 0o640);
+}
+
+/// Whom the access list of the place's folder names may open what is made
+/// in it, though it is made for the drive alone first.
+#[test]
+fn an_access_list_a_folder_hands_on_is_in_force() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    // As acl(5) has them: its owner, the user 4321, its group, the most any
+    // but the owner may do, and everyone else.
+    let list = |owner: u16, mask: u16| {
+        let mut bytes = 2u32.to_le_bytes().to_vec();
+        for (tag, may, who) in [
+            (0x01u16, owner, u32::MAX),
+            (0x02, 7, 4321),
+            (0x04, 5, u32::MAX),
+            (0x10, mask, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(may.to_le_bytes());
+            bytes.extend(who.to_le_bytes());
+        }
+        bytes
+    };
+    let (dir, place) = place();
+    set_mode(dir.path(), 0o770);
+    let handed_on = "system.posix_acl_default";
+    if let Err(e) = setxattr(dir.path(), handed_on, &list(7, 7), XattrFlags::empty()) {
+        eprintln!("not checked: this file system keeps no access lists ({e})");
+        return;
+    }
+    let of = |name: &str| {
+        let mut bytes = [0u8; 256];
+        let path = dir.path().join(name);
+        let n = getxattr(path, "system.posix_acl_access", &mut bytes[..]).unwrap();
+        bytes[..n].to_vec()
+    };
+    put(&place, "a", b"a").unwrap();
+    place.mkdir("d").unwrap();
+    put(&place, "d/b", b"b").unwrap();
+    assert_eq!((of("a"), of("d/b")), (list(6, 6), list(6, 6)));
+    assert_eq!(of("d"), list(7, 7));
+    // What waits in the drive's own folder is still for it alone.
+    assert_eq!(of(OWN_FOLDER), list(7, 0));
+}
+
+/// A folder that hands on its group (setgid) does so to files that come
+/// through the drive's own folder, too.
+#[test]
+fn a_file_has_the_group_its_folder_hands_on() {
+    use std::os::unix::fs::{MetadataExt, chown};
+    let (dir, place) = place();
+    let d = dir.path().join("d");
+    fs::create_dir(&d).unwrap();
+    let group = |path: &std::path::Path| fs::metadata(path).unwrap().gid();
+    set_mode(&d, 0o770);
+    assert_eq!(permissions_in(&opened(&d), false).unwrap(), (0o660, None));
+    set_mode(&d, 0o2770);
+    let handed_on = Some(group(&d));
+    assert_eq!(
+        permissions_in(&opened(&d), false).unwrap(),
+        (0o660, handed_on)
+    );
+
+    // Another group than what is made has by itself, if there is one that
+    // who runs this test may give.
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:"));
+    let other = groups
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|g| g.parse().ok())
+        .find(|g| Some(*g) != handed_on && chown(&d, None, Some(*g)).is_ok());
+    let Some(other) = other else {
+        eprintln!("not checked on a file: who runs this test has one group to give");
+        return;
+    };
+    set_mode(&d, 0o2770);
+    put(&place, "d/a", b"a").unwrap();
+    place.mkdir("d/e").unwrap();
+    assert_eq!((group(&d.join("a")), group(&d.join("e"))), (other, other));
 }

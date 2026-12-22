@@ -184,11 +184,17 @@ fn path(place: &str, path: &str) -> PathArgs {
 /// Asks `method` of `place` as `who`, with arguments that would do for a
 /// file `plan.txt` there; the fault it is refused with, if it is.
 async fn refusal(s: &Setup, who: Caller, method: &str, place: &str) -> Option<String> {
+    refusal_at(s, who, method, place, "plan.txt").await
+}
+
+/// The same for the file `at`.
+async fn refusal_at(s: &Setup, who: Caller, method: &str, place: &str, at: &str) -> Option<String> {
     let (place, tag) = (place.to_owned(), "a tag".to_owned());
-    let at = "plan.txt".to_owned();
+    let at = at.to_owned();
     let args = match method {
         drive::PLACES => kuri_link::to_value(&()),
-        drive::LIST => kuri_link::to_value(&list(&place, "")),
+        drive::LIST if at == "plan.txt" => kuri_link::to_value(&list(&place, "")),
+        drive::LIST => kuri_link::to_value(&list(&place, &at)),
         drive::STAT | drive::MKDIR => kuri_link::to_value(&path(&place, &at)),
         drive::GET => kuri_link::to_value(&GetArgs {
             place,
@@ -220,7 +226,11 @@ async fn refusal(s: &Setup, who: Caller, method: &str, place: &str) -> Option<St
         }),
         drive::RESTORE => kuri_link::to_value(&RestoreArgs {
             place,
-            trashed: "00000000000000000001-x".into(),
+            trashed: if at == "plan.txt" {
+                "00000000000000000001-x".into()
+            } else {
+                at
+            },
         }),
         other => panic!("{other} is not a method of the drive"),
     }
@@ -866,6 +876,97 @@ async fn a_put_dropped_midway_leaves_nothing() {
     let tmp = s.root.path().join("family/.kuri-drive/tmp");
     assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
     assert!(!s.root.path().join("family/half.bin").exists());
+}
+
+/// An upload cut short is not kept by half, so it can be begun again, from
+/// its start: a new file under the name it had, and one that replaces under
+/// the tag it had, since the file there is as it was.
+#[tokio::test]
+async fn an_upload_broken_partway_is_begun_again() {
+    let s = setup();
+    let whole = vec![7u8; 300 << 10];
+    let args = |path: &str, replace: Option<String>| PutArgs {
+        place: "Family".into(),
+        path: path.into(),
+        size: whole.len() as u64,
+        replace,
+    };
+    let old = put(&s, "bo", "Family", "old.bin", b"old").await.unwrap();
+    for (path, replace) in [("new.bin", None), ("old.bin", Some(old.tag))] {
+        for part in [0, 1, 200 << 10] {
+            let args = args(path, replace.clone());
+            let got = open(&s, Some("bo"), drive::PUT, args, &whole[..part])
+                .await
+                .unwrap();
+            let result: PutResult = ciborium::from_reader(got.as_slice()).unwrap();
+            let fault = result.into_result().unwrap_err();
+            assert_eq!(fault.code, kuri_pub::Code::SizeMismatch);
+        }
+        assert_eq!(
+            std::fs::read(s.root.path().join("family").join(path)).ok(),
+            replace.as_ref().map(|_| b"old".to_vec()),
+            "{path} is as it was"
+        );
+        let args = args(path, replace);
+        let got = open(&s, Some("bo"), drive::PUT, args, &whole)
+            .await
+            .unwrap();
+        let result: PutResult = ciborium::from_reader(got.as_slice()).unwrap();
+        assert_eq!(result.into_result().unwrap().size, whole.len() as u64);
+        assert_eq!(
+            std::fs::read(s.root.path().join("family").join(path)).unwrap(),
+            whole
+        );
+    }
+}
+
+/// A film longer than 32 bits count, from late in it.
+#[tokio::test]
+async fn a_very_large_file_is_fetched_from_where_a_fetch_stopped() {
+    use std::io::{Seek, Write};
+    let s = setup();
+    let size = 5u64 << 30;
+    let mut film = std::fs::File::create(s.root.path().join("films/long.mkv")).unwrap();
+    film.seek(std::io::SeekFrom::Start(size - 7)).unwrap();
+    film.write_all(b"the end").unwrap();
+    let film: Entry = call(&s, Some("ana"), drive::STAT, path("Films", "long.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(film.size, size);
+    let get = |offset| GetArgs {
+        place: "Films".into(),
+        path: "long.mkv".into(),
+        offset: Some(offset),
+        tag: Some(film.tag.clone()),
+    };
+    let got = open(&s, Some("ana"), drive::GET, get(size - 7), b"").await;
+    assert_eq!(got.unwrap(), b"the end");
+    let e = open(&s, Some("ana"), drive::GET, get(size + 1), b"").await;
+    assert_eq!(code(&e.unwrap_err()), "bad_range");
+}
+
+/// What is not a path in a place is told so, by every method that takes one.
+#[tokio::test]
+async fn every_method_refuses_a_path_out_of_its_place() {
+    let s = setup();
+    put(&s, "ana", "Family", "plan.txt", b"plan").await.unwrap();
+    for method in drive::CALLS.iter().chain(&drive::OPENS) {
+        if [drive::PLACES, drive::TRASH].contains(method) {
+            continue;
+        }
+        for at in [
+            "../films/film.mkv",
+            "..",
+            "/etc/passwd",
+            "a//b",
+            ".kuri-drive/tmp",
+        ] {
+            let e = refusal_at(&s, caller(Some("ana")), method, "Family", at).await;
+            assert_eq!(code(&e.expect(method)), "bad_name", "{method} {at}");
+        }
+    }
+    let e = refusal_at(&s, caller(Some("ana")), drive::PUT, "Family", "a:b").await;
+    assert_eq!(code(&e.unwrap()), "bad_name");
 }
 
 #[tokio::test]

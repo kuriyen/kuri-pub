@@ -8,11 +8,16 @@
 //! not opened, entered, moved or removed.
 //!
 //! Nothing is replaced unseen. A change names the tag of what it changes,
-//! made of the size, the modification time to the nanosecond and the
-//! inode, and is a [`Error::Conflict`] if that differs now: the file was
-//! changed since, by the drive or by anything else that writes the folder
-//! (a PC over the network share). A new name never takes the place of
-//! anything (`RENAME_NOREPLACE`).
+//! made of the size, the modification and change times to the nanosecond,
+//! the device and the inode, and is a [`Error::Conflict`] if that differs
+//! now: the file was changed since, by the drive or by anything else that
+//! writes the folder (a PC over the network share). A new name never takes
+//! the place of anything (`RENAME_NOREPLACE`).
+//!
+//! The drive makes one change in a place at a time, and looks at nothing in
+//! the middle of one, so two devices that change one file meet as if one
+//! came after the other. Nothing holds back what else writes the folder, so
+//! each change also loses nothing written at any moment of it.
 //!
 //! The folder [`OWN_FOLDER`] at the top of the place is the drive's own:
 //! files on their way in, in `tmp`, and what was removed, in `trash`. It is
@@ -20,15 +25,21 @@
 //!
 //! The calls here block: the server runs them off its async threads.
 
-use std::ffi::CString;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use kuri_pub::drive::{Entry, EntryPage, OWN_FOLDER, TrashPage, Trashed};
 use kuri_pub::names::check_segment;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
+use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
+
+/// The most a page of the trash holds: the path of each may be as long as a
+/// path can be, and all of them go in one answer, of a megabyte at most.
+const TRASH_PAGE: u32 = 500;
 
 /// Why something was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +54,7 @@ pub enum Error {
     Conflict(String),
     /// A `put` sent other than the bytes it said it would.
     SizeMismatch,
-    /// The disk failed, or the place spans file systems.
+    /// The disk failed or is full, or the place spans file systems.
     Storage(String),
 }
 
@@ -71,11 +82,20 @@ fn from_errno(e: Errno) -> Error {
         // A link opened with O_NOFOLLOW is ELOOP; a file where a folder was
         // asked for, ENOTDIR.
         Errno::NOENT | Errno::NOTDIR | Errno::LOOP => Error::NotFound,
-        Errno::EXIST | Errno::NOTEMPTY => Error::Conflict("the name is taken".into()),
+        Errno::EXIST | Errno::NOTEMPTY => taken(),
         Errno::XDEV => Error::Storage("the place spans more than one file system".into()),
         Errno::INVAL => Error::BadName("a folder cannot go inside itself".into()),
+        Errno::NAMETOOLONG => Error::BadName("a name is longer than the disk can hold".into()),
         e => Error::Storage(e.to_string()),
     }
+}
+
+fn taken() -> Error {
+    Error::Conflict("the name is taken".into())
+}
+
+fn changed() -> Error {
+    Error::Conflict("it changed since it was last seen".into())
 }
 
 /// A place's folder.
@@ -85,7 +105,24 @@ pub struct Place {
     /// Whether names are changed by linking, the kernel or the file system
     /// having no `RENAME_NOREPLACE` ([`Place::check_renames`]).
     linking: bool,
-    before_move: Hook,
+    turn: Turn,
+    hook: Hook,
+}
+
+/// Whose turn it is in a place: one change's, or that of any number of
+/// looks. It is given back before the disk is waited for, which on a busy
+/// one can take seconds.
+#[derive(Debug, Clone, Default)]
+struct Turn(Arc<RwLock<()>>);
+
+impl Turn {
+    fn look(&self) -> RwLockReadGuard<'_, ()> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Whether a name a request gives may be looked for on disk: any name a
@@ -150,7 +187,7 @@ fn make_dir(dir: impl AsFd, name: &str) -> Result<OwnedFd, Error> {
 /// renames, which may change only its case.
 fn case_free(dir: impl AsFd, name: &str, except: Option<&str>) -> Result<(), Error> {
     let folded = name.to_lowercase();
-    for item in rustix::fs::Dir::read_from(dir).map_err(from_errno)? {
+    for item in Dir::read_from(dir).map_err(from_errno)? {
         let item = item.map_err(from_errno)?;
         if let Ok(other) = item.file_name().to_str()
             && other != name
@@ -168,14 +205,15 @@ fn case_free(dir: impl AsFd, name: &str, except: Option<&str>) -> Result<(), Err
 /// Renames `from` in `from_dir` to `to` in `to_dir`, never replacing what
 /// is there: a conflict if the name is taken.
 ///
-/// With `renameat2`'s `RENAME_NOREPLACE` where the kernel and the file
-/// system have it (Linux 3.15 and later, on a local file system). Without
-/// it, or with `linking`, a file is linked under its new name, which fails
-/// if the name is taken, and unlinked from its old one: a crash between the
-/// two leaves it under both, never under neither. A folder, which cannot be
-/// linked, is renamed once its new name is seen to be free; a folder made
-/// there in the instant between is replaced only if it is empty, since a
-/// rename refuses to replace a folder that is not, so nothing is lost.
+/// By `renameat2`'s `RENAME_NOREPLACE`, or, if `linking` (Linux before
+/// 3.15), a file by linking it under its new name, which fails if the name
+/// is taken, and unlinking its old one: a crash between the two leaves it
+/// under both, never under neither. What is saved under the old name in
+/// between is lost, so `from_dir` is then a folder of the drive's own; a file
+/// of the place's goes by [`Place::move_by_linking`]. A folder, which cannot
+/// be linked, is renamed once its new name is seen to be free; one made there
+/// in the instant between is replaced only if it is empty, since a rename
+/// refuses to replace a folder that is not, so nothing is lost.
 fn rename_noreplace(
     from_dir: &OwnedFd,
     from: &str,
@@ -184,32 +222,31 @@ fn rename_noreplace(
     linking: bool,
 ) -> Result<(), Error> {
     if !linking {
-        match rustix::fs::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE) {
-            // Not here: Linux before 3.15, or a network file system. (EINVAL
-            // is also a folder moved into itself, which the rename below
-            // refuses again.)
-            Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {}
-            done => return done.map_err(from_errno),
-        }
+        return rustix::fs::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE)
+            .map_err(from_errno);
     }
-    let st = stat_at(from_dir, from)?;
-    if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-        match stat_at(to_dir, to) {
-            Err(Error::NotFound) => {}
-            Ok(_) => return Err(Error::Conflict("the name is taken".into())),
-            Err(e) => return Err(e),
-        }
-        rustix::fs::renameat(from_dir, from, to_dir, to).map_err(from_errno)
-    } else {
+    if !is_dir(&stat_at(from_dir, from)?) {
         rustix::fs::linkat(from_dir, from, to_dir, to, AtFlags::empty()).map_err(from_errno)?;
-        rustix::fs::unlinkat(from_dir, from, AtFlags::empty()).map_err(from_errno)
+        return rustix::fs::unlinkat(from_dir, from, AtFlags::empty()).map_err(from_errno);
+    }
+    match stat_at(to_dir, to) {
+        Err(Error::NotFound) => {}
+        Ok(_) => return Err(taken()),
+        Err(e) => return Err(e),
+    }
+    match rustix::fs::renameat(from_dir, from, to_dir, to) {
+        // A file has taken the name since.
+        Err(Errno::NOTDIR) => Err(taken()),
+        done => done.map_err(from_errno),
     }
 }
 
-/// A slot in the trash for one removal, with the path it comes from written
-/// in it. It is made before anything is moved, so that the last look at
-/// what is moved comes just before the move, and it is cleared again if it
-/// is dropped before anything is in it.
+/// A slot in the trash for one removal: a folder of its own, with the path
+/// it comes from written in it. It is made, and on the disk, before anything
+/// is moved, so that the last look at what is moved comes just before the
+/// move, and no one's turn waits for the disk. It is cleared again if it is
+/// dropped with nothing in it.
+#[derive(Debug)]
 struct Slot<'t> {
     trash: &'t OwnedFd,
     id: String,
@@ -241,6 +278,65 @@ impl<'t> Slot<'t> {
         record.sync_all().map_err(storage)?;
         Ok(slot)
     }
+
+    /// The slot `id`, which holds something.
+    fn open(trash: &'t OwnedFd, id: &str) -> Result<Slot<'t>, Error> {
+        Ok(Slot {
+            trash,
+            id: id.to_owned(),
+            fd: open_dir(trash, id)?,
+            filled: true,
+        })
+    }
+
+    /// Moves what `parent` has as `last` now into the slot, and says what it
+    /// is. The slot is the drive's own and new, so nothing is there for the
+    /// rename to replace.
+    fn take(&mut self, parent: &OwnedFd, last: &str, hook: &Hook) -> Result<Stat, Error> {
+        rustix::fs::renameat(parent, last, &self.fd, "item").map_err(from_errno)?;
+        self.filled = true;
+        hook.run(Moment::Taken);
+        stat_at(&self.fd, "item")
+    }
+
+    /// Takes `last` in `parent` out of the place, if `check` passes on it
+    /// just before the move and what was taken is still what was checked once
+    /// it is out of the way. Otherwise it goes back, or stays in the trash if
+    /// something new has taken its name meanwhile, and is refused: whatever is
+    /// written in the instant between the look and the move is never lost.
+    fn take_out(
+        &mut self,
+        parent: &OwnedFd,
+        last: &str,
+        linking: bool,
+        hook: &Hook,
+        check: impl FnOnce(&Stat) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let seen = stat_at(parent, last)?;
+        check(&seen)?;
+        hook.run(Moment::Looked);
+        if same_content(&seen, &self.take(parent, last, hook)?) {
+            return Ok(());
+        }
+        let _ = self.give_back(parent, last, linking);
+        let _ = self.sync(parent);
+        Err(changed())
+    }
+
+    /// Puts what it holds in `parent` as `last`, if that is free. Otherwise
+    /// it stays in the trash.
+    fn give_back(&mut self, parent: &OwnedFd, last: &str, linking: bool) -> Result<(), Error> {
+        rename_noreplace(&self.fd, "item", parent, last, linking)?;
+        self.filled = false;
+        Ok(())
+    }
+
+    /// Waits until the disk has the slot and `parent` as they are now.
+    fn sync(&self, parent: &OwnedFd) -> Result<(), Error> {
+        [&self.fd, self.trash, parent]
+            .into_iter()
+            .try_for_each(|fd| rustix::fs::fsync(fd).map_err(from_errno))
+    }
 }
 
 impl Drop for Slot<'_> {
@@ -252,68 +348,29 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Takes `last` in `parent` into the trash, recording `path` as where it
-/// was, if `check` passes on it just before the move and what was taken is
-/// still what was checked once it is out of the way. Otherwise it goes back,
-/// or stays in the trash if something new has taken its name meanwhile, and
-/// is refused: whatever is written in the instant between the look and the
-/// move is never lost. The trash name.
-fn take_into_trash(
-    trash: &OwnedFd,
-    parent: &OwnedFd,
-    last: &str,
-    path: &str,
-    linking: bool,
-    before_move: &Hook,
-    check: impl FnOnce(&Stat) -> Result<(), Error>,
-) -> Result<String, Error> {
-    let mut slot = Slot::new(trash, path)?;
-    let seen = stat_at(parent, last)?;
-    check(&seen)?;
-    before_move.run();
-    rename_noreplace(parent, last, &slot.fd, "item", linking)?;
-    let taken = stat_at(&slot.fd, "item")?;
-    if !same_content(&seen, &taken) {
-        if rename_noreplace(&slot.fd, "item", parent, last, linking).is_err() {
-            slot.filled = true;
-        }
-        let _ = rustix::fs::fsync(parent);
-        return Err(Error::Conflict("it changed since it was last seen".into()));
-    }
-    slot.filled = true;
-    rustix::fs::fsync(&slot.fd).map_err(from_errno)?;
-    rustix::fs::fsync(trash).map_err(from_errno)?;
-    rustix::fs::fsync(parent).map_err(from_errno)?;
-    Ok(slot.id.clone())
+/// A moment in a change at which a test writes to the folder, as a PC over
+/// the share might.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moment {
+    /// Between the last look a change stands on and the change.
+    Looked,
+    /// Between a file's link under its new name and the end of its old one.
+    Linked,
+    /// Once what had a name is out of the way, in the trash, and nothing has
+    /// that name.
+    Taken,
+    /// Between a folder's names being read and each being looked at.
+    Listed,
 }
 
-/// Puts what the trash holds under `id` back as `last` in `parent`, if that
-/// is free, and clears its slot.
-fn out_of_trash(
-    trash: &OwnedFd,
-    id: &str,
-    parent: &OwnedFd,
-    last: &str,
-    linking: bool,
-) -> Result<(), Error> {
-    let slot = open_dir(trash, id)?;
-    rename_noreplace(&slot, "item", parent, last, linking)?;
-    rustix::fs::fsync(parent).map_err(from_errno)?;
-    let _ = rustix::fs::unlinkat(&slot, "path", AtFlags::empty());
-    let _ = rustix::fs::unlinkat(trash, id, AtFlags::REMOVEDIR);
-    let _ = rustix::fs::fsync(trash);
-    Ok(())
-}
-
-/// Something a test runs at a chosen moment: here, between the last look
-/// at what is moved into the trash and the move, to write to it then.
+/// What a test runs at each [`Moment`]: nothing, but in a test.
 #[derive(Clone, Default)]
-pub struct Hook(Option<std::sync::Arc<dyn Fn() + Send + Sync>>);
+struct Hook(Option<Arc<dyn Fn(Moment) + Send + Sync>>);
 
 impl Hook {
-    fn run(&self) {
+    fn run(&self, moment: Moment) {
         if let Some(f) = &self.0 {
-            f();
+            f(moment);
         }
     }
 }
@@ -337,6 +394,19 @@ fn walk_from(root: &OwnedFd, names: &[&str]) -> Result<OwnedFd, Error> {
     Ok(dir)
 }
 
+/// The folder at `names`, walked from `root`, for a change to be made in
+/// it: one on the same file system as `root`, since nothing is renamed from
+/// one to another.
+fn walk_to_change(root: &OwnedFd, names: &[&str]) -> Result<OwnedFd, Error> {
+    let dir = walk_from(root, names)?;
+    if identity(&dir)?.0 != identity(root)?.0 {
+        return Err(Error::Storage(
+            "this folder is on another file system than its place, so it is only read here".into(),
+        ));
+    }
+    Ok(dir)
+}
+
 /// Which folder or file an open handle is: its device and inode.
 fn identity(fd: &OwnedFd) -> Result<(u64, u64), Error> {
     Ok(id_of(&rustix::fs::fstat(fd).map_err(from_errno)?))
@@ -350,14 +420,51 @@ pub(crate) fn id_of(st: &Stat) -> (u64, u64) {
 /// The names a folder holds, but `.` and `..`.
 fn names_in(dir: &OwnedFd) -> Result<Vec<CString>, Error> {
     let mut names = Vec::new();
-    for item in rustix::fs::Dir::read_from(dir).map_err(from_errno)? {
+    for item in Dir::read_from(dir).map_err(from_errno)? {
         let item = item.map_err(from_errno)?;
         let name = item.file_name();
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+        if !is_dots(name) {
             names.push(name.to_owned());
         }
     }
     Ok(names)
+}
+
+fn is_dots(name: &CStr) -> bool {
+    matches!(name.to_bytes(), b"." | b"..")
+}
+
+/// The first `limit` names of `dir` after `after`, by how they are listed,
+/// but those `skip` says, and whether there are more. Names listed alike
+/// (not UTF-8, so listed lossily) stay together, though they be more than
+/// `limit`. However many the folder holds, no more are kept in memory.
+fn first_names(
+    dir: &OwnedFd,
+    after: Option<&str>,
+    limit: usize,
+    skip: impl Fn(&CStr) -> bool,
+) -> Result<(BTreeMap<String, Vec<CString>>, bool), Error> {
+    let mut first: BTreeMap<String, Vec<CString>> = BTreeMap::new();
+    let (mut count, mut more) = (0, false);
+    for item in Dir::read_from(dir).map_err(from_errno)? {
+        let item = item.map_err(from_errno)?;
+        let raw = item.file_name();
+        let shown = String::from_utf8_lossy(raw.to_bytes());
+        if is_dots(raw) || skip(raw) || after.is_some_and(|after| *shown <= *after) {
+            continue;
+        }
+        let raws = first.entry(shown.into_owned()).or_default();
+        raws.push(raw.to_owned());
+        count += 1;
+        // The last are over, if there are enough without them.
+        while let Some(last) = first.last_entry()
+            && count - last.get().len() >= limit
+        {
+            count -= last.remove().len();
+            more = true;
+        }
+    }
+    Ok((first, more))
 }
 
 /// Opens the folder `name` in `dir`, following no link.
@@ -417,10 +524,58 @@ fn widen(n: impl Into<u64>) -> u64 {
     n.into()
 }
 
+fn is_dir(st: &Stat) -> bool {
+    FileType::from_raw_mode(st.st_mode) == FileType::Directory
+}
+
+/// Refuses a file of `size` bytes if the file system of `dir` has not the
+/// room now. It is not kept free for it: the disk may still fill up before
+/// all of it has come.
+fn room_for(dir: &OwnedFd, size: u64) -> Result<(), Error> {
+    let disk = rustix::fs::fstatvfs(dir).map_err(from_errno)?;
+    let free = disk.f_bavail.saturating_mul(disk.f_frsize);
+    // No blocks at all: a file system that does not say.
+    if disk.f_blocks != 0 && size > free {
+        return Err(Error::Storage(format!(
+            "no room for {size} bytes, only for {free}"
+        )));
+    }
+    Ok(())
+}
+
+/// Gives `made`, a file or folder the drive has just made for itself alone,
+/// the permissions `mode` and the group `group`, those of the folder it is
+/// in or of the file it replaces: so who else may read and change it, over
+/// the home's share, is decided once, there, and not by the drive's umask.
+/// One that shows other permissions than it was made with has them from an
+/// access list (ACL) of the folder's, which is left to decide.
+fn permit(made: impl AsFd, mode: u32, group: Option<u32>) -> Result<(), Error> {
+    let st = rustix::fs::fstat(&made).map_err(from_errno)?;
+    let own = if is_dir(&st) { 0o700 } else { 0o600 };
+    if st.st_mode & 0o777 != own {
+        return Ok(());
+    }
+    if let Some(group) = group
+        && group != st.st_gid
+    {
+        // Only to a group the drive's user is in; otherwise it keeps its own.
+        let _ = rustix::fs::fchown(&made, None, Some(Gid::from_raw(group)));
+    }
+    // The drive's user can always read and change what it made.
+    rustix::fs::fchmod(&made, Mode::from_raw_mode(mode | own)).map_err(from_errno)
+}
+
+/// The permissions a new file or folder takes from `parent`, the folder it
+/// goes into, and the group, if `parent` hands on its own (setgid).
+fn permissions_in(parent: &OwnedFd, dir: bool) -> Result<(u32, Option<u32>), Error> {
+    let st = rustix::fs::fstat(parent).map_err(from_errno)?;
+    let mode = st.st_mode & if dir { 0o2777 } else { 0o666 };
+    Ok((mode, (st.st_mode & 0o2000 != 0).then_some(st.st_gid)))
+}
+
 /// An entry named `name` that `st` describes.
 fn entry(name: &str, st: &Stat) -> Entry {
-    let kind = FileType::from_raw_mode(st.st_mode);
-    let dir = kind == FileType::Directory;
+    let dir = is_dir(st);
     Entry {
         name: name.to_owned(),
         dir,
@@ -431,7 +586,7 @@ fn entry(name: &str, st: &Stat) -> Entry {
         },
         modified: millis(st),
         tag: tag(st),
-        link: kind == FileType::Symlink,
+        link: FileType::from_raw_mode(st.st_mode) == FileType::Symlink,
         bad: check_segment(name).is_err(),
     }
 }
@@ -441,7 +596,7 @@ fn same(st: &Stat, expected: &str) -> Result<(), Error> {
     if tag(st) == expected {
         Ok(())
     } else {
-        Err(Error::Conflict("it changed since it was last seen".into()))
+        Err(changed())
     }
 }
 
@@ -488,24 +643,24 @@ impl Place {
         Place {
             root,
             linking: false,
-            before_move: Hook::default(),
+            turn: Turn::default(),
+            hook: Hook::default(),
         }
     }
 
-    /// The same place, running `hook` between the last look at what is
-    /// moved into the trash and the move: for tests, which write to it then.
-    #[doc(hidden)]
-    pub fn before_move(self, hook: impl Fn() + Send + Sync + 'static) -> Place {
+    /// The same place, running `hook` at each [`Moment`].
+    #[cfg(test)]
+    fn hooked(self, hook: impl Fn(Moment) + Send + Sync + 'static) -> Place {
         Place {
-            before_move: Hook(Some(std::sync::Arc::new(hook))),
+            hook: Hook(Some(Arc::new(hook))),
             ..self
         }
     }
 
     /// The same place, changing names by linking as if the kernel had no
-    /// `RENAME_NOREPLACE`: for tests, on a kernel that has it.
-    #[doc(hidden)]
-    pub fn linking(self) -> Place {
+    /// `RENAME_NOREPLACE`, on one that has it.
+    #[cfg(test)]
+    fn linking(self) -> Place {
         Place {
             linking: true,
             ..self
@@ -537,7 +692,7 @@ impl Place {
     /// Clears what an earlier run left half done: files on their way in,
     /// and removals cut short before their item was in the trash. Nothing
     /// is on its way in yet.
-    pub fn clear_unfinished(&self) -> Result<(), Error> {
+    fn clear_unfinished(&self) -> Result<(), Error> {
         let tmp = self.own("tmp")?;
         for name in names_in(&tmp)? {
             let _ = rustix::fs::unlinkat(&tmp, name.as_c_str(), AtFlags::empty());
@@ -559,7 +714,7 @@ impl Place {
     /// what is there: by `RENAME_NOREPLACE`, or else by linking, and
     /// refuses one that does neither (a FAT disk, an SMB mount), on which
     /// no change could be made safely.
-    pub fn check_renames(&mut self) -> Result<(), Error> {
+    fn check_renames(&mut self) -> Result<(), Error> {
         let tmp = self.own("tmp")?;
         let (a, b) = (random_hex()?, random_hex()?);
         let made = || {
@@ -619,47 +774,45 @@ impl Place {
     /// that `after` skips neither.
     pub fn list(&self, dir: &str, after: Option<&str>, limit: u32) -> Result<EntryPage, Error> {
         let names = names(dir)?;
-        let top = names.is_empty();
+        let _turn = self.turn.look();
         let fd = self.walk(&names)?;
-        let mut found: Vec<(String, CString)> = Vec::new();
-        for raw in names_in(&fd)? {
-            if top && raw.as_bytes().eq_ignore_ascii_case(OWN_FOLDER.as_bytes()) {
+        let own = |raw: &CStr| {
+            names.is_empty() && raw.to_bytes().eq_ignore_ascii_case(OWN_FOLDER.as_bytes())
+        };
+        let limit = limit.max(1) as usize;
+        let mut after = after.map(str::to_owned);
+        loop {
+            let (first, more) = first_names(&fd, after.as_deref(), limit, own)?;
+            self.hook.run(Moment::Listed);
+            let last = first.keys().next_back().cloned();
+            let mut items = Vec::new();
+            for (shown, mut raws) in first {
+                raws.sort();
+                for raw in raws {
+                    let st = match stat_at(&fd, raw.as_c_str()) {
+                        Ok(st) => st,
+                        // Gone since the folder was read: not there any more.
+                        Err(Error::NotFound) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    items.push(match raw.to_str() {
+                        Ok(name) => entry(name, &st),
+                        Err(_) => Entry {
+                            bad: true,
+                            tag: String::new(),
+                            ..entry(&shown, &st)
+                        },
+                    });
+                }
+            }
+            let next = if more { last } else { None };
+            if items.is_empty() && next.is_some() {
+                // All of them gone meanwhile: the page is of what follows.
+                after = next;
                 continue;
             }
-            found.push((String::from_utf8_lossy(raw.as_bytes()).into_owned(), raw));
+            return Ok(EntryPage { items, next });
         }
-        found.sort();
-        let limit = limit.max(1) as usize;
-        let mut items = Vec::new();
-        let mut rest = found
-            .into_iter()
-            .filter(|(shown, _)| after.is_none_or(|a| shown.as_str() > a))
-            .peekable();
-        while let Some((shown, raw)) = rest.next() {
-            let st = match stat_at(&fd, raw.as_c_str()) {
-                Ok(st) => st,
-                // Gone since the folder was read: not there any more.
-                Err(Error::NotFound) => continue,
-                Err(e) => return Err(e),
-            };
-            items.push(match raw.to_str() {
-                Ok(name) => entry(name, &st),
-                Err(_) => Entry {
-                    bad: true,
-                    tag: String::new(),
-                    ..entry(&shown, &st)
-                },
-            });
-            if items.len() >= limit && rest.peek().is_none_or(|(next, _)| *next != shown) {
-                break;
-            }
-        }
-        let next = if rest.peek().is_some() {
-            items.last().map(|e| e.name.clone())
-        } else {
-            None
-        };
-        Ok(EntryPage { items, next })
     }
 
     /// The entry at `path`; the top of the place as `""`.
@@ -672,6 +825,7 @@ impl Place {
             });
         }
         let (dir, last) = split(path)?;
+        let _turn = self.turn.look();
         let fd = self.walk(&dir)?;
         Ok(entry(last, &stat_at(&fd, last)?))
     }
@@ -680,6 +834,7 @@ impl Place {
     /// `expected`, a file whose tag is not that is a conflict.
     pub fn open_file(&self, path: &str, expected: Option<&str>) -> Result<(File, Entry), Error> {
         let (dir, last) = split(path)?;
+        let _turn = self.turn.look();
         let fd = self.walk(&dir)?;
         // Only a regular file is opened: a device or a pipe is never
         // opened at all, which for some is already an act.
@@ -707,44 +862,45 @@ impl Place {
         Ok((File::from(file), entry(last, &st)))
     }
 
-    /// Starts writing the file at `path`: a new file, or, given
-    /// `replace`, the file there whose tag that is. The bytes go to the
+    /// Starts writing the file at `path`, of `size` bytes: a new file, or,
+    /// given `replace`, the file there whose tag that is. The bytes go to the
     /// drive's `tmp`, in [`Upload::file`], and are renamed into place by
     /// [`Upload::commit`] only once all of them are on disk. An upload
     /// dropped uncommitted leaves nothing, in the place or in `tmp`.
-    pub fn begin_put(&self, path: &str, replace: Option<&str>) -> Result<Upload, Error> {
+    pub fn begin_put(&self, path: &str, size: u64, replace: Option<&str>) -> Result<Upload, Error> {
         let (dir, last) = split(path)?;
         if replace.is_none() {
             makeable(last)?;
         }
-        let parent = self.walk(&dir)?;
         // Refused now, before any byte moves, if it could never be kept.
-        let trash = match replace {
-            Some(expected) => {
-                replaceable(&stat_at(&parent, last)?, expected)?;
-                Some(self.own("trash")?)
-            }
-            None => {
-                match stat_at(&parent, last) {
-                    Err(Error::NotFound) => {}
-                    Ok(_) => return Err(Error::Conflict("the name is taken".into())),
-                    Err(e) => return Err(e),
+        let trash = {
+            let _turn = self.turn.look();
+            let parent = walk_to_change(&self.root, &dir)?;
+            match (stat_at(&parent, last), replace) {
+                (Ok(st), Some(expected)) => {
+                    replaceable(&st, expected)?;
+                    Some(self.own("trash")?)
                 }
-                case_free(&parent, last, None)?;
-                None
+                (Ok(_), None) => return Err(taken()),
+                (Err(Error::NotFound), None) => {
+                    case_free(&parent, last, None)?;
+                    None
+                }
+                (Err(e), _) => return Err(e),
             }
         };
         let tmp = self.own("tmp")?;
+        room_for(&tmp, size)?;
         let name = random_hex()?;
         let fd = rustix::fs::openat(
             &tmp,
             name.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o640),
+            Mode::from_raw_mode(0o600),
         )
         .map_err(from_errno)?;
         Ok(Upload {
-            file: Some(File::from(fd)),
+            file: File::from(fd),
             tmp,
             name,
             root: rustix::io::dup(&self.root).map_err(from_errno)?,
@@ -753,7 +909,8 @@ impl Place {
             last: last.to_owned(),
             replace: replace.map(str::to_owned).zip(trash),
             linking: self.linking,
-            before_move: self.before_move.clone(),
+            turn: self.turn.clone(),
+            hook: self.hook.clone(),
         })
     }
 
@@ -766,7 +923,7 @@ impl Place {
         replace: Option<&str>,
         bytes: &mut dyn Read,
     ) -> Result<Entry, Error> {
-        let mut upload = self.begin_put(path, replace)?;
+        let mut upload = self.begin_put(path, size, replace)?;
         let file = upload.file();
         let copied = io::copy(&mut bytes.take(size), file).map_err(storage)?;
         let mut more = [0u8; 1];
@@ -780,11 +937,23 @@ impl Place {
     pub fn mkdir(&self, path: &str) -> Result<Entry, Error> {
         let (dir, last) = split(path)?;
         makeable(last)?;
-        let parent = self.walk(&dir)?;
+        let turn = self.turn.change();
+        let parent = walk_to_change(&self.root, &dir)?;
         case_free(&parent, last, None)?;
-        rustix::fs::mkdirat(&parent, last, Mode::from_raw_mode(0o750)).map_err(from_errno)?;
+        self.hook.run(Moment::Looked);
+        rustix::fs::mkdirat(&parent, last, Mode::from_raw_mode(0o700)).map_err(from_errno)?;
+        let made = open_dir(&parent, last).and_then(|made| {
+            let (mode, group) = permissions_in(&parent, true)?;
+            permit(&made, mode, group)?;
+            rustix::fs::fstat(&made).map_err(from_errno)
+        });
+        if made.is_err() {
+            // Refused, so not there, unless something is in it already.
+            let _ = rustix::fs::unlinkat(&parent, last, AtFlags::REMOVEDIR);
+        }
+        drop(turn);
         rustix::fs::fsync(&parent).map_err(from_errno)?;
-        Ok(entry(last, &stat_at(&parent, last)?))
+        Ok(entry(last, &made?))
     }
 
     /// Moves what is at `from`, whose tag is `expected`, to `to`, which
@@ -793,73 +962,117 @@ impl Place {
         let (from_dir, from_last) = split(from)?;
         let (to_dir, to_last) = split(to)?;
         makeable(to_last)?;
-        let from_parent = self.walk(&from_dir)?;
-        let to_parent = self.walk(&to_dir)?;
+        let trash = self.own("trash")?;
+        let slot = if self.linking {
+            Some(Slot::new(&trash, from)?)
+        } else {
+            None
+        };
+        let turn = self.turn.change();
+        let from_parent = walk_to_change(&self.root, &from_dir)?;
+        let to_parent = walk_to_change(&self.root, &to_dir)?;
         let st = stat_at(&from_parent, from_last)?;
         not_a_link(&st)?;
         same(&st, expected)?;
         // Within one folder, a rename may change only the case of a name.
         let within = identity(&from_parent)? == identity(&to_parent)?;
         case_free(&to_parent, to_last, within.then_some(from_last))?;
-        rename_noreplace(&from_parent, from_last, &to_parent, to_last, self.linking)?;
+        self.hook.run(Moment::Looked);
+        match slot {
+            Some(slot) if !is_dir(&st) => {
+                self.move_by_linking(slot, (&from_parent, from_last), (&to_parent, to_last))?;
+            }
+            _ => rename_noreplace(&from_parent, from_last, &to_parent, to_last, self.linking)?,
+        }
+        let moved = stat_at(&to_parent, to_last)?;
+        drop(turn);
         rustix::fs::fsync(&to_parent).map_err(from_errno)?;
         rustix::fs::fsync(&from_parent).map_err(from_errno)?;
-        Ok(entry(to_last, &stat_at(&to_parent, to_last)?))
+        Ok(entry(to_last, &moved))
+    }
+
+    /// Moves a file, `from.1` in the folder `from.0`, to `to` by linking it
+    /// there, which fails if the name is taken, then ending its old name. A
+    /// PC may have saved a new file under that by then, which an unlink would
+    /// lose. So what has the name now goes into `slot`, and only there, once
+    /// seen to be the file that was linked, is it unlinked. Anything else goes
+    /// back to the name, or stays in the trash if that is taken once more.
+    fn move_by_linking(
+        &self,
+        mut slot: Slot<'_>,
+        from: (&OwnedFd, &str),
+        to: (&OwnedFd, &str),
+    ) -> Result<(), Error> {
+        rustix::fs::linkat(from.0, from.1, to.0, to.1, AtFlags::empty()).map_err(from_errno)?;
+        let linked = stat_at(to.0, to.1)?;
+        self.hook.run(Moment::Linked);
+        match slot.take(from.0, from.1, &self.hook) {
+            Ok(st) if id_of(&st) == id_of(&linked) => {
+                rustix::fs::unlinkat(&slot.fd, "item", AtFlags::empty()).map_err(from_errno)?;
+                slot.filled = false;
+            }
+            Ok(_) => {
+                let _ = slot.give_back(from.0, from.1, self.linking);
+                let _ = slot.sync(from.0);
+            }
+            // Its old name is ended already.
+            Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 
     /// Moves what is at `path`, whose tag is `expected`, into the trash;
     /// its name there.
     pub fn remove(&self, path: &str, expected: &str) -> Result<String, Error> {
         let (dir, last) = split(path)?;
-        let parent = self.walk(&dir)?;
         let trash = self.own("trash")?;
-        take_into_trash(
-            &trash,
-            &parent,
-            last,
-            path,
-            self.linking,
-            &self.before_move,
-            |st| {
-                not_a_link(st)?;
-                same(st, expected)
-            },
-        )
+        let mut slot = Slot::new(&trash, path)?;
+        let turn = self.turn.change();
+        let parent = walk_to_change(&self.root, &dir)?;
+        slot.take_out(&parent, last, self.linking, &self.hook, |st| {
+            not_a_link(st)?;
+            same(st, expected)
+        })?;
+        drop(turn);
+        slot.sync(&parent)?;
+        Ok(slot.id.clone())
     }
 
     /// One page of the trash, newest first, those older than `after`.
     pub fn trash(&self, after: Option<&str>, limit: u32) -> Result<TrashPage, Error> {
+        let limit = limit.clamp(1, TRASH_PAGE) as usize;
+        let _turn = self.turn.look();
         let trash = self.own("trash")?;
-        let mut ids: Vec<String> = Vec::new();
-        for item in rustix::fs::Dir::read_from(&trash).map_err(from_errno)? {
-            let item = item.map_err(from_errno)?;
-            if let Ok(name) = item.file_name().to_str()
-                && name != "."
-                && name != ".."
-            {
-                ids.push(name.to_owned());
+        let mut after = after.map(str::to_owned);
+        loop {
+            // The newest of them, and no more kept in memory than those.
+            let (mut ids, mut more) = (BTreeSet::new(), false);
+            for item in Dir::read_from(&trash).map_err(from_errno)? {
+                let item = item.map_err(from_errno)?;
+                if let Ok(id) = item.file_name().to_str()
+                    && !is_dots(item.file_name())
+                    && after.as_deref().is_none_or(|after| id < after)
+                {
+                    ids.insert(id.to_owned());
+                    if ids.len() > limit {
+                        ids.pop_first();
+                        more = true;
+                    }
+                }
             }
-        }
-        ids.sort_by(|a, b| b.cmp(a));
-        let mut items = Vec::new();
-        let mut rest = ids
-            .into_iter()
-            .filter(|id| after.is_none_or(|a| id.as_str() < a));
-        for id in rest.by_ref() {
-            let Some(t) = self.trashed(&trash, &id)? else {
+            let mut items = Vec::new();
+            for id in ids.iter().rev() {
+                items.extend(self.trashed(&trash, id)?);
+            }
+            let next = if more { ids.pop_first() } else { None };
+            if items.is_empty() && next.is_some() {
+                // None of them a whole removal: the page is of what follows.
+                after = next;
                 continue;
-            };
-            items.push(t);
-            if items.len() == limit.max(1) as usize {
-                break;
             }
+            return Ok(TrashPage { items, next });
         }
-        let next = if rest.next().is_some() {
-            items.last().map(|t| t.trashed.clone())
-        } else {
-            None
-        };
-        Ok(TrashPage { items, next })
     }
 
     /// What the trash holds under `id`, if it holds a whole removal.
@@ -878,7 +1091,7 @@ impl Place {
             .next()
             .and_then(|t| t.parse::<u64>().ok())
             .map_or(0, |nanos| nanos / 1_000_000);
-        let dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
+        let dir = is_dir(&st);
         Ok(Some(Trashed {
             trashed: id.to_owned(),
             path,
@@ -899,14 +1112,22 @@ impl Place {
         if id.contains('/') {
             return Err(Error::BadName(format!("{id:?} is not a trash name")));
         }
+        let turn = self.turn.change();
         let trash = self.own("trash")?;
-        let slot = open_dir(&trash, id)?;
-        let path = read_record(&slot)?;
+        let mut slot = Slot::open(&trash, id)?;
+        let path = read_record(&slot.fd)?;
         let (dir, last) = split(&path)?;
-        let parent = self.walk(&dir)?;
+        let parent = walk_to_change(&self.root, &dir)?;
         case_free(&parent, last, None)?;
-        out_of_trash(&trash, id, &parent, last, self.linking)?;
-        Ok(entry(last, &stat_at(&parent, last)?))
+        self.hook.run(Moment::Looked);
+        slot.give_back(&parent, last, self.linking)?;
+        let back = stat_at(&parent, last)?;
+        drop(turn);
+        rustix::fs::fsync(&parent).map_err(from_errno)?;
+        // Cleared only now that its item is seen to be out of it.
+        drop(slot);
+        let _ = rustix::fs::fsync(&trash);
+        Ok(entry(last, &back))
     }
 }
 
@@ -914,7 +1135,7 @@ impl Place {
 /// committed, and removed from there if it never is.
 #[derive(Debug)]
 pub struct Upload {
-    file: Option<File>,
+    file: File,
     tmp: OwnedFd,
     name: String,
     /// The place's folder, and the names of the one the file goes into,
@@ -927,7 +1148,8 @@ pub struct Upload {
     replace: Option<(String, OwnedFd)>,
     /// As its place's.
     linking: bool,
-    before_move: Hook,
+    turn: Turn,
+    hook: Hook,
 }
 
 /// Refuses to replace what `st` describes unless it is a file with the tag
@@ -942,9 +1164,7 @@ fn replaceable(st: &Stat, expected: &str) -> Result<(), Error> {
 impl Upload {
     /// Where its bytes go.
     pub fn file(&mut self) -> &mut File {
-        self.file
-            .as_mut()
-            .expect("an upload's file is there until it is committed")
+        &mut self.file
     }
 
     /// Syncs the bytes written and moves them into place: under a name that
@@ -954,45 +1174,51 @@ impl Upload {
     /// A file replaced goes to the trash, never over: it is moved there
     /// first, checked once it is out of the way, and put back if it changed
     /// since its tag was taken. So no write is lost, not even one made in
-    /// the instant between the last look and the move.
+    /// the instant between the last look and the move. No file has the name
+    /// between the two moves, so nothing waits for the disk there.
     pub fn commit(mut self) -> Result<Entry, Error> {
-        let file = self.file.take().expect("committed once");
-        file.sync_all().map_err(storage)?;
-        drop(file);
+        self.file.sync_all().map_err(storage)?;
+        let mut old = match &self.replace {
+            Some((_, trash)) => Some(Slot::new(trash, &self.path)?),
+            None => None,
+        };
+        let turn = self.turn.change();
         // Its folder is walked again by its path: one moved or removed
         // while the bytes came, into the trash or out of the place, is not
         // followed there.
         let dir: Vec<&str> = self.dir.iter().map(String::as_str).collect();
-        let parent = walk_from(&self.root, &dir)
-            .map_err(|_| Error::Conflict("its folder was moved or removed meanwhile".into()))?;
-        match &self.replace {
-            Some((expected, trash)) => {
-                let id = take_into_trash(
-                    trash,
-                    &parent,
-                    &self.last,
-                    &self.path,
-                    self.linking,
-                    &self.before_move,
-                    |st| replaceable(st, expected),
-                )?;
-                if let Err(e) =
-                    rename_noreplace(&self.tmp, &self.name, &parent, &self.last, self.linking)
-                {
-                    // Not replaced after all: the old file goes back.
-                    let _ = out_of_trash(trash, &id, &parent, &self.last, self.linking);
-                    return Err(e);
-                }
+        let parent = walk_to_change(&self.root, &dir).map_err(|e| match e {
+            Error::NotFound => Error::Conflict("its folder was moved or removed meanwhile".into()),
+            e => e,
+        })?;
+        if let (Some((expected, _)), Some(old)) = (&self.replace, &mut old) {
+            old.take_out(&parent, &self.last, self.linking, &self.hook, |st| {
+                replaceable(st, expected)?;
+                permit(&self.file, st.st_mode & 0o777, Some(st.st_gid))
+            })?;
+        } else {
+            case_free(&parent, &self.last, None)?;
+            let (mode, group) = permissions_in(&parent, false)?;
+            permit(&self.file, mode, group)?;
+            self.hook.run(Moment::Looked);
+        }
+        if let Err(e) = rename_noreplace(&self.tmp, &self.name, &parent, &self.last, self.linking) {
+            // Not replaced after all: the old file goes back.
+            if let Some(mut old) = old {
+                let _ = old.give_back(&parent, &self.last, self.linking);
+                let _ = old.sync(&parent);
             }
-            None => {
-                case_free(&parent, &self.last, None)?;
-                rename_noreplace(&self.tmp, &self.name, &parent, &self.last, self.linking)?;
-            }
+            return Err(e);
         }
         // In place: nothing for the drop to remove.
         self.name.clear();
-        rustix::fs::fsync(&parent).map_err(from_errno)?;
-        Ok(entry(&self.last, &stat_at(&parent, self.last.as_str())?))
+        let kept = rustix::fs::fstat(&self.file).map_err(from_errno);
+        drop(turn);
+        match old {
+            Some(old) => old.sync(&parent)?,
+            None => rustix::fs::fsync(&parent).map_err(from_errno)?,
+        }
+        Ok(entry(&self.last, &kept?))
     }
 }
 
@@ -1018,7 +1244,7 @@ fn read_record(slot: &OwnedFd) -> Result<String, Error> {
         .take(kuri_pub::names::MAX_PATH as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|_| Error::NotFound)?;
-    names(&text)?;
+    split(&text)?;
     Ok(text)
 }
 
