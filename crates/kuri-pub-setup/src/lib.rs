@@ -8,3 +8,4 @@ pub mod forgets;
 pub mod gateway;
 pub mod grants;
 pub mod household;
+pub mod state;
