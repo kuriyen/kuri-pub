@@ -257,12 +257,13 @@ own. Whoever holds a web view can read what it shows and act in it, so in
 one, an app the assistant has changed could act on the setup page for the
 person.
 
-**What a link to it may carry.** The name of the app it is opened for,
-`?app=KIND/NAME`, and that as a hint only. The page shows which app it is
-about. It takes no words to say and no answer from a link, since anything
-can open one: what is said, and what is agreed to, the person says on the
-page itself. The link that pairs a browser is another one, and carries its
-ticket ("Pairing a device", below).
+**What a link to it may carry.** The name of what it is opened for,
+`?app=KIND/NAME`: an app, or a mod, a patch or a list. That is a hint only:
+it decides what the page opens first, and does nothing. The page shows which
+one it is about. It takes no words to say and no answer from a link, since
+anything can open one: what is said, and what is agreed to, the person says
+on the page itself. The link that pairs a browser is another one, and
+carries its ticket ("Pairing a device", below).
 
 ## The household
 
@@ -924,7 +925,7 @@ to nothing else.
   - the setup page, in `setup/`, as an app of its own that the builder
     never patches, built by itself from an upstream release;
   - it is opened in the system's browser or as another program, with no
-    more than the app's name in the link;
+    more than the name of what it is opened for in the link;
   - the everyday page draws a tab for each app setup says its device may
     use, and only opens what `elsewhere` lists.
 - **The open edition's installer:**
