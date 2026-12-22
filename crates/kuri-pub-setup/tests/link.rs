@@ -299,6 +299,25 @@ async fn a_service_that_did_not_forget_is_not_said_to_have() {
     .await;
 }
 
+/// A log that is gone has not refused anything: what was asked of it may
+/// have been done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_went_away_has_not_refused() {
+    within(async {
+        let home = Home::new().await;
+        let dot = home.serves("dot", Household::default()).await;
+        let setup = home.setup().await;
+        assert_eq!(setup.write(0, &add("ana")).await, Ok(1));
+        dot.shutdown().await;
+        // On the connection it has, and on another.
+        for _ in 0..2 {
+            let answer = setup.write(1, &add("bo")).await;
+            assert!(matches!(answer, Err(LogError::Unanswered(_))), "{answer:?}");
+        }
+    })
+    .await;
+}
+
 /// The gateway lost its state, or someone unpaired setup by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_pairs_again_with_a_gateway_that_no_longer_knows_it() {

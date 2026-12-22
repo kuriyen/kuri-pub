@@ -177,6 +177,20 @@ mod tests {
         assert!(least.apps.is_empty() && least.pages == Pages::default());
     }
 
+    #[test]
+    fn a_file_that_is_no_configuration_is_not_read_whole() {
+        let long = |bytes: u64| {
+            let rest = usize::try_from(bytes).unwrap() - WHOLE.len() - 2;
+            format!("{WHOLE}#{}\n", "x".repeat(rest))
+        };
+        assert!(read(&long(MAX_CONFIG)).is_ok());
+        assert!(
+            read(&long(MAX_CONFIG + 1))
+                .unwrap_err()
+                .contains("over 65536 bytes")
+        );
+    }
+
     /// Another port of a name is the same host to a browser's cookies.
     #[test]
     fn each_page_has_a_host_name_of_its_own() {
@@ -214,6 +228,8 @@ mod tests {
             ("page =", "pages ="),
             ("\"app/kuri-pub\"", "\"kuri-pub\""),
             ("state", "stat"),
+            // A key it does not know, such as one of a newer setup's.
+            ("state", "relay = \"r\"\n        state"),
         ] {
             assert!(read(&WHOLE.replacen(from, to, 1)).is_err(), "{to}");
         }

@@ -717,6 +717,31 @@ mod tests {
         assert_eq!(told.lines().len(), 2);
     }
 
+    /// Whoever the household says is both is what may do less.
+    #[test]
+    fn a_minor_is_said_to_be_no_owner() {
+        let said = |owner, minor| {
+            let given = BTreeSet::new();
+            let resident = Resident {
+                minor,
+                owner,
+                given,
+            };
+            let persons = BTreeMap::from([("bo".into(), resident)]);
+            let home = Home {
+                persons,
+                ..Home::default()
+            };
+            let (name, what) = members(&home).next().unwrap();
+            assert_eq!(name, "bo");
+            what
+        };
+        assert_eq!(said(true, true), "minor");
+        assert_eq!(said(false, true), "minor");
+        assert_eq!(said(true, false), "owner");
+        assert_eq!(said(false, false), "adult");
+    }
+
     #[tokio::test]
     async fn a_device_gets_what_its_person_has() {
         let (_, b, _) = keys();

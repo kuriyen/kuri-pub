@@ -52,11 +52,19 @@ struct Inner {
     writes: Writes,
     /// How many reads of the log are not answered from now on.
     unread: u32,
+    /// After how many more no read of it is, if that is so.
+    silent: Option<u32>,
     gateway: Gateway,
+    /// Whether it does not answer.
+    gone: bool,
     /// What the gateway was asked.
     asked: Vec<String>,
     /// Whether services answer that they forgot someone.
     deaf: bool,
+    /// The one person services cannot forget, if there is one.
+    stuck: Option<String>,
+    /// Which service was asked to forget whom.
+    forget: Vec<String>,
 }
 
 impl World {
@@ -71,6 +79,11 @@ impl Log for World {
         if world.unread > 0 {
             world.unread -= 1;
             return Err(LogError::Unanswered("nothing".into()));
+        }
+        match &mut world.silent {
+            Some(0) => return Err(LogError::Unanswered("nothing".into())),
+            Some(more) => *more -= 1,
+            None => {}
         }
         Ok(world.dot.read(after))
     }
@@ -95,14 +108,22 @@ impl Control for World {
     async fn ask(&self, command: &Command) -> Result<String, ControlError> {
         let line = command.as_str();
         let mut world = self.lock();
+        if world.gone {
+            let gone = io::Error::from(io::ErrorKind::ConnectionRefused);
+            return Err(ControlError::Unreachable(gone));
+        }
         world.asked.push(line.to_owned());
         world.gateway.answer(line).map_err(ControlError::Refused)
     }
 }
 
 impl Forgetful for World {
-    async fn forget(&self, _: &Forget) -> Result<(), String> {
-        match self.lock().deaf {
+    async fn forget(&self, forget: &Forget) -> Result<(), String> {
+        let mut world = self.lock();
+        world
+            .forget
+            .push(format!("{} {}", forget.service, forget.person));
+        match world.deaf || world.stuck.as_ref() == Some(&forget.person) {
             true => Err("it does not hear".into()),
             false => Ok(()),
         }
@@ -150,9 +171,26 @@ impl Home {
 
     /// The same, which shows previews at `preview`.
     async fn with(preview: Vec<String>) -> Home {
-        let world = World::default();
         let dir = tempfile::tempdir().unwrap();
-        let catalog = Catalog::new(["pub-build:app:kuri-pub".to_owned()]);
+        let home = Home::start(World::default(), dir, &["pub-build:app:kuri-pub"], preview);
+        let ana = json!({"person": "ana", "minor": false, "owner": true});
+        let made = home
+            .setup
+            .answer(None, contract::ADD_PERSON, ana)
+            .await
+            .unwrap();
+        let done = Made {
+            number: 1,
+            done: true,
+        };
+        assert_eq!(made, Reply::Made(done));
+        home
+    }
+
+    /// A setup in `world` that knows what `dir` holds. Its builder may change
+    /// `builds`.
+    fn start(world: World, dir: tempfile::TempDir, builds: &[&str], preview: Vec<String>) -> Home {
+        let catalog = Catalog::new(builds.iter().map(|app| app.to_string()));
         let store = Store::new(Directory::at(dir.path()));
         let (runner, handle) = Runner::new(
             world.clone(),
@@ -172,19 +210,7 @@ impl Home {
             preview,
         };
         let setup = Setup::new(handle, catalog, pages);
-        let home = Home { world, setup, dir };
-        let ana = json!({"person": "ana", "minor": false, "owner": true});
-        let made = home
-            .setup
-            .answer(None, contract::ADD_PERSON, ana)
-            .await
-            .unwrap();
-        let done = Made {
-            number: 1,
-            done: true,
-        };
-        assert_eq!(made, Reply::Made(done));
-        home
+        Home { world, setup, dir }
     }
 
     /// `method`, called by `caller`; a refusal is `<code>: <detail>`.
@@ -568,6 +594,11 @@ async fn previews_do_not_pile_up() {
     home.settled().await;
     let one = (vec!["app".into(), "preview".into()], 0);
     assert_eq!(home.devices("bo").await, one);
+    // Nor was it ever let go of: setup stopping just then would have left the
+    // browser with nothing.
+    let world = home.world.clone();
+    let mut changes = (1..=home.newest()).map(|n| world.lock().dot.change(n).cloned());
+    assert!(!changes.any(|change| matches!(change, Some(Change::RemoveDevice { .. }))));
     let may_use = home.world.lock().gateway.may_use(&page).clone();
     assert!(may_use.contains("pub-drive/places"), "{may_use:?}");
 }
@@ -585,6 +616,149 @@ async fn a_removed_phone_leaves_no_ticket_to_look() {
     home.make(contract::UNPAIR, json!({"device": bo})).await;
     assert_eq!(home.devices("bo").await, (Vec::new(), 0));
     assert_eq!(home.withdrawn(), [issued.name.as_str()]);
+}
+
+/// A setup that lost what it kept reads the log from its start. Until it has
+/// the end, the gateway is told nothing: by the household of some earlier
+/// day, it would let go of whoever came since, and serve who is gone.
+#[tokio::test(start_paused = true)]
+async fn the_gateway_is_told_nothing_before_the_end_of_the_log() {
+    let home = Home::new().await;
+    // A ticket that is still out where the first page ends, and a phone that
+    // is only in the last.
+    let phone = json!({"person": "ana", "role": "app"});
+    let issued: Issued = home.ana(contract::PAIR, phone).await.unwrap();
+    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
+        .await;
+    home.make(contract::WITHDRAW, json!({"ticket": issued.name}))
+        .await;
+    let phone = home.paired("ana", "app", 1).await;
+    let had = home.world.lock().gateway.may_use(&phone).clone();
+    assert!(!had.is_empty());
+
+    let world = home.world.clone();
+    drop(home);
+    {
+        let mut world = world.lock();
+        world.silent = Some(1);
+        world.asked.clear();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::start(world, dir, &[], Vec::new());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    for told in [
+        "household set ",
+        "scope ",
+        "unpair ",
+        "withdraw ",
+        "ticket ",
+    ] {
+        assert_eq!(home.asked(told), [""; 0], "{told}");
+    }
+    home.world.lock().silent = None;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!home.asked("household set ").is_empty());
+    assert_eq!(home.asked("unpair "), [""; 0]);
+    assert_eq!(home.world.lock().gateway.may_use(&phone), &had);
+}
+
+/// A setup that is started with more to give, such as another app the builder
+/// may change, gives it, though no one in the household changed anything.
+#[tokio::test(start_paused = true)]
+async fn a_setup_started_anew_says_what_everyone_may_use() {
+    let home = Home::new().await;
+    home.make(contract::ADD_SERVICE, json!({"service": "builder"}))
+        .await;
+    let helper = json!({"person": "ana", "role": "agent", "agent": "helper"});
+    let issued: Issued = home.ana(contract::PAIR, helper).await.unwrap();
+    let helper = home.redeem(&issued.ticket, 1);
+    home.settled().await;
+    let apps = |home: &Home| -> BTreeSet<String> {
+        let world = home.world.lock();
+        let rules = world.gateway.may_use(&helper).iter();
+        let apps = rules.map(|rule| rule.split_once('/').unwrap().0.to_owned());
+        apps.collect()
+    };
+    let one = "pub-build:app:kuri-pub";
+    let two = "pub-build:app:notes";
+    assert_eq!(apps(&home), [one.to_owned()].into());
+
+    let Home { world, setup, dir } = home;
+    drop(setup);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let home = Home::start(world, dir, &[one, two], Vec::new());
+    home.settled().await;
+    assert_eq!(apps(&home), [one.to_owned(), two.to_owned()].into());
+}
+
+/// No service is asked to forget someone while the gateway is not known to
+/// keep them out: they would be known there again at once.
+#[tokio::test(start_paused = true)]
+async fn no_one_is_forgotten_while_the_gateway_does_not_answer() {
+    let home = a_home_with_previews().await;
+    home.paired("bo", "app", 1).await;
+    home.world.lock().deaf = true;
+    let drive = json!({"person": "bo", "service": "drive"});
+    let made: Made = home.ana(contract::TAKE_BACK, drive).await.unwrap();
+    assert!(!made.done);
+    {
+        let mut world = home.world.lock();
+        assert!(world.forget.iter().all(|asked| asked == "drive bo"));
+        assert!(!world.forget.is_empty());
+        world.gone = true;
+    }
+    // Long enough to find out, and for the service to be asked once more.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    home.world.lock().forget.clear();
+    home.world.lock().deaf = false;
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(home.world.lock().forget, [""; 0]);
+    home.world.lock().gone = false;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(home.world.lock().forget, ["drive bo"]);
+    assert_eq!(home.household().await.done, made.number);
+}
+
+/// A device that redeemed a ticket and was unpaired by hand, before setup
+/// heard of either, is not written down as someone's.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_is_gone_again_is_no_ones() {
+    let home = Home::new().await;
+    let phone = json!({"person": "ana", "role": "app"});
+    let issued: Issued = home.ana(contract::PAIR, phone).await.unwrap();
+    let device = home.redeem(&issued.ticket, 1);
+    let unpair = format!("unpair {device}");
+    home.world.lock().gateway.answer(&unpair).unwrap();
+    home.settled().await;
+    assert_eq!(home.devices("ana").await, (Vec::new(), 0));
+    assert_eq!(home.withdrawn(), [issued.name.as_str()]);
+}
+
+/// A service that cannot forget one person is still asked for the others.
+#[tokio::test(start_paused = true)]
+async fn one_who_cannot_be_forgotten_keeps_no_one_else_waiting() {
+    let home = a_home_with_previews().await;
+    home.make(contract::ADD_PERSON, json!({"person": "cy"}))
+        .await;
+    let given = json!({"person": "cy", "service": "drive"});
+    home.make(contract::GIVE, given).await;
+    home.world.lock().stuck = Some("bo".into());
+    for person in ["bo", "cy"] {
+        let drive = json!({"person": person, "service": "drive"});
+        let made: Made = home.ana(contract::TAKE_BACK, drive).await.unwrap();
+        assert!(!made.done);
+    }
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let waiting = home.household().await.waiting;
+    let waiting: Vec<&str> = waiting.iter().map(|w| w.person.as_str()).collect();
+    assert_eq!(waiting, ["bo"]);
+    home.world.lock().stuck = None;
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let household = home.household().await;
+    assert_eq!(
+        (household.waiting.len(), household.done),
+        (0, home.newest())
+    );
 }
 
 /// What the gateway holds as something else than the household does has
@@ -733,6 +907,8 @@ async fn the_last_owner_keeps_their_ticket() {
     let issued: Issued = home.ana(contract::PAIR, page).await.unwrap();
     let owner = json!({"person": "ana", "owner": false});
     assert_eq!(home.refused(contract::SET_OWNER, owner).await, "last_owner");
+    assert_eq!(home.withdrawn(), [""; 0]);
+    home.settled().await;
     let ana = &home.household().await.persons[0];
     assert_eq!(ana.tickets[0].ticket, issued.name);
 }
