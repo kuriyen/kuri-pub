@@ -30,7 +30,7 @@ use crate::files::{Files, Missed as MissedThere};
 use crate::forgets::Forget;
 use crate::gateway::{Command, Control, Socket};
 use crate::household::Change;
-use crate::log::{self, Log, LogError, Page, ReadArgs, WriteArgs, Written};
+use crate::log::{self, Log, LogError, Page, ReadArgs, State, WriteArgs, Written};
 use crate::runner::Forgetful;
 use crate::service::Setup;
 
@@ -231,6 +231,11 @@ impl Log for Services {
         let args = WriteArgs { after, change };
         let Written { number } = self.call(log::APP, log::WRITE, &args, LOG_WAIT).await?;
         Ok(number)
+    }
+
+    async fn state(&self) -> Result<State, LogError> {
+        let asked = self.call(log::APP, log::STATE, &Empty {}, LOG_WAIT);
+        Ok(asked.await?)
     }
 }
 

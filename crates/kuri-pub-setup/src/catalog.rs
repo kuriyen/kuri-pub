@@ -488,6 +488,7 @@ mod tests {
         let mut rules = vec![
             "chat/forget",
             "dot/household.read",
+            "dot/household.state",
             "dot/household.write",
             "pub-build:app:page/forget",
             "pub-drive/forget",

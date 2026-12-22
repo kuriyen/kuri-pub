@@ -1,4 +1,4 @@
-//! The household's log, which kuri-dot keeps and only setup writes: its two
+//! The household's log, which kuri-dot keeps and only setup writes: its
 //! methods as setup calls them, and [`Log`], what setup asks of it.
 //!
 //! A write names the number it follows, so none is ever made twice: kuri-dot
@@ -6,6 +6,7 @@
 //! refuses any other one after a number that is no longer the newest with
 //! `moved`. So setup can ask again for a write whose answer was lost.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 
@@ -13,7 +14,7 @@ use kuri_pub::Fault;
 use kuri_pub::access::{self, Method, MethodKind};
 use serde::{Deserialize, Serialize};
 
-use crate::household::Change;
+use crate::household::{Change, Device};
 
 /// The Kuri Link app kuri-dot serves.
 pub const APP: &str = "dot";
@@ -22,8 +23,12 @@ pub const READ: &str = "household.read";
 /// `call`: writes a change after a number; [`WriteArgs`], [`Written`].
 pub const WRITE: &str = "household.write";
 
+/// `call`: the household as kuri-dot has it after the newest change; nothing,
+/// [`State`].
+pub const STATE: &str = "household.state";
+
 /// The methods setup calls, each for setup alone.
-pub const METHODS: &[Method] = &[setups(READ), setups(WRITE)];
+pub const METHODS: &[Method] = &[setups(READ), setups(WRITE), setups(STATE)];
 
 const fn setups(name: &'static str) -> Method {
     Method {
@@ -75,6 +80,54 @@ pub struct Written {
     pub number: u64,
 }
 
+/// The reply to [`STATE`], or what setup reads of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    /// The newest number, up to which the household is worked out.
+    pub number: u64,
+    /// The household.
+    pub household: Pairings,
+}
+
+/// What pairs with the gateway, of the household as kuri-dot has it. There is
+/// more in it, which setup has from the changes themselves.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pairings {
+    /// The paired devices, by key.
+    pub devices: BTreeMap<String, PairsAs>,
+    /// The tickets not yet redeemed or withdrawn, by name.
+    pub tickets: BTreeMap<String, PairsAs>,
+}
+
+/// What a device is paired as, or is to be by a ticket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairsAs {
+    /// Whose it is, or whom an agent acts for.
+    pub person: String,
+    /// Its role, which may be one this setup does not know.
+    pub role: String,
+    /// The agent's name, for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+impl From<&Device> for PairsAs {
+    fn from(device: &Device) -> PairsAs {
+        PairsAs {
+            person: device.person.clone(),
+            role: device.role.to_string(),
+            agent: device.agent.clone(),
+        }
+    }
+}
+
+impl fmt::Display for PairsAs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}'s {}", self.person, self.role)?;
+        self.agent.iter().try_for_each(|name| write!(f, " {name}"))
+    }
+}
+
 /// Why the log did not do as asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogError {
@@ -119,4 +172,7 @@ pub trait Log {
         after: u64,
         change: &Change,
     ) -> impl Future<Output = Result<u64, LogError>> + Send;
+
+    /// The household as kuri-dot has it.
+    fn state(&self) -> impl Future<Output = Result<State, LogError>> + Send;
 }

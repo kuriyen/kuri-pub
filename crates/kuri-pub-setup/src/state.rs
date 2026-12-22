@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::apart::Apart;
 use crate::catalog::Catalog;
 use crate::files;
 use crate::forgets::{Forget, Forgets, OutOfOrder};
@@ -144,15 +145,18 @@ impl Kept {
     }
 
     /// Brings the gateway to the household as it is here, and says which of
-    /// its devices the gateway does not hold ([`AtGateway::bring`]).
+    /// its devices the gateway does not hold; or only takes from everyone what
+    /// it does not let them have, if kuri-dot may have it otherwise
+    /// ([`AtGateway::bring`]).
     pub async fn bring(
         &mut self,
         gateway: &impl Control,
         services: &Services,
+        apart: Option<&Apart>,
     ) -> Result<BTreeSet<String>, ControlError> {
         let number = self.number();
         self.gateway
-            .bring(gateway, number, &self.home, services, &self.forgets)
+            .bring(gateway, number, &self.home, services, &self.forgets, apart)
             .await
     }
 }

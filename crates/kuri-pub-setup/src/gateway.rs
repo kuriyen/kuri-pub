@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
+use crate::apart::Apart;
 use crate::forgets::Forgets;
 use crate::grants::Services;
 use crate::household::{Device, Home, Role};
@@ -281,7 +282,14 @@ pub async fn withdraw(gateway: &impl Control, ticket: &str) -> Result<bool, Cont
 /// What is paired with the gateway to use services, by key, each in the
 /// gateway's words for it: `ana's app`, `the service builder`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Phones(BTreeMap<String, String>);
+pub struct Phones(BTreeMap<String, Phone>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Phone {
+    what: String,
+    /// What it may use.
+    may: Scope,
+}
 
 impl Phones {
     /// What the gateway has paired now.
@@ -304,12 +312,19 @@ impl Phones {
         let mut lines = status.lines();
         let count = lines.find_map(|line| line.strip_prefix("phones ("))?;
         let count: usize = count.strip_suffix("):")?.parse().ok()?;
-        let phones: BTreeMap<String, String> = lines
+        let phones: BTreeMap<String, Phone> = lines
             .take(count)
             .map(|line| {
                 let (key, rest) = line.strip_prefix("  ")?.split_once(' ')?;
-                let (what, _) = rest.split_once(", may use ")?;
-                Some((key.to_owned(), what.to_owned()))
+                let (what, may) = rest.split_once(", may use ")?;
+                let may = match may.split_once(' ') {
+                    None if may == "nothing" => Scope::none(),
+                    Some(("only", rules)) => Scope::only(rules.split(' ')).ok()?,
+                    _ if may == "all apps" => Scope::all(),
+                    _ => return None,
+                };
+                let what = what.to_owned();
+                Some((key.to_owned(), Phone { what, may }))
             })
             .collect::<Option<_>>()?;
         (phones.len() == count).then_some(Phones(phones))
@@ -324,13 +339,29 @@ impl Phones {
         };
         self.0
             .get(key)
-            .and_then(|what| what.strip_prefix(&said))
+            .and_then(|phone| phone.what.strip_prefix(&said))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(" at "))
     }
 
     /// Whether anything is paired with the key `key`.
     fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
+    }
+
+    /// Of `scope`, what the device `key` may use already.
+    fn no_more(&self, key: &str, scope: &Scope) -> Scope {
+        let Some(Phone { may, .. }) = self.0.get(key) else {
+            return Scope::none();
+        };
+        // A rule is an app, with all its methods, or one method of it.
+        let within = |rule: &str, scope: &Scope| {
+            let app = rule.split_once('/').map(|(app, _)| app);
+            scope.is_all() || scope.rules().any(|had| had == rule || Some(had) == app)
+        };
+        let both = scope.rules().chain(may.rules());
+        let both = both.filter(|rule| within(rule, scope) && within(rule, may));
+        // There is no scope of no rules, but nothing.
+        Scope::only(both).unwrap_or(Scope::none())
     }
 }
 
@@ -475,6 +506,10 @@ impl AtGateway {
     ///
     /// Stops at the first thing the gateway does not do. All of it is then
     /// to be said again; what it let go of meanwhile stays noted.
+    ///
+    /// With `apart`, `home` may be wrong. Then no one is given more than they
+    /// have, what is apart is given nothing, and the gateway is not taken to
+    /// be brought anywhere: all of it is to be said again without.
     pub async fn bring(
         &mut self,
         gateway: &impl Control,
@@ -482,6 +517,7 @@ impl AtGateway {
         home: &Home,
         services: &Services,
         forgets: &Forgets,
+        apart: Option<&Apart>,
     ) -> Result<BTreeSet<String>, ControlError> {
         // Made before anything is said, so that a household that cannot be
         // said changes nothing.
@@ -505,12 +541,57 @@ impl AtGateway {
                 }
             }
         }
-        let astray = scopes(gateway, home, services, forgets).await?;
+        for ticket in apart.iter().flat_map(|apart| apart.tickets.keys()) {
+            withdraw(gateway, ticket).await?;
+        }
+        let astray = scopes(gateway, home, services, forgets, apart).await?;
+        if apart.is_some() && makes_more(gateway, home).await? {
+            return Ok(astray);
+        }
         gateway.ask(&set).await?;
-        self.number = number;
-        self.again = None;
+        if apart.is_none() {
+            self.number = number;
+            self.again = None;
+        }
         Ok(astray)
     }
+}
+
+/// Whether `home` says someone is more than the gateway has them as, a minor
+/// before an adult, and that before an owner. To anyone it does not have yet,
+/// setup has given nothing there.
+async fn makes_more(gateway: &impl Control, home: &Home) -> Result<bool, ControlError> {
+    let answer = gateway.ask(&Command::new("household")).await?;
+    let now = has_them_as(&answer);
+    let now = now.ok_or_else(|| ControlError::Unreadable("no household listed".into()))?;
+    let more =
+        |(name, what): (&str, &str)| now.get(name).is_some_and(|now| rank(what) > Some(*now));
+    Ok(members(home).any(more))
+}
+
+/// Everyone in the gateway's household, which it lists as
+///
+/// ```text
+/// household from setup at 7 (2):
+///   ana, an owner
+///   bo, a minor
+/// ```
+fn has_them_as(household: &str) -> Option<BTreeMap<&str, usize>> {
+    let mut lines = household.lines();
+    let (_, count) = lines.next()?.rsplit_once(" (")?;
+    let count: usize = count.strip_suffix("):")?.parse().ok()?;
+    let listed = lines.map(|line| {
+        let (name, what) = line.strip_prefix("  ")?.split_once(", ")?;
+        let (_article, what) = what.split_once(' ')?;
+        Some((name, rank(what)?))
+    });
+    let listed: BTreeMap<_, _> = listed.collect::<Option<_>>()?;
+    (listed.len() == count).then_some(listed)
+}
+
+fn rank(what: &str) -> Option<usize> {
+    let ranks = ["removed", "minor", "adult", "owner"];
+    ranks.iter().position(|rank| *rank == what)
 }
 
 /// Everyone who is or was in the household, and what the gateway's `household
@@ -530,15 +611,22 @@ fn members(home: &Home) -> impl Iterator<Item = (&str, &'static str)> {
 }
 
 /// Gives each device of `home` what it may use, and says which of them the
-/// gateway does not hold as what they are there.
+/// gateway does not hold as what they are there. With `apart`, none is given
+/// more than it has.
 async fn scopes(
     gateway: &impl Control,
     home: &Home,
     services: &Services,
     forgets: &Forgets,
+    apart: Option<&Apart>,
 ) -> Result<BTreeSet<String>, ControlError> {
     let mut phones = Phones::of(gateway).await?;
     for _ in 0..TRIES {
+        for key in apart.iter().flat_map(|apart| apart.devices.keys()) {
+            if phones.has(key) {
+                nothing(gateway, key).await?;
+            }
+        }
         let mut astray = BTreeSet::new();
         for (key, device) in &home.devices {
             if !phones.hold(key, device) {
@@ -548,7 +636,13 @@ async fn scopes(
                 }
                 continue;
             }
-            let scope = home.allows(device, forgets, services);
+            let mut scope = home.allows(device, forgets, services);
+            if let Some(apart) = apart {
+                if apart.devices.contains_key(key) {
+                    continue;
+                }
+                scope = phones.no_more(key, &scope);
+            }
             if !give(gateway, key, &scope).await? {
                 astray.insert(key.clone());
             }
@@ -699,7 +793,12 @@ mod tests {
             };
             let mut status = format!("gateway g\napps (0):\nphones ({}):\n", phones.len());
             for (key, what) in phones {
-                status += &format!("  {key} {what}, may use nothing\n");
+                let may = if what.contains(", may use ") {
+                    ""
+                } else {
+                    ", may use nothing"
+                };
+                status += &format!("  {key} {what}{may}\n");
             }
             status + "back ends (0):\n"
         }
@@ -796,7 +895,7 @@ mod tests {
     }
 
     async fn bring(at: &mut AtGateway, told: &Told, home: &Home) -> Result<Vec<String>, String> {
-        at.bring(told, 7, home, &services(), &Forgets::default())
+        at.bring(told, 7, home, &services(), &Forgets::default(), None)
             .await
             .map(|astray| astray.into_iter().collect())
             .map_err(|e| e.to_string())
@@ -879,7 +978,7 @@ mod tests {
             forgets.take(number, &home.holders(), &running).unwrap();
         }
         let told = Told::home();
-        at.bring(&told, 8, &home(), &services(), &forgets)
+        at.bring(&told, 8, &home(), &services(), &forgets, None)
             .await
             .unwrap();
         assert!(told.lines().contains(&format!("scope {b} --nothing")));
@@ -998,6 +1097,121 @@ mod tests {
         let astray = bring(&mut AtGateway::default(), &told, &home()).await;
         assert_eq!(astray, Ok(vec![b.clone()]));
         assert!(!told.lines().iter().any(|l| l.contains(&b)));
+    }
+
+    /// As the gateway says it, and what two lists have in common.
+    #[test]
+    fn what_a_device_may_use_is_read_and_never_grows() {
+        let phones = |may: &str| {
+            Phones::read(&format!("phones (1):\n  k ana's app, may use {may}\n")).unwrap()
+        };
+        let scope = |rules: &str| match rules {
+            "nothing" => Scope::none(),
+            _ => Scope::only(rules.split(' ')).unwrap(),
+        };
+        for (has, wants, gets) in [
+            ("all apps", "a b/one", "a b/one"),
+            ("nothing", "a b/one", "nothing"),
+            ("only a b/one", "a b/one", "a b/one"),
+            ("only a", "a b/one", "a"),
+            ("only a b", "a/one c", "a/one"),
+            ("only a/one a/two b/one", "a b/two", "a/one a/two"),
+            ("only a", "ab a-b/one", "nothing"),
+            ("only a b", "nothing", "nothing"),
+        ] {
+            assert_eq!(
+                phones(has).no_more("k", &scope(wants)),
+                scope(gets),
+                "{has}"
+            );
+            assert_eq!(phones(has).no_more("other", &scope(wants)), Scope::none());
+        }
+        for unread in ["what it likes", "only", "only a/b/c", "nothing much"] {
+            let status = format!("phones (1):\n  k ana's app, may use {unread}\n");
+            assert_eq!(Phones::read(&status), None, "{unread}");
+        }
+    }
+
+    /// As the gateway lists its household. What is not read as that is not
+    /// taken for a smaller one.
+    #[test]
+    fn whom_the_gateway_has_is_read_whole() {
+        let list = "household from setup at 7, held until setup gives it again (3):\n  \
+                    ana, an owner\n  bo, a minor\n  cy, an adult\n";
+        let has = has_them_as(list).unwrap();
+        assert!(has["ana"] > has["cy"] && has["cy"] > has["bo"]);
+        assert_eq!(has.len(), 3);
+        let none = has_them_as("household by hand (0):\n");
+        assert_eq!(none, Some(BTreeMap::new()));
+        for unread in [
+            "",
+            "ok\n",
+            &list[..list.len() - 15],
+            &list.replace("a minor", "a cat"),
+        ] {
+            assert_eq!(has_them_as(unread), None, "{unread}");
+        }
+    }
+
+    /// Kuri-dot may have it otherwise: what is apart may use nothing, everyone
+    /// else no more than they do, and it all has to be said again.
+    #[tokio::test]
+    async fn while_kuri_dot_is_apart_no_one_is_given_more() {
+        let (a, b, x) = keys();
+        let some = |names: &[&str]| -> BTreeMap<String, String> {
+            let names = names.iter().map(|name| (name.to_string(), String::new()));
+            names.collect()
+        };
+        let list =
+            |anas: &str| format!("household from setup at 6 (2):\n  ana, {anas}\n  bo, a minor\n");
+        let set = "household set 7 ana=owner bo=minor cy=removed".to_owned();
+        for (anas, said) in [("an owner", true), ("an adult", false), ("a minor", false)] {
+            let told = Told::new(&[
+                (&a, "ana's app, may use only dot other"),
+                (&b, "bo's app"),
+                (&x, "cy's app"),
+            ]);
+            let told = told
+                .answering("household set", Some("ok"))
+                .answering("household", Some(list(anas).trim_end()));
+            let mut at = AtGateway::default();
+            at.take(&home());
+            let apart = Apart {
+                devices: some(&[&x]),
+                tickets: some(&["t1"]),
+            };
+            let (home, services, forgets) = (home(), services(), Forgets::default());
+            let brought = at.bring(&told, 7, &home, &services, &forgets, Some(&apart));
+            assert_eq!(brought.await.unwrap(), BTreeSet::new());
+            let mut lines = vec![
+                "withdraw t1".to_owned(),
+                format!("scope {x} --nothing"),
+                has_the_drive(&a),
+                format!("scope {b} --nothing"),
+                "household".to_owned(),
+            ];
+            let order = |mut lines: Vec<String>| {
+                lines.sort();
+                lines
+            };
+            lines.extend(said.then(|| set.clone()));
+            assert_eq!(order(told.lines()), order(lines), "{anas}");
+            assert_eq!(at.number(), 0);
+        }
+        // One of the household's own that kuri-dot has otherwise.
+        let told = Told::new(&[(&a, "ana's app, may use only dot"), (&b, "bo's app")])
+            .answering("household set", Some("ok"))
+            .answering("household", Some(list("an owner").trim_end()));
+        let apart = Apart {
+            devices: some(&[&a]),
+            tickets: some(&[]),
+        };
+        let mut at = AtGateway::default();
+        let (home, services, forgets) = (home(), services(), Forgets::default());
+        let brought = at.bring(&told, 7, &home, &services, &forgets, Some(&apart));
+        brought.await.unwrap();
+        assert!(told.lines().contains(&format!("scope {a} --nothing")));
+        assert!(!told.lines().contains(&has_the_drive(&a)));
     }
 
     /// The ticket was redeemed after the gateway was asked and before the
@@ -1185,7 +1399,7 @@ mod tests {
                 let told = Told::home();
                 let mut at = AtGateway::default();
                 let brought = at
-                    .bring(&told, 1, &home, &services(), &Forgets::default())
+                    .bring(&told, 1, &home, &services(), &Forgets::default(), None)
                     .await;
                 not_a_word(brought, bad);
                 assert_eq!(told.lines.lock().unwrap().as_slice(), [""; 0]);

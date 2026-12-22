@@ -21,7 +21,7 @@ use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::Socket;
 use kuri_pub_setup::household::Change;
 use kuri_pub_setup::link::Services;
-use kuri_pub_setup::log::{Log, LogError, ReadArgs, WriteArgs, Written};
+use kuri_pub_setup::log::{Log, LogError, Pairings, ReadArgs, WriteArgs, Written};
 use kuri_pub_setup::runner::Forgetful;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
@@ -156,14 +156,18 @@ impl Service for Household {
         Box::pin(async move {
             setups(&caller)?;
             let mut dot = self.0.lock().unwrap();
-            if method == "household.read" {
-                let ReadArgs { after } = from_value(args)?;
-                to_value(&dot.read(after))
-            } else {
-                let WriteArgs { after, change } = from_value(args)?;
-                let written = dot.write(after, &change);
-                let number = written.map_err(|f| AppError::Failed(f.to_string()))?;
-                to_value(&Written { number })
+            match method.as_str() {
+                "household.read" => {
+                    let ReadArgs { after } = from_value(args)?;
+                    to_value(&dot.read(after))
+                }
+                "household.write" => {
+                    let WriteArgs { after, change } = from_value(args)?;
+                    let written = dot.write(after, &change);
+                    let number = written.map_err(|f| AppError::Failed(f.to_string()))?;
+                    to_value(&Written { number })
+                }
+                _ => to_value(&dot.state()),
             }
         })
     }
@@ -297,6 +301,8 @@ async fn setup_pairs_itself_and_writes_the_log() {
         }
         let page = setup.read(0).await.unwrap();
         assert_eq!((page.newest, &page.entries[0].change), (1, &add("ana")));
+        let state = setup.state().await.unwrap();
+        assert_eq!((state.number, state.household), (1, Pairings::default()));
         // One ticket does for all of it.
         assert_eq!(home.asked.lock().unwrap().len(), 1);
     })

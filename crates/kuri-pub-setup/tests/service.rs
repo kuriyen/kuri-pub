@@ -19,7 +19,7 @@ use kuri_pub_setup::files::{Files, Missed};
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::{self, Command, Control, ControlError};
 use kuri_pub_setup::household::{Change, Device, Role};
-use kuri_pub_setup::log::{Log, LogError, Page};
+use kuri_pub_setup::log::{Log, LogError, Page, State};
 use kuri_pub_setup::runner::{Forgetful, Runner};
 use kuri_pub_setup::service::Setup;
 use kuri_pub_setup::state::{Directory, Store};
@@ -44,6 +44,8 @@ enum Writes {
     Full,
 }
 
+type Otherwise = Box<dyn Fn(State) -> Result<State, LogError> + Send>;
+
 /// Everything outside setup.
 #[derive(Clone, Default)]
 struct World(Arc<Mutex<Inner>>);
@@ -51,6 +53,8 @@ struct World(Arc<Mutex<Inner>>);
 #[derive(Default)]
 struct Inner {
     dot: Dot,
+    /// What kuri-dot makes of the household it has, if it is not that.
+    otherwise: Option<Otherwise>,
     writes: Writes,
     /// How many reads of the log are not answered from now on.
     unread: u32,
@@ -112,6 +116,14 @@ impl Log for World {
                 Err(unanswered())
             }
             Writes::Full => Err(LogError::Refused(Fault::parse("storage: it is full"))),
+        }
+    }
+
+    async fn state(&self) -> Result<State, LogError> {
+        let world = self.lock();
+        match &world.otherwise {
+            Some(otherwise) => otherwise(world.dot.state()),
+            None => Ok(world.dot.state()),
         }
     }
 }
@@ -1107,6 +1119,109 @@ async fn an_older_logs_leave_gives_a_minor_nothing() {
     let mut world = home.world.lock();
     let again = world.dot.write(newest, &issue("another", &tinker));
     again.expect("this kuri-dot would allow it");
+}
+
+/// Two programs fold one log. Where they come to different devices, no one is
+/// given anything more, what is theirs can still be taken, and what is not in
+/// both may use nothing. An owner is told, and it goes on once they agree.
+#[tokio::test(start_paused = true)]
+async fn no_one_is_given_more_while_kuri_dot_has_other_devices() {
+    let home = a_home_with_previews().await;
+    let cy = json!({"person": "cy", "minor": false});
+    home.make(setup::ADD_PERSON, cy).await;
+    let phone = home.paired("bo", "app", 1).await;
+    let lost = home.paired("bo", "app", 2).await;
+    let anas = home.paired("ana", "app", 3).await;
+    let page = json!({"person": "ana", "role": "page"});
+    let out: Issued = home.ana(setup::PAIR, page).await.unwrap();
+    let uses = |key: &str| home.world.lock().gateway.may_use(key).clone();
+    let had = uses(&anas);
+    let drive = |key: &str| uses(key).iter().any(|rule| rule.starts_with("pub-drive"));
+    assert!(drive(&phone) && drive(&lost));
+
+    let (gone, ticket) = (lost.clone(), out.name.clone());
+    home.world.lock().otherwise = Some(Box::new(move |mut state| {
+        state.household.devices.remove(&gone);
+        state.household.tickets.remove(&ticket);
+        Ok(state)
+    }));
+    let bos = json!({"person": "bo", "service": "drive"});
+    for (method, args) in [
+        (setup::ADD_SERVICE, json!({"service": "library"})),
+        (setup::TAKE_BACK, bos),
+        (setup::SET_MINOR, json!({"person": "cy", "minor": true})),
+    ] {
+        let made: Made = home.ana(method, args).await.unwrap();
+        assert!(!made.done, "{method}");
+        assert_eq!(uses(&anas), had, "{method}");
+        assert_eq!(uses(&lost).len(), 0, "{method}");
+    }
+    assert!(!drive(&phone) && uses(&phone).contains("pub-setup/look_ticket"));
+    let withdrawn = format!("withdraw {}", out.name);
+    assert!(home.asked("withdraw ").contains(&withdrawn));
+    assert_eq!(home.world.lock().forget, [""; 0]);
+    let said = home.asked("household set ").pop().unwrap();
+    assert!(said.contains(" cy=minor"), "{said}");
+    // Nor is anyone made more than they were.
+    let adult = json!({"person": "cy", "minor": false});
+    let made: Made = home.ana(setup::SET_MINOR, adult).await.unwrap();
+    assert!(!made.done);
+    let said = home.asked("household set ").pop().unwrap();
+    assert!(said.contains(" cy=minor"), "{said}");
+
+    let household = home.household().await;
+    assert!(household.done < made.number);
+    let trouble = household.trouble.unwrap();
+    for name in [&lost, &out.name] {
+        assert!(trouble.contains(name), "{trouble}");
+    }
+    assert!(!trouble.contains(&phone), "{trouble}");
+
+    home.world.lock().otherwise = None;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let household = home.household().await;
+    assert_eq!((household.done, household.trouble), (home.newest(), None));
+    assert!(uses(&anas).iter().any(|r| r.starts_with("pub-library")));
+    assert_eq!(uses(&lost), uses(&phone));
+    assert!(!uses(&lost).is_empty() && !drive(&lost));
+    assert_eq!(home.world.lock().forget, ["pub-drive bo"]);
+    let said = home.asked("household set ").pop().unwrap();
+    assert!(said.contains(" cy=adult"), "{said}");
+}
+
+/// Not known to agree is not agreed: kuri-dot does not answer, or not of the
+/// change setup asked after.
+#[tokio::test(start_paused = true)]
+async fn no_one_is_given_more_before_kuri_dot_has_answered() {
+    let silent: fn(State) -> Result<State, LogError> =
+        |_| Err(LogError::Unanswered("nothing".into()));
+    let behind: fn(State) -> Result<State, LogError> = |state| {
+        let number = state.number - 1;
+        Ok(State { number, ..state })
+    };
+    for (otherwise, says) in [(silent, "nothing"), (behind, "stands at change ")] {
+        let home = a_home_with_previews().await;
+        let phone = home.paired("bo", "app", 1).await;
+        let uses = |key: &str| home.world.lock().gateway.may_use(key).clone();
+        let had = uses(&phone);
+        home.world.lock().otherwise = Some(Box::new(otherwise));
+        let library = json!({"service": "library"});
+        let made: Made = home.ana(setup::ADD_SERVICE, library).await.unwrap();
+        assert!(!made.done);
+        let given = json!({"person": "bo", "service": "library"});
+        let made: Made = home.ana(setup::GIVE, given).await.unwrap();
+        assert!(!made.done);
+        assert_eq!(uses(&phone), had);
+        let household = home.household().await;
+        assert!(household.done < made.number);
+        assert!(household.trouble.unwrap().contains(says));
+
+        home.world.lock().otherwise = None;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(uses(&phone).len() > had.len());
+        let household = home.household().await;
+        assert_eq!((household.done, household.trouble), (made.number, None));
+    }
 }
 
 /// An agent that is removed takes with it whatever is paired as it, or is

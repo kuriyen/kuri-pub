@@ -1,8 +1,10 @@
-//! A stand-in for the household's log: kuri-dot's rules for its two methods,
-//! in memory, with every household it ever said. [`Served`] is the same as a
+//! A stand-in for the household's log: kuri-dot's rules for its methods, in
+//! memory, with every household it ever said. [`Served`] is the same as a
 //! service, behind the gateway.
 //!
-//! It lets a minor have programs that act for them, once its log says they may
+//! What becomes of the devices it works out by itself, as kuri-dot does, and
+//! not by setup's own code, so that setup is held against something. It also
+//! lets a minor have programs that act for them, once its log says they may
 //! ([`Change::SetAgents`]), as a kuri-dot from before no one could: that none
 //! has any is for setup to see to by itself.
 
@@ -15,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use kuri_link::{AppError, BoxFuture, Caller, Person, Service, Value, from_value, to_value};
 use kuri_pub::{Fault, access};
 use kuri_pub_setup::household::{Change, Home, Role};
-use kuri_pub_setup::log::{Entry, MOVED, Page, READ, ReadArgs, WRITE, WriteArgs, Written};
+use kuri_pub_setup::log::{
+    Entry, MOVED, Page, Pairings, PairsAs, READ, ReadArgs, STATE, State, WRITE, WriteArgs, Written,
+};
 
 /// The most entries one read is answered with: few, so that setup has to ask
 /// again.
@@ -26,6 +30,7 @@ const PAGE: usize = 3;
 pub struct Dot {
     changes: Vec<Change>,
     homes: Vec<Home>,
+    pairings: Pairings,
     /// The minors that programs may act for.
     allowed: BTreeSet<String>,
 }
@@ -35,6 +40,7 @@ impl Default for Dot {
         Dot {
             changes: Vec::new(),
             homes: vec![Home::default()],
+            pairings: Pairings::default(),
             allowed: BTreeSet::new(),
         }
     }
@@ -72,6 +78,14 @@ impl Dot {
         }
     }
 
+    /// `household.state`.
+    pub fn state(&self) -> State {
+        State {
+            number: self.newest(),
+            household: self.pairings.clone(),
+        }
+    }
+
     /// `household.write`.
     pub fn write(&mut self, after: u64, change: &Change) -> Result<u64, Fault> {
         if self.change(after + 1) == Some(change) {
@@ -87,6 +101,7 @@ impl Dot {
         home.take(change)
             .expect("setup takes in what the log allows");
         self.homes.push(home);
+        pair(&mut self.pairings, change);
         match change {
             Change::SetAgents {
                 person,
@@ -129,9 +144,48 @@ impl Service for Served {
                     let number = number.map_err(|f| AppError::Failed(f.to_string()))?;
                     to_value(&Written { number })
                 }
+                STATE => to_value(&dot.state()),
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })
+    }
+}
+
+/// Makes of the devices what `change` makes of them.
+fn pair(pairings: &mut Pairings, change: &Change) {
+    let Pairings { devices, tickets } = pairings;
+    let mut drop_all = |which: &dyn Fn(&PairsAs) -> bool| {
+        devices.retain(|_, device| !which(device));
+        tickets.retain(|_, ticket| !which(ticket));
+    };
+    match change {
+        Change::RemovePerson { person } => drop_all(&|is| is.person == *person),
+        Change::RemoveAgent { agent } => drop_all(&|is| is.agent.as_ref() == Some(agent)),
+        Change::SetMinor {
+            person,
+            minor: true,
+        } => drop_all(&|is| is.person == *person && is.role == "agent"),
+        Change::IssueTicket {
+            ticket,
+            person,
+            role,
+            agent,
+            ..
+        } => {
+            let pairs = PairsAs {
+                person: person.clone(),
+                role: role.to_string(),
+                agent: agent.clone(),
+            };
+            tickets.insert(ticket.clone(), pairs);
+        }
+        Change::WithdrawTicket { ticket } => drop(tickets.remove(ticket)),
+        Change::PairDevice { device, ticket } => {
+            let pairs = tickets.remove(ticket).expect("it was allowed");
+            devices.insert(device.clone(), pairs);
+        }
+        Change::RemoveDevice { device } => drop(devices.remove(device)),
+        _ => {}
     }
 }
 

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod apart;
 pub mod catalog;
 pub mod config;
 pub mod files;

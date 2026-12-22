@@ -46,7 +46,7 @@ use kuri_pub_setup::forgets::{Forget, Forgets};
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::grants::{Served, Services};
 use kuri_pub_setup::household::{Change, Device, Home, Role};
-use kuri_pub_setup::log::{Log, LogError, Page};
+use kuri_pub_setup::log::{Log, LogError, Page, PairsAs, State};
 use kuri_pub_setup::runner::{Forgetful, Handle, Runner, View};
 use kuri_pub_setup::state::{Disk, ReadError, Store};
 use tokio::sync::{Notify, watch};
@@ -287,6 +287,10 @@ impl World {
             self.knows(entry.number);
         }
         page
+    }
+
+    fn state(&mut self) -> State {
+        self.dot.state()
     }
 
     fn write(&mut self, after: u64, change: &Change) -> Result<u64, Fault> {
@@ -607,6 +611,11 @@ impl World {
         if !self.dot.home(newest).tickets.is_empty() {
             self.wrong("tickets that no one can redeem were left".into());
         }
+        let paired = self.gateway.devices();
+        let paired = paired.iter().map(|(k, d)| (k.clone(), PairsAs::from(d)));
+        if self.dot.state().household.devices != paired.collect() {
+            self.wrong("other devices are paired than kuri-dot has".into());
+        }
         let entitled = entitled(self.dot.home(newest));
         for (key, device) in self.gateway.devices() {
             let has = self.gateway.may_use(&key);
@@ -822,6 +831,12 @@ impl Log for Reach {
             Some(written) => written.map_err(LogError::Refused),
             None => Err(LogError::Unanswered("no answer".into())),
         }
+    }
+
+    async fn state(&self) -> Result<State, LogError> {
+        let what = "read the household".to_owned();
+        let state = self.wait(Of::Log, what, |w| w.state()).await;
+        state.ok_or_else(|| LogError::Unanswered("no answer".into()))
     }
 }
 

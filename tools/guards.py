@@ -851,7 +851,7 @@ M = [
  ("setup: whose a device is, whole", "gateway.rs", ".is_some_and(|rest| rest.is_empty() || rest.starts_with(\" at \"))", ".is_some()", 12),
  ("setup: one paired again stays", "gateway.rs", "        self.unpair.retain(|device| !devices.contains(device));\n", "", 12),
  ("setup: what another ticket paired stays", "gateway.rs", "                if redeemed.contains(&device) {", "                if false {", 12),
- ("setup: the household is said last", "gateway.rs", "        let astray = scopes(gateway, home, services, forgets).await?;\n        gateway.ask(&set).await?;\n", "        gateway.ask(&set).await?;\n        let astray = scopes(gateway, home, services, forgets).await?;\n", 12),
+ ("setup: the household is said last", "gateway.rs", "        let astray = scopes(gateway, home, services, forgets, apart).await?;\n        if apart.is_some() && makes_more(gateway, home).await? {\n            return Ok(astray);\n        }\n        gateway.ask(&set).await?;\n", "        gateway.ask(&set).await?;\n        let astray = scopes(gateway, home, services, forgets, apart).await?;\n", 12),
  ("setup: who was removed is said", "gateway.rs", "    persons.chain(home.removed.iter().map(|name| (name.as_str(), \"removed\")))", "    persons", 12),
  ("setup: a minor is no owner", "gateway.rs", "            (true, false) => \"owner\",", "            (true, _) => \"owner\",", 12),
  ("setup: someone else's device is given nothing", "gateway.rs", "            if !phones.hold(key, device) {", "            if false {", 12),
@@ -979,6 +979,19 @@ M = [
  ("setup: what an older log let a minor have goes", "runner.rs", "        for change in self.kept.home.without_minors_programs() {\n            self.write(None, &change).await?;\n        }\n", "", 12),
  ("setup: and nothing else of theirs", "household.rs", "        let is = |device: &Device| device.role == Role::Agent && self.is_minor(&device.person);", "        let is = |device: &Device| self.is_minor(&device.person);", 12),
  ("setup: and nothing of an adult's", "household.rs", "        let is = |device: &Device| device.role == Role::Agent && self.is_minor(&device.person);", "        let is = |device: &Device| device.role == Role::Agent;", 12),
+ ("setup: other devices are not taken for the same", "runner.rs", "                if apart.is_none() {", "                if true {", 12),
+ ("setup: an agent's name is compared", "log.rs", "            agent: device.agent.clone(),", "            agent: None,", 12),
+ ("setup: the household after another change says nothing", "runner.rs", "            Ok(state) if state.number == number => {", "            Ok(state) if state.number > 0 => {", 12),
+ ("setup: nothing is done while the two are apart", "runner.rs", "        self.brought = brought.is_ok() && self.apart.is_none();", "        self.brought = brought.is_ok();", 12),
+ ("setup: no word is taken of a ticket that is apart", "runner.rs", "            if apart.is_some_and(|(_, apart)| apart.tickets.contains_key(&name)) {", "            if false {", 12),
+ ("setup: an owner is told that they are apart", "runner.rs", "[log, apart, gateway, disk]", "[log, gateway, disk]", 12),
+ ("setup: no device is given more while they are apart", "gateway.rs", "                scope = phones.no_more(key, &scope);\n", "", 12),
+ ("setup: a device that is apart may use nothing", "gateway.rs", "            if phones.has(key) {\n                nothing(gateway, key).await?;\n            }\n        }\n", "        }\n", 12),
+ ("setup: a device that is apart is given nothing", "gateway.rs", "                if apart.devices.contains_key(key) {\n                    continue;\n                }\n", "", 12),
+ ("setup: a ticket that is apart is withdrawn", "gateway.rs", "            withdraw(gateway, ticket).await?;\n", "            let _ = ticket;\n", 12),
+ ("setup: no one is made more while they are apart", "gateway.rs", "        if apart.is_some() && makes_more(gateway, home).await? {", "        if false {", 12),
+ ("setup: all is said again once they agree", "gateway.rs", "        if apart.is_none() {\n            self.number = number;", "        if true {\n            self.number = number;", 12),
+ ("setup: a household cut short is none", "gateway.rs", "    (listed.len() == count).then_some(listed)", "    Some(listed).filter(|_| count < 1000)", 12),
 ]
 only = sys.argv[1:]
 bad = []

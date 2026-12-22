@@ -20,6 +20,7 @@ use kuri_link::{
     TicketState, Value,
 };
 use kuri_pub::access;
+use kuri_pub_setup::apart::Apart;
 use kuri_pub_setup::forgets::Forgets;
 use kuri_pub_setup::gateway::{
     self, AtGateway, Command, Control, ControlError, Phones, Socket, Stands, issue, stands,
@@ -44,6 +45,8 @@ struct Setup {
     home: Home,
     at: AtGateway,
     number: u64,
+    /// What kuri-dot has otherwise, if it may.
+    apart: Option<Apart>,
 }
 
 impl Setup {
@@ -65,6 +68,7 @@ impl Setup {
                 &self.home,
                 &self.services,
                 &forgets,
+                self.apart.as_ref(),
             )
             .await?;
         Ok(astray.into_iter().collect())
@@ -125,6 +129,7 @@ async fn the_gateway_does() {
         home: Home::default(),
         at: AtGateway::default(),
         number: 0,
+        apart: None,
     };
     assert_eq!(stands(&setup.socket).await.unwrap(), Stands::ByHand);
 
@@ -145,13 +150,41 @@ async fn the_gateway_does() {
     assert!(setup.change().await.is_empty());
     assert!(setup.may_use(&key).await.contains("pub-drive/list"));
 
+    // Kuri-dot may have others than setup has: no one is given more, and what
+    // is not in both may use nothing. Ana is an owner there still, and so the
+    // household is said.
+    let had = setup.may_use(&key).await;
+    let more = node().await;
+    let anas_too = device("ana", Role::App);
+    setup.redeemed_by(&more, &anas_too).await;
+    let more = more.id().to_string();
+    setup.home.devices.insert(more.clone(), anas_too);
+    setup.apart = Some(Apart::default());
+    setup.change().await;
+    assert_eq!(setup.may_use(&key).await, had);
+    assert_eq!(setup.may_use(&more).await, "nothing");
+    let devices = BTreeMap::from([(key.clone(), "another's".to_owned())]);
+    let tickets = BTreeMap::new();
+    setup.apart = Some(Apart { devices, tickets });
+    setup.bring().await.unwrap();
+    assert_eq!(setup.may_use(&key).await, "nothing");
+    let number = setup.number;
+    assert_eq!(stands(&setup.socket).await.unwrap(), Stands::At(number));
+    assert_eq!(setup.at.number(), number - 1);
+    setup.apart = None;
+    setup.bring().await.unwrap();
+    assert_eq!(setup.may_use(&key).await, had);
+    assert_eq!(setup.may_use(&more).await, had);
+    setup.home.devices.remove(&more);
+    setup.change().await;
+
     // Started again, the gateway serves no device until it is given the
     // household, the same number again included.
     drop(program);
     let _program = programs::gateway(&dir);
-    assert_eq!(stands(&setup.socket).await.unwrap(), Stands::Held(2));
+    assert_eq!(stands(&setup.socket).await.unwrap(), Stands::Held(4));
     setup.bring().await.unwrap();
-    assert_eq!(stands(&setup.socket).await.unwrap(), Stands::At(2));
+    assert_eq!(stands(&setup.socket).await.unwrap(), Stands::At(4));
 
     // The setup page's key is good at the page's own origin, which the
     // gateway says beside its role; an agent's names whom it acts for.
@@ -344,7 +377,7 @@ fn what_counts(line: &str, answer: Result<String, String>) -> String {
         }
     };
     match line.split(' ').next().unwrap() {
-        "household" if line == "household" => answer.lines().next().unwrap().to_owned(),
+        "household" if line == "household" => answer,
         "ticket" => answer,
         "status" => {
             // The apps, and which back end has each; what is paired.
@@ -501,6 +534,8 @@ async fn the_model_answers() {
         "household".into(),
         pair("ana"),
         "ticket T10".into(),
+        "household set 6 ana=owner bo=removed cy=adult".into(),
+        "household".into(),
     ];
     for ask in asks.drain(..) {
         both.ask(&ask).await;

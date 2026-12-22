@@ -345,6 +345,24 @@ A name once used is never given again: kuri-dot refuses it, and the
 gateway refuses it as well. So a new person can never inherit what an old
 one left behind.
 
+**Two programs work the household out from the one log**, kuri-dot and setup.
+Most of all they both work out which devices are left after a change that
+names none, such as a person's removal. So after each change it writes or
+reads, and at every start, setup asks kuri-dot for the household as it has it
+at the same number, and compares the devices and the tickets: whose each is,
+its role, and an agent's name. Which of the two is wrong it cannot know. So
+as long as they differ, or kuri-dot does not say:
+- no one is given anything more, neither what a device may use nor what the
+  gateway's claims say of a person;
+- a device or a ticket that is not the same in both may use nothing, or is
+  withdrawn;
+- what was taken from someone is still taken, everywhere;
+- no change is shown as done, no service is asked to `forget`, and none is
+  started or stopped.
+
+Setup says on its page and in its own log which devices those are, and asks
+again until they agree.
+
 A name is 1 to 64 of `a-z`, `0-9` and `-`, and does not begin with `-`.
 Setup writes no change that calls anyone or anything otherwise. And every
 name, key, app and address that goes into a command for the gateway has to be
@@ -727,13 +745,16 @@ for an owner who has lost every device.
 
 ### What it needs of the others
 
-- **kuri-dot**, on the app `dot`, both methods for the service `setup`
+- **kuri-dot**, on the app `dot`, its methods for the service `setup`
   alone:
   - `household.read {after}` answers `{newest, entries}`, the entries
     after a number, `{number, change}`, oldest first and as many as fit;
   - `household.write {after, change}` answers `{number}`. After a number
     that is no longer the newest it refuses with `moved`, unless the same
-    change is what was written there.
+    change is what was written there;
+  - `household.state` answers `{number, household}`, the household after the
+    newest change. Setup reads its `devices` and `tickets`: by key and by
+    name, each with its `person`, its `role`, and for an agent `agent`.
 
   Setup reads every change kuri-dot can write, and stops at one it does not
   know. It has a method for each but two. `set_account` is a text that kuri-dot

@@ -36,6 +36,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
+use crate::apart::Apart;
 use crate::catalog::Catalog;
 use crate::files::Files;
 use crate::forgets::Forget;
@@ -329,6 +330,7 @@ struct Look {
 #[derive(Default)]
 struct Troubles {
     log: Option<String>,
+    apart: Option<String>,
     gateway: Option<String>,
     disk: Option<String>,
 }
@@ -349,6 +351,12 @@ pub struct Runner<L, G, S, D> {
     /// since setup started, and not found otherwise since.
     brought: bool,
     astray: BTreeSet<String>,
+    /// The last change after which kuri-dot was found to have the same devices
+    /// as setup.
+    agreed: u64,
+    /// Another one, after which it was not, and what was apart.
+    apart: Option<(u64, Apart)>,
+    compare: Again,
     follow: Again,
     look: Instant,
     look_for_devices: Instant,
@@ -401,6 +409,9 @@ where
             at_end: false,
             brought: false,
             astray: BTreeSet::new(),
+            agreed: 0,
+            apart: None,
+            compare: Again::now(LOG_WAIT),
             follow: Again::now(LOG_WAIT),
             look: now,
             look_for_devices: now,
@@ -550,16 +561,61 @@ where
         self.look = Instant::now() + LOOK;
     }
 
-    /// Brings the gateway to the newest change, unless it is there.
+    /// Asks kuri-dot whether it has the same devices as setup after the newest
+    /// change, if that was not found yet and it is time to. Whether there is
+    /// anything new to tell the gateway.
+    async fn compare(&mut self) -> bool {
+        let number = self.kept.number();
+        if self.agreed == number {
+            return true;
+        }
+        let asked = self.apart.as_ref().is_some_and(|(at, _)| *at == number);
+        if asked && !self.compare.due() {
+            return false;
+        }
+        let (apart, why) = match self.log.state().await {
+            Ok(state) if state.number == number => {
+                let apart = Apart::between(&self.kept.home, &state.household);
+                if apart.is_none() {
+                    self.agreed = number;
+                    self.apart = None;
+                    self.troubles.apart = None;
+                    self.compare = Again::now(LOG_WAIT);
+                    return true;
+                }
+                let why = apart.to_string();
+                (apart, why)
+            }
+            // Not only setup writes it, or it was lost.
+            Ok(state) => {
+                let at = state.number;
+                let why = format!("the household's log stands at change {at}, not at {number}");
+                (Apart::default(), why)
+            }
+            Err(e) => (Apart::default(), e.to_string()),
+        };
+        self.apart = Some((number, apart));
+        self.troubles.apart = Some(why);
+        self.compare.failed();
+        true
+    }
+
+    /// Brings the gateway to the newest change, unless it is there. As long as
+    /// kuri-dot is not known to have the same devices, no one is given
+    /// anything by that.
     async fn bring(&mut self) {
         if !self.at_end || self.kept.number() == 0 || (self.brought && self.kept.stands()) {
             return;
         }
+        if !self.compare().await {
+            return;
+        }
         let serving = self.catalog.serving(&self.kept.home.services);
         let before = self.kept.gateway.clone();
-        let brought = self.kept.bring(&self.gateway, &serving).await;
+        let apart = self.apart.as_ref().map(|(_, apart)| apart);
+        let brought = self.kept.bring(&self.gateway, &serving, apart).await;
         self.saved &= self.kept.gateway == before;
-        self.brought = brought.is_ok();
+        self.brought = brought.is_ok() && self.apart.is_none();
         match brought {
             Ok(astray) => {
                 self.astray = astray;
@@ -582,6 +638,11 @@ where
             return false;
         }
         for (name, ticket) in self.kept.home.tickets.clone() {
+            // Of one that kuri-dot does not have, it takes no word.
+            let apart = self.apart.as_ref();
+            if apart.is_some_and(|(_, apart)| apart.tickets.contains_key(&name)) {
+                continue;
+            }
             let changes = match gateway::ticket(&self.gateway, &name).await {
                 Ok(TicketState::Live | TicketState::Redeeming) => continue,
                 Ok(TicketState::Gone) => Ok(vec![Change::WithdrawTicket { ticket: name }]),
@@ -743,8 +804,13 @@ where
             let why = asked.and_then(|asked| asked.why.get(&forget.person).cloned());
             (forget, why)
         });
-        let Troubles { log, gateway, disk } = &self.troubles;
-        let troubles: Vec<&str> = [log, gateway, disk]
+        let Troubles {
+            log,
+            apart,
+            gateway,
+            disk,
+        } = &self.troubles;
+        let troubles: Vec<&str> = [log, apart, gateway, disk]
             .into_iter()
             .filter_map(Option::as_deref)
             .collect();

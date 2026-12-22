@@ -172,13 +172,18 @@ impl Gateway {
         match words.as_slice() {
             ["household"] => {
                 let count = self.members.len();
-                Ok(match (self.number, self.held) {
+                let mut answer = match (self.number, self.held) {
                     (None, _) => format!("household by hand ({count}):\n"),
                     (Some(n), false) => format!("household from setup at {n} ({count}):\n"),
                     (Some(n), true) => format!(
                         "household from setup at {n}, held until setup gives it again ({count}):\n"
                     ),
-                })
+                };
+                for (name, what) in &self.members {
+                    let article = if what == "minor" { "a" } else { "an" };
+                    answer += &format!("  {name}, {article} {what}\n");
+                }
+                Ok(answer)
             }
             ["household", "set", number, given @ ..] => {
                 self.set(number.parse().map_err(|_| "not a number")?, given)?;
