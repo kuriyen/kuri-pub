@@ -503,13 +503,16 @@ async fn a_patch_needs_a_published_base_and_a_record_that_agrees(mode: Mode) {
         .unwrap_err();
     assert_eq!(e.code, Code::BadManifest, "{e}");
 
-    // The record must read as one.
+    // The record must read as one. That is said before what is missing, so
+    // that no one uploads a file for a version that is refused all the same.
     let junk = h.put(b"not a record").await;
-    let e = h
-        .publish(&patched("1.0+p1", &base, &junk, &source))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, Code::BadManifest, "{e}");
+    for source in [&source, &Digest::sha256(b"nowhere")] {
+        let e = h
+            .publish(&patched("1.0+p1", &base, &junk, source))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, Code::BadManifest, "{e}");
+    }
 
     // A type not defined is refused.
     let v = map(&[(
