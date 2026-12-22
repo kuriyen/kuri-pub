@@ -27,15 +27,28 @@ async fn main() {
 
 #[cfg(unix)]
 async fn run() -> Result<(), String> {
+    use kuri_pub_tinker::config::{Config, Conversations};
+    use kuri_pub_tinker::links::Links;
+    use kuri_pub_tinker::service::{Assistants, Bridge};
+
     let mut args = std::env::args_os().skip(1);
     let (Some(config), None) = (args.next(), args.next()) else {
         return Err("usage: kuri-pub-tinker CONFIG".into());
     };
-    let config = kuri_pub_tinker::config::Config::read(std::path::Path::new(&config))?;
-    for (person, host) in &config.hosts {
-        eprintln!("{person}'s assistant: {}", host.at.display());
-    }
-    let bridge = kuri_pub_tinker::service::Bridge::new(config.hosts);
+    let config = Config::read(std::path::Path::new(&config))?;
+    let assistants = match config.conversations {
+        Conversations::Linked(asking) => {
+            eprintln!("assistants are linked at {}", asking.at.display());
+            Assistants::Linked(Links::open(asking, &config.state)?.into())
+        }
+        Conversations::Written(hosts) => {
+            for (person, host) in &hosts {
+                eprintln!("{person}'s assistant: {}", host.at.display());
+            }
+            Assistants::Written(hosts)
+        }
+    };
+    let bridge = Bridge::new(assistants);
     let serve = |node: kuri_link::NodeBuilder| node.serve(kuri_pub::tinker::APP, bridge);
     kuri_pub_client::resident::run_alone(&config.state, serve).await
 }

@@ -5,331 +5,14 @@
 
 #![cfg(unix)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+mod home;
+
 use std::time::Duration;
 
-use kuri_link::{
-    AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode, Node,
-    NodeKey, Origin, PeerId, Relays, Value,
-};
-use kuri_pub::tinker::{
-    ANSWER, APP, AnswerArgs, Event, FOLLOW, FollowArgs, Item, Items, MAX_TEXT, SAY, STOP, Said,
-    SayArgs, StopArgs, Welcome,
-};
-use kuri_pub::{Code, Fault};
-use kuri_pub_tinker::host::Host;
-use kuri_pub_tinker::service::{Bridge, FOLLOWERS};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::broadcast;
-
-const PATIENCE: Duration = Duration::from_secs(20);
-
-fn text(s: &str) -> Value {
-    Value::Text(s.into())
-}
-
-/// The claims of a person's device.
-fn device(person: &str, role: &str, owner: bool) -> Value {
-    Value::Map(vec![
-        (text("person"), text(person)),
-        (text("role"), text(role)),
-        (text("household"), Value::Bool(true)),
-        (text("owner"), Value::Bool(owner)),
-    ])
-}
-
-struct Known(HashMap<PeerId, Value>);
-
-impl Authorizer for Known {
-    fn authorize<'a>(&'a self, req: AuthRequest<'a>) -> BoxFuture<'a, Result<Caller, Denied>> {
-        let claims = self.0.get(&req.peer).cloned();
-        Box::pin(async move {
-            Ok(Caller {
-                origin: Origin::Peer(req.peer),
-                claims: claims.ok_or_else(|| Denied("a stranger".into()))?,
-            })
-        })
-    }
-}
-
-/// Stands in for the assistant's program: it says `welcome` and the lines
-/// `kept`, then each line sent to `news`, and answers what it is asked by
-/// `answers`, or with silence.
-#[derive(Clone)]
-struct Assistant {
-    account: &'static str,
-    welcome: &'static str,
-    /// What it says instead to one who asks for what came since, when it
-    /// no longer keeps all of that: a welcome, and the first line it has.
-    gone: Option<(&'static str, &'static str)>,
-    /// How long it stops in the middle of a line.
-    pause: Duration,
-    kept: Arc<Mutex<Vec<String>>>,
-    news: broadcast::Sender<String>,
-    answers: Arc<Mutex<HashMap<&'static str, String>>>,
-    /// Every line a program wrote to it.
-    heard: Arc<Mutex<Vec<String>>>,
-}
-
-impl Assistant {
-    fn new(account: &'static str) -> Assistant {
-        Assistant {
-            account,
-            welcome: r#""log":"L1","last":2,"missed":0"#,
-            gone: None,
-            pause: Duration::from_millis(20),
-            kept: Arc::default(),
-            news: broadcast::channel(64).0,
-            answers: Arc::default(),
-            heard: Arc::default(),
-        }
-    }
-
-    /// Answers at `at` until the test ends.
-    fn at(self, at: &Path) -> Assistant {
-        let listener = UnixListener::bind(at).unwrap();
-        let host = self.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(host.clone().meet(stream));
-            }
-        });
-        self
-    }
-
-    async fn meet(self, stream: UnixStream) {
-        let (from, mut to) = stream.into_split();
-        let mut lines = BufReader::new(from).lines();
-        let Ok(Some(first)) = lines.next_line().await else {
-            return;
-        };
-        self.heard.lock().unwrap().push(first.clone());
-        let mut news = self.news.subscribe();
-        let mut kept = self.kept.lock().unwrap().clone();
-        let mut welcome = self.welcome;
-        if let Some((gone, line)) = self.gone.filter(|_| first.contains("since")) {
-            (welcome, kept) = (gone, vec![line.into()]);
-        }
-        let welcome = format!(
-            r#"{{"result":"welcome","v":1,"host":"stand-in","app":"pub","account":"{}",{welcome}}}"#,
-            self.account
-        );
-        let _ = to.write_all(format!("{welcome}\n").as_bytes()).await;
-        if first.contains("follow") {
-            for line in kept {
-                let _ = to.write_all(format!("{line}\n").as_bytes()).await;
-            }
-            while let Ok(line) = news.recv().await {
-                // In two halves, as a socket may hand any line over.
-                let (a, b) = line.split_at(line.len() / 2);
-                let _ = to.write_all(a.as_bytes()).await;
-                tokio::time::sleep(self.pause).await;
-                if to.write_all(format!("{b}\n").as_bytes()).await.is_err() {
-                    return;
-                }
-            }
-            return;
-        }
-        while let Ok(Some(ask)) = lines.next_line().await {
-            self.heard.lock().unwrap().push(ask.clone());
-            let answers = self.answers.lock().unwrap().clone();
-            let answer = answers.iter().find(|(asked, _)| ask.contains(*asked));
-            match answer {
-                Some((_, answer)) if answer.is_empty() => return,
-                Some((_, answer)) => {
-                    let _ = to.write_all(format!("{answer}\n").as_bytes()).await;
-                }
-                None => std::future::pending().await,
-            }
-        }
-    }
-
-    fn answer(&self, asked: &'static str, answer: &str) {
-        self.answers.lock().unwrap().insert(asked, answer.into());
-    }
-
-    fn heard(&self) -> String {
-        self.heard.lock().unwrap().join("\n")
-    }
-}
-
-struct Home {
-    dir: tempfile::TempDir,
-    node: Node,
-    keys: HashMap<&'static str, NodeKey>,
-    nodes: Vec<Node>,
-}
-
-/// The devices of a home: ana and bo own it, cy lives there.
-fn devices() -> Vec<(&'static str, Value)> {
-    vec![
-        ("ana's app", device("ana", "app", true)),
-        ("ana's setup page", device("ana", "setup", true)),
-        ("ana's page", device("ana", "page", true)),
-        ("ana's preview", device("ana", "preview", true)),
-        ("bo's app", device("bo", "app", true)),
-        ("cy's app", device("cy", "app", false)),
-        ("dee's app", device("dee", "app", true)),
-        (
-            "no one's app",
-            Value::Map(vec![(text("role"), text("app"))]),
-        ),
-        (
-            "ana's agent",
-            Value::Map(vec![
-                (text("agent"), text("tinker")),
-                (text("for"), text("ana")),
-                (text("role"), text("agent")),
-            ]),
-        ),
-        (
-            "a service",
-            Value::Map(vec![
-                (text("service"), text("setup")),
-                (text("role"), text("service")),
-            ]),
-        ),
-    ]
-}
-
-fn socket(dir: &Path, person: &str) -> PathBuf {
-    dir.join(format!("{person}.sock"))
-}
-
-impl Home {
-    /// A bridge with a conversation each for ana, bo and cy, whose `follow`
-    /// lasts `lasts`.
-    async fn new(lasts: Duration, still: Duration) -> Home {
-        let dir = tempfile::tempdir().unwrap();
-        let hosts = ["ana", "bo", "cy"].map(|person| {
-            let host = Host {
-                at: socket(dir.path(), person),
-                app: "pub".into(),
-                account: person.into(),
-            };
-            (person.to_owned(), host)
-        });
-        let bridge = Bridge::with_times(BTreeMap::from(hosts), lasts, still);
-        let devices = devices();
-        let keys = devices.iter().map(|(name, _)| (*name, NodeKey::generate()));
-        let keys: HashMap<&str, NodeKey> = keys.collect();
-        let known = devices
-            .into_iter()
-            .map(|(name, claims)| (keys[name].public(), claims));
-        let node = Node::builder()
-            .relays(Relays::None)
-            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .authorizer(Known(known.collect()))
-            .serve(APP, bridge)
-            .bind()
-            .await
-            .unwrap();
-        Home {
-            dir,
-            node,
-            keys,
-            nodes: Vec::new(),
-        }
-    }
-
-    async fn client(&mut self, device: &str) -> Client {
-        let own = Node::builder()
-            .secret_key(self.keys[device].clone())
-            .relays(Relays::None)
-            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .bind()
-            .await
-            .unwrap();
-        let client = own.connect(self.node.bound_addr(), APP).await.unwrap();
-        self.nodes.push(own);
-        client
-    }
-
-    fn assistant(&self, person: &'static str) -> Assistant {
-        Assistant::new(person).at(&socket(self.dir.path(), person))
-    }
-}
-
-/// The code of a refusal.
-fn code(e: CallError) -> Code {
-    match e {
-        CallError::Fault(f) if f.code == FaultCode::App => Fault::parse(&f.message).code,
-        other => panic!("{other:?}"),
-    }
-}
-
-async fn say(client: &Client, words: &str) -> Result<Said, Code> {
-    let args = SayArgs { text: words.into() };
-    let said = tokio::time::timeout(PATIENCE, client.call_typed(SAY, &args));
-    said.await.expect("an answer in time").map_err(code)
-}
-
-async fn answer(client: &Client, log: &str, question: &str, allow: bool) -> Result<(), Code> {
-    let (log, question) = (log.into(), question.into());
-    let args = AnswerArgs {
-        log,
-        question,
-        allow,
-    };
-    client.call_typed(ANSWER, &args).await.map_err(code)
-}
-
-async fn stop(client: &Client, log: &str, turn: &str) -> Result<(), Code> {
-    let (log, turn) = (log.into(), turn.into());
-    let args = StopArgs { log, turn };
-    client.call_typed(STOP, &args).await.map_err(code)
-}
-
-/// A `follow`, read item by item.
-struct Reader {
-    io: kuri_link::Duplex,
-    items: Items,
-}
-
-async fn follow(client: &Client, after: FollowArgs) -> Result<Reader, Code> {
-    let args = Value::serialized(&after).unwrap();
-    let opened = tokio::time::timeout(PATIENCE, client.open(FOLLOW, args)).await;
-    match opened.expect("an answer in time") {
-        Ok(io) => Ok(Reader {
-            io,
-            items: Items::new(),
-        }),
-        Err(e) => Err(code(e)),
-    }
-}
-
-impl Reader {
-    /// The next item, or `None` at the end.
-    async fn next(&mut self) -> Option<Item> {
-        let mut buf = [0; 4096];
-        loop {
-            if let Some(value) = self.items.take_item().unwrap() {
-                return Some(Item::read(&value).unwrap().expect("a known item"));
-            }
-            let read = tokio::time::timeout(PATIENCE, self.io.recv.read(&mut buf)).await;
-            let n = read.expect("something in time").unwrap();
-            if n == 0 {
-                assert!(!self.items.is_partial(), "it ends between items");
-                return None;
-            }
-            self.items.push(&buf[..n]);
-        }
-    }
-
-    async fn event(&mut self) -> Event {
-        loop {
-            match self.next().await {
-                Some(Item::Event(event)) => return event,
-                Some(_) => {}
-                None => panic!("it ended"),
-            }
-        }
-    }
-}
+use home::{Assistant, Home, PATIENCE, answer, follow, say, socket, stop};
+use kuri_pub::Code;
+use kuri_pub::tinker::{FollowArgs, Item, MAX_TEXT, SAY, Said, SayArgs, Welcome};
+use kuri_pub_tinker::service::FOLLOWERS;
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -362,7 +45,7 @@ async fn a_conversation_is_its_own_persons_on_an_owners_app_or_setup_page() {
         ("dee's app", Code::NotLinked),
         ("no one's app", Code::NoPerson),
         ("ana's agent", Code::NoPerson),
-        ("a service", Code::NoPerson),
+        ("setup", Code::NoPerson),
     ] {
         let client = home.client(device).await;
         assert_eq!(say(&client, "hello").await, Err(why.clone()), "{device}");
@@ -389,6 +72,7 @@ async fn a_reader_sees_what_was_and_what_happens_and_goes_on_from_there() {
         log: "L1".into(),
         last: 2,
         missed: 0,
+        account: Some("ana".into()),
     };
     assert_eq!(reader.next().await, Some(Item::Welcome(welcome)));
     let first = reader.event().await;
@@ -450,6 +134,7 @@ async fn a_reader_who_missed_something_is_told_everything_again() {
         log: "L1".into(),
         last: 120,
         missed: 87,
+        account: Some("ana".into()),
     };
     assert_eq!(reader.next().await, Some(Item::Welcome(welcome)));
     let waits = reader.event().await;

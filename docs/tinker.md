@@ -2,14 +2,14 @@
 
 A home's assistant, Tinker, is a program of its own and no part of this repository. It keeps a conversation with one person, changes apps when they ask (builder.md), and runs on a machine of the home. A phone or a browser cannot reach it there. The bridge, `kuri-pub-tinker`, is the program that lets them: it serves the conversation as the Kuri Link app `pub-tinker`.
 
-**The bridge keeps nothing.** The conversation is the assistant's, and so is what may be done without asking. The bridge says whose conversation a device may reach, and carries it.
+**The bridge keeps no word of it.** The conversation is the assistant's, and so is what may be done without asking. The bridge keeps which account's assistant is whose ("Linking"), says whose conversation a device may reach, and carries it.
 
 ## Who reaches which conversation
 
 - **Their own, and no other.** Whose a device is, the home's gateway says in its claims. No argument names a person or a conversation, so none can name someone else's.
 - **An owner.** The assistant works with its person's files and logins, and what it says may be anything it read.
-- **In the native app or on the setup page.** Never in a page the assistant can change, the preview included: code it wrote could otherwise give it orders in the person's name, or read what it says. All four methods are owner methods (setup.md, "Kinds of method").
-- **For at most a minute after they no longer may.** Who asks is known when a stream is opened, so `follow` ends by itself after 60 seconds, and the device opens the next one from where it was. A person removed, or made an owner no longer, gets no next one.
+- **In the native app or on the setup page.** Never in a page the assistant can change, the preview included: code it wrote could otherwise give it orders in the person's name, or read what it says. All of a person's methods are owner methods (setup.md, "Kinds of method").
+- **For at most a minute after they no longer may.** Who asks is known when a stream is opened, so `follow` ends by itself after 60 seconds, and the device opens the next one from where it was. A person removed, or made an owner no longer, gets no next one, and their link is forgotten.
 
 ## The methods
 
@@ -21,10 +21,14 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | `call say` | `{text}` | `{message, turn?, ahead?}`: the person's words, at most 32 KiB. `turn` when the assistant works on them now, `ahead` when they wait behind that many others |
 | `call answer` | `{log, question, allow: bool}` | whether the assistant may do what it asked about |
 | `call stop` | `{log, turn}` | ends the turn that runs; the event `ended` says when it is over |
+| `call link` | `{}` | asks for the person's assistant, and says how that stands ("Linking") |
+| `call linking` | `{}` | how that question stands |
+| `call stop_linking` | `{}` | takes it back if it waits still, and says how it stands then |
+| `call forget` | `{person, number}` | setup's, and no device's (setup.md): drops the person's link and the question they asked |
 
 `follow` answers with a CBOR sequence (RFC 8742) of maps of one key, at most 64 KiB each:
 
-- `{welcome: {log, last, missed}}`, first. `log` names the numbering of the events; events up to `last` are history, and after it news.
+- `{welcome: {log, last, missed, account?}}`, first. `log` names the numbering of the events; events up to `last` are history, and after it news. `account` is the name of the account whose assistant this is, to show it.
 - `{event: {n, at, kind, …}}`: something happened. `n` rises by one, `at` is in milliseconds since 1970-01-01 UTC.
 - `{still: true}`: nothing did for 15 seconds, and the stream is not broken.
 
@@ -44,7 +48,7 @@ What comes then, and to a reader without `log` and `since`, is everything that i
 | `refused` | `turn`, `tool`, `detail`, `why` | it was refused this without the person being asked, by its own checks or a rule, and goes on without it |
 | `answered` | `question`, `answer` | the question waits no longer: `allow`, `deny`, or `gone` when its turn ended first or the assistant took it back |
 | `ended` | `turn`, `how`, `text`, `why?` | the turn is over: `done`, `stopped` or `failed` |
-| `down` | `error`, `why` | the conversation stopped running |
+| `down` | `error`, `why` | the conversation stopped running; with `not_linked`, the link was taken back, and the messages that waited are dropped |
 | `up` | | it runs again |
 | `notice` | `text` | something the person should know, from the assistant's program and not from the assistant |
 
@@ -52,11 +56,33 @@ An event with `cut: true` holds only the beginning of a text. **When a question 
 
 A text the assistant or anyone else wrote is shown as text. It is never run, and never becomes a link by itself.
 
+## Linking
+
+An owner has an assistant here once the account it belongs to agreed. They ask on the setup page or in the native app, and answer in the app of their account. Nothing served here can give that answer: not the setup page, and not a page the assistant changed.
+
+`link`, `linking` and `stop_linking` answer alike, with how the last question stands:
+
+| `state` | Says | |
+|---|---|---|
+| `none` | | nobody was asked, or the question was taken back, or the bridge began anew since |
+| `asked` | `until`, `in`, perhaps `open` | it waits, until that many milliseconds since 1970-01-01 UTC, for an answer in the app called `in`; `open` is the `https` address where that app shows it |
+| `linked` | `account` | they agreed: `follow` has the conversation now |
+| `ended` | `how`, `why` | it is over without that; `why` is a sentence for the person |
+
+`how` is `refused`, `expired`, `taken` when the account's assistant is another person's here, `no_assistant` when the account has none, `unreachable` when nobody could be asked, and else `failed`. A reader takes a `state` or a `how` it does not know as one more way of not being linked.
+
+- **The question is the bridge's to hold.** Who answers on the phone they asked with leaves the page to do so, and its connection ends. So a question outlasts the page, and is over when it is answered, when it lapses, or with `stop_linking`. A page that comes back asks `linking`. While it shows a question it asks every few seconds.
+- **`link` asks nobody twice.** While a question of that person waits, it answers with that one, from whichever of their devices.
+- **An account is one person's.** One that agrees to be another's is theirs from then on, and the first has none.
+- **`linked` is of the past.** An account can take its assistant back at any time: `follow` then answers `not_linked`, and the page offers to link again. A page asks `linking` once when it learns of that, to show a question that waits, and does not take `linked` for a reason to follow again at once.
+
+A bridge whose conversations are written in its configuration has none of the three, and says there is no such method.
+
 ### Faults
 
 As in contract.md §4:
 - `no_person`: the device is no one's, or it is no device. `read_only`: its person is no owner, or it is a page.
-- `not_linked`: this person has no assistant here. `no_conversation`: it has one, which does not run now, and may come back.
+- `not_linked`: this person has no assistant here, or no longer. `no_conversation`: they have one, or may have, and its program does not run now. It may come back, and the link stands.
 - `busy`: too many messages wait, or eight devices follow already. `not_found`: that question or turn is over.
 - `bad_name`: the message says nothing. `too_large`: it is over 32 KiB.
 - `storage`: the assistant's program did not answer as it should. After a `say`, look at the conversation before saying it again: it may have been taken.
@@ -70,15 +96,26 @@ kuri-pub-tinker CONFIG
 It runs on the machine the assistant runs on, as the same user, since the assistant's program answers only that user, on a socket in a directory nobody else may enter (mode 700). CONFIG is a TOML file:
 
 ```toml
-state = "/var/lib/kuri-pub-tinker"            # its key, and where the gateway is
+state = "/var/lib/kuri-pub-tinker"      # its key, where the gateway is, and the links
 
-[[conversation]]
-person = "ana"                                # as the household names them
-account = "ana"                               # whose assistant it is
-app = "pub"                                   # what the assistant knows this app as
-at = "/run/user/1000/tinker/pub.sock"         # where its program answers
+[linking]
+app = "pub"                             # what the assistant knows this app as
+at = "/run/user/1000/tinker/pub/id"     # the directory of its program's sockets
+answered_in = "home"                    # what the app is called in which people answer
 ```
 
-One conversation is one person's, and one socket one conversation's. The program at the socket says whose assistant it is; unless that is `account`, the bridge shows its conversation to no one.
+It names no person: each owner links their own. In the directory are `link.sock`, where links are asked for, and for each account that is linked one named by its number, such as `17.sock`. The program there says which account it is for; unless that is the one the person linked, the bridge shows its conversation to no one. Which is whose, the bridge keeps in `state` as `links.json`.
+
+An assistant's program that was started for one account gives no links. Its conversation is written down instead, in place of `[linking]`, one for each person:
+
+```toml
+[[conversation]]
+person = "ana"                          # as the household names them
+account = "ana"                         # whose assistant it is
+app = "pub"
+at = "/run/user/1000/tinker/pub.sock"   # where its program answers
+```
+
+One conversation is one person's, and one socket one conversation's. Again the program at the socket says whose assistant it is, by the account's name.
 
 The first time, leave a ticket from the gateway's `pair back-end` in `state` as `gateway.ticket`. It calls nothing through the gateway, so it needs no other pairing.

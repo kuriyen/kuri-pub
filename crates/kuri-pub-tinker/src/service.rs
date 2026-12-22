@@ -9,21 +9,24 @@
 //! one that spoke here would let that code give it orders.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
+use kuri_pub::access::{self, Method};
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::tinker::{
-    self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, MAX_TEXT, STILL_SECS, SayArgs, StopArgs,
-    Welcome,
+    self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, LinkArgs, MAX_TEXT, STILL_SECS, SayArgs,
+    StopArgs, Welcome,
 };
-use kuri_pub::{Code, Fault, access};
+use kuri_pub::{Code, Fault};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::host::{Events, Host};
+use crate::links::Links;
 
 /// How many may follow one conversation at once: a person's devices, with
 /// room for connections that broke and are not known to have.
@@ -33,19 +36,27 @@ pub const FOLLOWERS: usize = 8;
 /// a few letters.
 const MAX_NAME: usize = 256;
 
+/// The methods of a bridge whose people link their assistants.
+const LINKS: [&str; 3] = [tinker::LINK, tinker::LINKING, tinker::STOP_LINKING];
+
+/// Whose assistants there are.
+#[derive(Debug, Clone)]
+pub enum Assistants {
+    /// Those of the owners who linked theirs.
+    Linked(Arc<Links>),
+    /// These people's.
+    Written(BTreeMap<String, Host>),
+}
+
 /// The bridge.
 #[derive(Debug, Clone)]
 pub struct Bridge {
-    persons: Arc<BTreeMap<String, Conversation>>,
+    assistants: Assistants,
+    /// By person, the places to follow their conversation.
+    followers: Arc<Mutex<BTreeMap<String, Arc<Semaphore>>>>,
     /// How long one `follow` lasts, and how often a quiet one says so.
     lasts: Duration,
     still: Duration,
-}
-
-#[derive(Debug)]
-struct Conversation {
-    host: Host,
-    followers: Arc<Semaphore>,
 }
 
 fn read<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, Fault> {
@@ -70,27 +81,30 @@ fn encoded<T: serde::Serialize>(reply: &T) -> Result<Value, Fault> {
 
 impl Bridge {
     /// A bridge to each person's conversation.
-    pub fn new(hosts: BTreeMap<String, Host>) -> Bridge {
+    pub fn new(assistants: Assistants) -> Bridge {
         let secs = Duration::from_secs;
-        Bridge::with_times(hosts, secs(FOLLOW_SECS), secs(STILL_SECS))
+        Bridge::with_times(assistants, secs(FOLLOW_SECS), secs(STILL_SECS))
     }
 
     /// The same, whose `follow` lasts `lasts` and says every `still` that
     /// it is there.
-    pub fn with_times(hosts: BTreeMap<String, Host>, lasts: Duration, still: Duration) -> Bridge {
-        let persons = hosts.into_iter().map(|(person, host)| {
-            let followers = Arc::new(Semaphore::new(FOLLOWERS));
-            (person, Conversation { host, followers })
-        });
+    pub fn with_times(assistants: Assistants, lasts: Duration, still: Duration) -> Bridge {
         Bridge {
-            persons: Arc::new(persons.collect()),
+            assistants,
+            followers: Arc::default(),
             lasts,
             still,
         }
     }
 
-    /// The caller's own conversation.
-    fn conversation(&self, caller: &Caller) -> Result<&Conversation, Fault> {
+    /// Whether it answers `method` to a `call`.
+    fn answers(&self, method: &str) -> bool {
+        tinker::CALLS.contains(&method)
+            && (matches!(self.assistants, Assistants::Linked(_)) || !LINKS.contains(&method))
+    }
+
+    /// The person who asks, if the assistant is to hear them.
+    fn person(caller: &Caller) -> Result<Person, Fault> {
         let person = caller.person().ok_or_else(|| {
             Fault::new(
                 Code::NoPerson,
@@ -104,14 +118,48 @@ impl Bridge {
                 "the assistant speaks with an owner, in the app or on the setup page",
             ));
         }
-        self.persons.get(person.as_str()).ok_or_else(|| {
-            let why = format!("{person} has no assistant here");
-            Fault::new(Code::NotLinked, why)
-        })
+        Ok(person)
+    }
+
+    /// Where `person`'s own conversation is.
+    fn host(&self, person: &Person) -> Result<Host, Fault> {
+        let host = match &self.assistants {
+            Assistants::Linked(links) => links.host(person.as_str()),
+            Assistants::Written(hosts) => hosts.get(person.as_str()).cloned(),
+        };
+        host.ok_or_else(|| Fault::new(Code::NotLinked, format!("{person} has no assistant here")))
+    }
+
+    /// What setup asks: to keep nothing more of a person.
+    async fn forget(&self, caller: &Caller, args: Value) -> Result<Value, Fault> {
+        let method = Method::of(access::TINKER, FORGET);
+        let service = caller.service();
+        if !service.is_some_and(|s| method.is_some_and(|m| m.serves(s.as_str()))) {
+            let why = "only the home's setup asks this";
+            return Err(Fault::new(Code::ReadOnly, why));
+        }
+        let ForgetArgs { person, number } = read(FORGET, args)?;
+        if let Assistants::Linked(links) = &self.assistants {
+            links.forget(&person, number).await?;
+        }
+        Ok(Value::Null)
     }
 
     async fn answer(&self, caller: &Caller, method: &str, args: Value) -> Result<Value, Fault> {
-        let host = &self.conversation(caller)?.host;
+        if method == FORGET {
+            return self.forget(caller, args).await;
+        }
+        let person = Bridge::person(caller)?;
+        if let (Assistants::Linked(links), true) = (&self.assistants, LINKS.contains(&method)) {
+            let LinkArgs {} = read(method, args)?;
+            let person = person.as_str();
+            return encoded(&match method {
+                tinker::LINK => links.ask(person).await?,
+                tinker::LINKING => links.stands(person),
+                _ => links.take_back(person),
+            });
+        }
+        let host = self.host(&person)?;
         match method {
             tinker::SAY => {
                 let SayArgs { text } = read(method, args)?;
@@ -140,17 +188,27 @@ impl Bridge {
     }
 
     async fn follow(&self, caller: &Caller, args: Value) -> Result<Following, Fault> {
-        let conversation = self.conversation(caller)?;
+        let person = Bridge::person(caller)?;
+        let host = self.host(&person)?;
         let args: FollowArgs = read(tinker::FOLLOW, args)?;
         if let Some(log) = &args.log {
             short("log", log)?;
         }
-        let place = conversation.followers.clone().try_acquire_owned();
-        let place = place.map_err(|_| {
+        let places = {
+            let mut followers = self
+                .followers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let places = followers.entry(person.as_str().to_owned());
+            places
+                .or_insert_with(|| Arc::new(Semaphore::new(FOLLOWERS)))
+                .clone()
+        };
+        let place = places.try_acquire_owned().map_err(|_| {
             let why = format!("{FOLLOWERS} devices follow this conversation already");
             Fault::new(Code::Busy, why)
         })?;
-        let (welcome, events) = conversation.host.follow(&args).await?;
+        let (welcome, events) = host.follow(&args).await?;
         Ok(Following {
             welcome,
             events,
@@ -210,7 +268,7 @@ impl Service for Bridge {
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
-            if ![tinker::SAY, tinker::ANSWER, tinker::STOP].contains(&method.as_str()) {
+            if !self.answers(&method) {
                 return Err(AppError::NoSuchMethod(method));
             }
             // A task of its own: what the person said is handed over whole
@@ -240,8 +298,7 @@ impl Service for Bridge {
     }
 
     fn method_names(&self) -> Vec<String> {
-        [tinker::FOLLOW, tinker::SAY, tinker::ANSWER, tinker::STOP]
-            .map(str::to_owned)
-            .to_vec()
+        let calls = tinker::CALLS.into_iter().filter(|m| self.answers(m));
+        calls.chain([tinker::FOLLOW]).map(str::to_owned).collect()
     }
 }

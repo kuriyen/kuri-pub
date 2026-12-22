@@ -11,7 +11,7 @@
 
 use ciborium::Value;
 
-use crate::{build, drive, library, methods, preview, tinker};
+use crate::{build, drive, forget, library, methods, preview, tinker};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -126,12 +126,17 @@ pub const PREVIEW: &[Method] = &[method(preview::LOOK, Read, &[])];
 
 /// The assistant's bridge's methods, of the app [`tinker::APP`]. What it is
 /// told it does as its person, and what it says may be anything it read: so
-/// all four are an owner's, and none is any page's the assistant can change.
+/// all of a person's are an owner's, and none is any page's the assistant can
+/// change.
 pub const TINKER: &[Method] = &[
     method(tinker::FOLLOW, Owner, &[]),
     method(tinker::SAY, Owner, &[]),
     method(tinker::ANSWER, Owner, &[]),
     method(tinker::STOP, Owner, &[]),
+    method(tinker::LINK, Owner, &[]),
+    method(tinker::LINKING, Owner, &[]),
+    method(tinker::STOP_LINKING, Owner, &[]),
+    method(forget::FORGET, Service, &[SETUP]),
 ];
 
 /// Whether `claims`, those of a person's device, say the person is an owner
@@ -194,11 +199,7 @@ mod tests {
             (DRIVE, &drive::CALLS, &drive::OPENS),
             (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
             (PREVIEW, &[preview::LOOK], &[]),
-            (
-                TINKER,
-                &[tinker::SAY, tinker::ANSWER, tinker::STOP],
-                &[tinker::FOLLOW],
-            ),
+            (TINKER, &tinker::CALLS, &[tinker::FOLLOW]),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -223,7 +224,11 @@ mod tests {
             assert_eq!((method.kind, method.services), (Agent, &[][..]));
         }
         for method in TINKER {
-            assert_eq!((method.kind, method.services), (Owner, &[][..]));
+            let whose = match method.name {
+                forget::FORGET => (Service, &[SETUP][..]),
+                _ => (Owner, &[][..]),
+            };
+            assert_eq!((method.kind, method.services), whose);
         }
         // The builder makes candidates and moves nothing.
         for name in ["publish", "set_channel", "deliver"] {

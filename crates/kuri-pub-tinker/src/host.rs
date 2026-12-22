@@ -4,10 +4,11 @@
 //! A connection is for one thing: `follow`, on which the host writes an
 //! event a line, or `send`, on which it answers one request. The host says
 //! first whose conversation it keeps, and is not spoken with further unless
-//! that is the one the configuration names.
+//! that is the one it was opened for. A third kind, `link`, is a question for
+//! a person, and lasts until they answer it ([`Question`]).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kuri_link::Value;
@@ -29,7 +30,7 @@ const MAX_LINE: usize = 256 * 1024;
 const MAX_ASIDE: usize = 4 * 1024;
 
 /// How long the host may take to answer. It answers from its own memory.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// One person's conversation, and where its program answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +40,36 @@ pub struct Host {
     /// What it knows this app as.
     pub app: String,
     /// Whose assistant it is.
-    pub account: String,
+    pub whose: Whose,
+}
+
+/// Whose assistant a host is to say it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    /// The account of this name: the host was started with it.
+    Named(String),
+    /// The account of this number, which its person linked.
+    Linked {
+        /// The number, as text.
+        id: String,
+        /// The person who linked it, as the host was told.
+        person: String,
+        /// Where links are asked for. While this opens and the account's own
+        /// socket does not, the account is linked no longer.
+        asks: PathBuf,
+    },
+}
+
+/// Whether `id` is an account's number. It names a file, so nothing else is
+/// taken for one.
+pub(crate) fn is_number(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `at` is an address a page may offer to open: nothing but a web
+/// address, since other schemes do other things, and one of them runs a script.
+fn is_address(at: &str) -> bool {
+    at.starts_with("https://") && at.len() <= 2048 && at.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The lines a host writes.
@@ -188,14 +218,133 @@ impl Events {
     }
 }
 
+async fn connect(at: &Path) -> Result<(Lines, OwnedWriteHalf), Fault> {
+    let stream = UnixStream::connect(at).await.map_err(gone)?;
+    let (from, to) = stream.into_split();
+    let from = BufReader::new(from);
+    let line = Vec::new();
+    Ok((Lines { from, line }, to))
+}
+
+/// What became of a question for a person's assistant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// It waits for the person, until then, in milliseconds since
+    /// 1970-01-01 UTC.
+    Asked {
+        /// When it lapses.
+        until: u64,
+        /// Where the person can open it.
+        open: Option<String>,
+    },
+    /// The person agreed.
+    Linked {
+        /// The account's number.
+        id: String,
+        /// Its name.
+        account: String,
+    },
+    /// It is over without that, in the words of
+    /// [`Linking::Ended`](kuri_pub::tinker::Linking::Ended).
+    Ended {
+        /// How.
+        how: &'static str,
+        /// A sentence on it.
+        why: String,
+    },
+}
+
+/// A question for a person's assistant. The host takes it back when this is
+/// dropped.
+#[derive(Debug)]
+pub struct Question {
+    lines: Lines,
+    app: String,
+    /// Held open: a host takes this half's end for a question taken back.
+    _to: OwnedWriteHalf,
+}
+
+impl Question {
+    /// Asks at `at` that the one whom `app` calls `person` give it their
+    /// assistant, and says what the host answers first.
+    pub async fn ask(at: &Path, app: &str, person: &str) -> Result<(Question, Answer), Fault> {
+        soon(async {
+            let (lines, mut to) = connect(at).await?;
+            write(
+                &mut to,
+                json!({"v": VERSION, "open": "link", "person": person}),
+            )
+            .await?;
+            let app = app.to_owned();
+            let mut question = Question {
+                lines,
+                app,
+                _to: to,
+            };
+            let answer = question.next().await?;
+            Ok((question, answer))
+        })
+        .await
+    }
+
+    /// What the host says next, however long that takes.
+    pub async fn next(&mut self) -> Result<Answer, Fault> {
+        let line = self.lines.next().await?;
+        let line = line.ok_or_else(|| broken("no answer, and closed"))?;
+        let why = || {
+            cut(text(&line, "why").unwrap_or(""), MAX_ASIDE)
+                .0
+                .to_owned()
+        };
+        let how = match (text(&line, "result"), text(&line, "error")) {
+            (Some("asked"), _) => {
+                let until = number(&line, "until");
+                let until = until.ok_or_else(|| broken("a question without an end"))?;
+                let open = text(&line, "open").filter(|at| is_address(at));
+                return Ok(Answer::Asked {
+                    until,
+                    open: open.map(str::to_owned),
+                });
+            }
+            (Some("linked"), _) => {
+                let id = text(&line, "account_id").filter(|id| is_number(id));
+                let id = id.filter(|_| text(&line, "app") == Some(&self.app));
+                let id = id.ok_or_else(|| broken("a link of no account to this app"))?;
+                let account = text(&line, "account").unwrap_or(id);
+                return Ok(Answer::Linked {
+                    id: id.to_owned(),
+                    account: cut(account, MAX_ASIDE).0.to_owned(),
+                });
+            }
+            (_, Some("refused")) => "refused",
+            (_, Some("expired")) => "expired",
+            (_, Some("linked")) => "taken",
+            (_, Some("no_home")) => "no_assistant",
+            (_, Some("unreachable")) => "unreachable",
+            (_, Some("bad_request" | "version" | "busy")) => return Err(refusal(&line)),
+            _ => "failed",
+        };
+        Ok(Answer::Ended { how, why: why() })
+    }
+}
+
 impl Host {
+    /// Why nothing answers at the host's socket.
+    async fn absent(&self, why: Fault) -> Fault {
+        match &self.whose {
+            // The host opens this one last, so its own socket would be there.
+            Whose::Linked { asks, .. } if UnixStream::connect(asks).await.is_ok() => {
+                Fault::new(Code::NotLinked, "the link to the assistant was taken back")
+            }
+            _ => why,
+        }
+    }
+
     /// Connects, says what for, and reads whose conversation answers.
     async fn open(&self, first: Json) -> Result<(Lines, OwnedWriteHalf, Welcome), Fault> {
-        let stream = UnixStream::connect(&self.at).await.map_err(gone)?;
-        let (from, mut to) = stream.into_split();
-        let mut lines = Lines {
-            from: BufReader::new(from),
-            line: Vec::new(),
+        let (mut lines, mut to) = match connect(&self.at).await {
+            Ok(both) => both,
+            Err(why) => return Err(self.absent(why).await),
         };
         write(&mut to, first).await?;
         let line = lines.next().await?;
@@ -206,14 +355,23 @@ impl Host {
         if number(&line, "v") != Some(VERSION) {
             return Err(broken("a version this does not speak"));
         }
+        // The number where there is one: a name can change, and be another's
+        // then. And the person: what is kept here and what the host keeps can
+        // disagree, once one of the two was restored from a copy.
         let (app, account) = (text(&line, "app"), text(&line, "account"));
-        if (app, account) != (Some(&self.app), Some(&self.account)) {
+        let (id_said, person) = (text(&line, "account_id"), text(&line, "person"));
+        let theirs = match &self.whose {
+            Whose::Named(name) => account == Some(name),
+            Whose::Linked { id, person: of, .. } => (id_said, person) == (Some(id), Some(of)),
+        };
+        if app != Some(&self.app) || !theirs {
             // For whoever runs this, and not for the person who asked.
             eprintln!(
-                "{}: it keeps {account:?}'s conversation in {app:?}, not {:?}'s in {:?}",
+                "{}: it says app {app:?}, account {account:?}, number {id_said:?}, person \
+                 {person:?}, and it was opened for app {:?} and {:?}",
                 self.at.display(),
-                self.account,
-                self.app
+                self.app,
+                self.whose
             );
             let why = "the assistant that answers here is not this person's";
             return Err(Fault::new(Code::NotLinked, why));
@@ -223,6 +381,7 @@ impl Host {
                 log: text(&line, "log")?.to_owned(),
                 last: number(&line, "last")?,
                 missed: number(&line, "missed").unwrap_or(0),
+                account: account.map(|name| cut(name, MAX_ASIDE).0.to_owned()),
             })
         })();
         let welcome = welcome.ok_or_else(|| broken("a welcome that names no log"))?;

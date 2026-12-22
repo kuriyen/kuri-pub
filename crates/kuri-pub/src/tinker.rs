@@ -7,6 +7,10 @@
 //! [`ANSWER`], [`STOP`]). Whose conversation that is follows from the
 //! device's claims, and no argument names it.
 //!
+//! A person has one once the account it is kept for agreed ([`LINK`]). The
+//! question is the bridge's to hold and not the device's: who answers it on
+//! the phone that asked leaves the page to do so, and its connection ends.
+//!
 //! [`FOLLOW`] answers with a CBOR sequence (RFC 8742) of [`Item`]s, each a
 //! map of one key and at most [`MAX_ITEM`](crate::chat::MAX_ITEM) bytes
 //! encoded, which [`Items`] cuts apart. A reader passes over an item whose
@@ -34,6 +38,26 @@ pub const SAY: &str = "say";
 pub const ANSWER: &str = "answer";
 /// `call`: stops the turn that runs; [`StopArgs`], and nothing in reply.
 pub const STOP: &str = "stop";
+/// `call`: asks for the person's assistant, a question they answer where
+/// their account is and never here; no arguments, [`Linking`]. One that
+/// waits already is told again, and nobody is asked twice.
+pub const LINK: &str = "link";
+/// `call`: how that question stands; no arguments, [`Linking`].
+pub const LINKING: &str = "linking";
+/// `call`: takes it back, if it waits still; no arguments, and how it stands
+/// then, [`Linking`].
+pub const STOP_LINKING: &str = "stop_linking";
+
+/// Every method answered to a `call`.
+pub const CALLS: [&str; 7] = [
+    SAY,
+    ANSWER,
+    STOP,
+    LINK,
+    LINKING,
+    STOP_LINKING,
+    crate::forget::FORGET,
+];
 
 /// How long one [`FOLLOW`] lasts. Who may follow is asked when it is opened,
 /// so this is the longest it goes on for someone who no longer may. A reader
@@ -103,6 +127,48 @@ pub struct StopArgs {
     pub turn: String,
 }
 
+/// Arguments of [`LINK`], [`LINKING`] and [`STOP_LINKING`]: none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkArgs {}
+
+/// How the last question for a person's assistant stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Linking {
+    /// None was asked, or it was taken back, or the bridge began anew since.
+    None,
+    /// It waits.
+    Asked {
+        /// Until when, in milliseconds since 1970-01-01 UTC.
+        until: u64,
+        /// What the app they answer in is called, to say so.
+        #[serde(rename = "in")]
+        place: String,
+        /// Where that app shows this question, an `https` address, if it can
+        /// be opened from here. It says which question it is, and lets
+        /// nobody answer it who is not signed in there as that person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open: Option<String>,
+    },
+    /// They agreed: [`FOLLOW`] has the conversation now.
+    Linked {
+        /// The account's name, to show it.
+        account: String,
+    },
+    /// It is over without that.
+    Ended {
+        /// How: `refused`, `expired`, `taken` when the account's assistant is
+        /// another person's here, `no_assistant` when the account has none,
+        /// `unreachable` when nobody could be asked, or else `failed`.
+        how: String,
+        /// A sentence on it for the person.
+        why: String,
+    },
+    /// What only a newer bridge says.
+    #[serde(other)]
+    Unknown,
+}
+
 /// The first item of a [`FOLLOW`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
@@ -116,6 +182,10 @@ pub struct Welcome {
     /// reader forgets what it has.
     #[serde(default)]
     pub missed: u64,
+    /// The name of the account whose assistant this is, to show it. It can
+    /// change, and tells nobody apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// One thing that happened in the conversation (docs/tinker.md lists them).
@@ -218,6 +288,7 @@ mod tests {
                 log: "18a3".into(),
                 last: 57,
                 missed: 2,
+                account: Some("ana".into()),
             }),
             Item::Event(question),
             Item::Still,
@@ -253,6 +324,37 @@ mod tests {
         // A welcome from before `missed` was said reads as none missed.
         let old = map(&[("log", text("a")), ("last", 0.into())]);
         let read = Item::read(&map(&[("welcome", old)])).unwrap().unwrap();
-        assert!(matches!(read, Item::Welcome(w) if w.missed == 0));
+        assert!(matches!(read, Item::Welcome(w) if w.missed == 0 && w.account.is_none()));
+    }
+
+    #[test]
+    fn how_a_question_stands_is_a_map_with_its_state() {
+        let asked = Linking::Asked {
+            until: 1_797_840_300_000,
+            place: "your account".into(),
+            open: None,
+        };
+        let opens = Linking::Asked {
+            until: 1,
+            place: "your account".into(),
+            open: Some("https://account.example/q/7".into()),
+        };
+        for (asked, says) in [
+            (asked, &["state", "until", "in"][..]),
+            (opens, &["state", "until", "in", "open"]),
+        ] {
+            let value = Value::serialized(&asked).unwrap();
+            let entries = value.as_map().unwrap();
+            let keys: Vec<&str> = entries.iter().filter_map(|(k, _)| k.as_text()).collect();
+            assert_eq!(keys, says);
+            assert_eq!(value.deserialized::<Linking>().unwrap(), asked);
+        }
+
+        let none = Value::serialized(&Linking::None).unwrap();
+        assert_eq!(none, Value::Map(vec![(text("state"), text("none"))]));
+        // A reader of today does not fail on what a later bridge says.
+        let later = [("state", text("paused")), ("for", 3.into())];
+        let later = Value::Map(later.map(|(k, v)| (text(k), v)).into());
+        assert_eq!(later.deserialized::<Linking>().unwrap(), Linking::Unknown);
     }
 }
