@@ -5,6 +5,9 @@ some test to fail. A guard whose removal leaves every test green is untested.
 Run from the repository root: `python3 tools/guards.py [NAME...]`. When a guard
 is added, add its mutation here; the last field says which crate it is in.
 
+`python3 tools/guards.py --find` runs no test. It says which mutations no
+longer find the code they change, and so check nothing.
+
 What only a real browser shows needs CHROME, the path of a
 chrome-headless-shell, and Node 22 or later. Without CHROME those mutations
 are not run, and the last line says how many.
@@ -262,7 +265,7 @@ M = [
  ("previewer: nothing that ends a word of the policy", "config.rs", " || !host.chars().all(plain)", "", 6),
  ("bridge: never a page", "service.rs", "if !access::decides(&caller.claims) {", "if !access::is_owner(&caller.claims) {", 7),
  ("an owner decides: never on a page", "access.rs", "role == \"app\" || role == \"setup\"", "!role.is_empty()", 0),
- ("bridge: an owner", "service.rs", " && access::is_owner(&caller.claims)", "", 7),
+ ("an owner decides: an owner", "access.rs", "    is_owner(claims)\n        && ", "    ", 0),
  ("bridge: something was said", "service.rs", "                if text.trim().is_empty() {", "                if false {", 7),
  ("bridge: no longer than it may be", "service.rs", "                if text.len() > MAX_TEXT {", "                if false {", 7),
  ("bridge: a name has a bound", "service.rs", " || name.len() > MAX_NAME", "", 7),
@@ -296,7 +299,7 @@ M = [
  ("secrets: a search not made stops it", "job.rs", "            .map_err(JobError)?;\n        if let Some(outcome) = found(\"the changed tree", "            .unwrap_or_default();\n        if let Some(outcome) = found(\"the changed tree", 2),
  ("check: a find is told by the exit", "check.rs", "            Some(1) => {", "            Some(1) if false => {", 2),
  ("check: a broken search says nothing it read", "check.rs", "format!(\"it exited with {code}\")", "format!(\"it exited with {code}: {}\", String::from_utf8_lossy(&ran.log))", 2),
- ("check: whose secrets", "check.rs", "cmd.arg(person).args(paths);", "cmd.arg(\"-\").args(paths);", 2),
+ ("check: whose secrets", "check.rs", "cmd.arg(account).args(paths);", "cmd.arg(person).args(paths);", 2),
  ("service: only an agent", "service.rs", "    let agent = caller.agent()?;\n    Some(agent.acts_for.as_str().to_owned())", "    Some(caller.agent().map(|a| a.acts_for).or(caller.person())?.as_str().to_owned())", 2),
  ("service: the person is whom it acts for", "service.rs", "    Some(agent.acts_for", "    Some(agent.name", 2),
  ("service: another's candidate is not found", "service.rs", "&& v.held_for.as_deref().is_none_or(|p| p == person)", "", 2),
@@ -360,18 +363,17 @@ M = [
  ("front: an unfinished item has a bound", "builder.dart", "        if (_held.length > maxItem) {", "        if (false) {", 5),
  ("front: an item that stops is broken", "builder.dart", "      if (_reader.midItem) {", "      if (false) {", 5),
  ("front: the builder's refusal is its fault", "builder.dart", "      if (e.fault == FaultCode.app) throw DepotFault.parse(e.message);", "", 5),
- ("front: finished once", "builder.dart", "    if (_finished) return;", "", 5),
+ ("front: finished once", "builder.dart", "    if (_finished || _over) return;", "    if (_over) return;", 5),
  ("front: a missing channel is at nothing", "depot.dart", "      if (f.code == 'not_found') return null;", "", 5),
- ("front: keep moves only from where it looked", "front.dart", "        expect: at?.seq ?? 0,", "        expect: 0,", 5),
- ("front: the conversation before is let go", "front.dart", "        await _finish(c);\n        await c.done;\n", "", 5),
+ ("front: undo moves only from where the change left it", "front.dart", "        expect: change.seq,", "        expect: 0,", 5),
  ("front: turns one after another", "front.dart", "    final next = _turns.then((_) => turn());", "    final next = turn();", 5),
  ("front: words not sent are not shown", "front.dart", "      c.lines.add(ChatLine('error', 'Not sent: $e'));", "      rethrow;", 5),
- ("front: nothing said after Done", "front.dart", "    if (here && c.open && c.finished) {", "    if (here && c.open && c.finished && false) {", 5),
- ("front: every failure of Keep is shown", "front.dart", "    } catch (e) {\n      // Not the depot's answer", "    } on StateError catch (e) {\n      // Not the depot's answer", 5),
+ ("front: nothing said after Done", "front.dart", "    if (c != null && c.open && c.finished) {", "    if (c != null && c.open && c.finished && false) {", 5),
+ ("front: every failure of undo is shown", "front.dart", "    } catch (e) {\n      // Not the builder's answer", "    } on StateError catch (e) {\n      // Not the builder's answer", 5),
  ("front: a gone panel is left alone", "main.dart", "    if (sent && mounted && _words.text == words) {", "    if (sent && _words.text == words) {", 5),
  ("front: a stream that breaks as it ends", "front.dart", "      await _chat?.finish();\n    } catch (e) {", "      await _chat?.finish();\n    } on StateError catch (e) {", 5),
  ("front: a map's entries are two elements", "builder.dart", "      final elements = major == 5 ? 2 * arg : arg;\n      if (at + elements > maxItem) {", "      final elements = major == 5 ? 2 * arg : arg;\n      if (at + arg > maxItem) {", 5),
- ("front: one conversation per version", "front.dart", "    if (c == null || !c.open || !here) {", "    if (true) {", 5),
+ ("front: one conversation per version", "front.dart", "    if (c == null || !c.open) {", "    if (true) {", 5),
  ("tree: changed while read", "tree.rs", "            if copied != size || file.read(&mut more)? != 0 {", "            if false {", 0),
  ("tree: read order", "tree.rs", "            && last.path.as_bytes() >= entry.path.as_bytes()", "            && false", 0),
  ("tree: read parent exists", "tree.rs", "            && !dirs.contains(parent)", "            && false", 0),
@@ -385,6 +387,10 @@ M = [
 ]
 only = sys.argv[1:]
 bad = []
+if only == ["--find"]:
+    lost = [name for name, f, old, _, crate in M if not (CRATES[crate][0] / f).is_file() or old not in (CRATES[crate][0] / f).read_text()]
+    print("\n".join(f"{name}: pattern not found" for name in lost) or f"all {len(M)} mutations find their place")
+    sys.exit(1 if lost else 0)
 # A name that matches nothing would leave "all killed" true of nothing.
 for name in sorted(set(only) - {m[0] for m in M}):
     bad.append(f"{name}: no such mutation"); print("NONAME", name)

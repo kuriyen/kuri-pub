@@ -36,6 +36,17 @@ jobs:
           rustup show active-toolchain
           rustc --version
 
+      # Running them takes hours and is done by hand. That each still changes
+      # the code it was written for takes a second.
+      - name: Every mutation of tools/guards.py finds its place
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            SUDO=$(command -v sudo || true)
+            $SUDO apt-get update -qq
+            $SUDO apt-get install -y -qq python3
+          fi
+          python3 tools/guards.py --find
+
       - name: Fetch dependencies
         run: cargo fetch --locked
 
