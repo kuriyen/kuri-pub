@@ -4,8 +4,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod catalog;
+pub mod contract;
 pub mod forgets;
 pub mod gateway;
 pub mod grants;
 pub mod household;
+pub mod log;
 pub mod state;
