@@ -159,7 +159,8 @@ change them, the depot and the drive, each as a process of its own, and starts
 and stops them as the home's setup asks through the gateway
 ([docs/files.md](docs/files.md)). CONFIG, a TOML file, says which services
 there are, which folders each has and which user it runs as; setup can change
-none of that.
+none of that. It also says how the machine starts it at boot, with systemd or
+without.
 
 ## Running a follower (proposed)
 

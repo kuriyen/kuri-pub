@@ -176,7 +176,8 @@ Applying it, in this order:
      drive could only read, or not open;
    - it gives the program a back-end ticket the gateway just issued, and
      the program pairs with it;
-   - it has the machine start the program at every boot;
+   - it has the machine start the program at every boot (`files.md`,
+     "Starting at boot");
    - it checks the share's mark.
 3. Still over SSH, before the depot first starts, the installer publishes
    the page into the depot's store, from the release it was shipped with.

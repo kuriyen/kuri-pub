@@ -96,14 +96,47 @@ kuri-pub-files publish files.toml app kuri-pub 1.0 page/tree page/out stable
    - In the drive's roots, which are the home's, it writes nothing. It says of the folders in each which the drive's user can read and change, which only read, and which not open: `drive: the root /srv: it can read and change family, films; only read photos; not open lost+found`. It fails if a root is not there, if that user can open nothing in it, or if no folder in it could ever be shared, since the drive could not tell it from one it keeps out (drive.md, "How folders are told apart"). What should be otherwise is put right now, while there is a hand on this machine.
 2. **`publish`** puts a first version in the depot's store before the depot runs: the page, from the release, with the source it was built from, so that a builder can change it. It points the channel to it, unless that points somewhere already. The service's own user does it, who has to be able to read both folders. Done as root, it would leave files the depot could not write to.
 3. **A ticket** from the gateway's `pair back-end` goes to `state/own/gateway.ticket`. The program pairs with it as it first starts, removes it, and needs none again.
-4. **Have it started at boot**, in the way of the machine: `kuri-pub-files files.toml`. It then runs until it is stopped. `kuri-pub-files status files.toml` says how it and each service stand, and fails if it does not run; `kuri-pub-files end files.toml` ends it.
+4. **Have it started at boot**, and now, as below. `kuri-pub-files files.toml` starts it by hand, to see what it says.
 
 **Which folder a share is.** `kuri-pub-files mark FOLDER` leaves a small file with a random name and a random text in it, and prints both. The other machine looks for it through the share, and only the folder that was meant has it. `kuri-pub-files unmark FOLDER NAME` removes it. A mark that nobody came back for goes with the next one.
 
 It needs Linux, from 3.10 on, with `/proc` mounted, and neither a container nor a package.
 
+### Starting at boot
+
+The program prints what the machine needs for that, with its own paths in it. Both kinds start it again when it ends by itself.
+
+**With systemd**, which is where `/run/systemd/system` is there:
+
+```sh
+kuri-pub-files unit files.toml >/etc/systemd/system/kuri-pub-files.service
+systemctl daemon-reload
+systemctl enable --now kuri-pub-files
+```
+
+**Without it**, as on many an old NAS, put the script beside the program, start it, and have the machine start it at boot:
+
+```sh
+kuri-pub-files script files.toml >/opt/kuri-pub-files/start.sh
+chmod 755 /opt/kuri-pub-files/start.sh
+/opt/kuri-pub-files/start.sh start
+```
+
+| The machine | What starts the script at boot |
+|---|---|
+| has `/etc/init.d` and `/etc/rc2.d` | copy it to `/etc/init.d/kuri-pub-files`, then `update-rc.d kuri-pub-files defaults`, or `chkconfig --add kuri-pub-files` |
+| has `/etc/init.d/rcS`, as with BusyBox | copy it to `/etc/init.d/S99kuri-pub-files` |
+| a Synology NAS before DSM 7 (later ones have systemd) | copy it to `/usr/local/etc/rc.d/kuri-pub-files.sh`, root's own, or make a triggered task in its Task Scheduler: at boot-up, as root, `/opt/kuri-pub-files/start.sh start` |
+| a QNAP NAS | that same line in its `autorun.sh`, with "Run user defined startup processes" turned on in its settings |
+| anything with cron, and without root too | `@reboot /opt/kuri-pub-files/start.sh start`, in `crontab -e` |
+
+The script takes `start`, `stop`, `restart` and `status`. What the program says is in `state/own/log`, and with systemd in the journal. A log over a megabyte becomes `log.old` the next time the script starts the program.
+
+These places are their makers' to change. So after the next boot see that it runs: `kuri-pub-files status files.toml` says how it and each service stand, and fails if it does not run.
+
+A NAS may put its system's folders back as they were when it is updated. Keep the program, the configuration and the state on its data disk, in a folder of their own, and after such an update only the last step is to be done again.
+
 ## Not yet
 
 - **Another root later.** Which folders there may be is written on this machine alone, so a disk that is added after the install takes the installer again.
-- **Starting at boot.** The installer has to set that up in the way of the machine it finds.
 - **A newer version of the program** is put in place over SSH today. An update through setup is still to be designed.

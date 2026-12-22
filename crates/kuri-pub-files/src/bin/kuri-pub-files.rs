@@ -7,6 +7,8 @@
 //! kuri-pub-files publish CONFIG KIND NAME VERSION TREE OUT CHANNEL
 //! kuri-pub-files mark FOLDER
 //! kuri-pub-files unmark FOLDER NAME
+//! kuri-pub-files unit CONFIG
+//! kuri-pub-files script CONFIG
 //! kuri-pub-files check CONFIG
 //! kuri-pub-files status CONFIG
 //! kuri-pub-files end CONFIG
@@ -25,11 +27,13 @@
 //! - `mark` leaves a mark in FOLDER and prints its name and its text, by
 //!   which the installer tells whether a share is that folder; `unmark`
 //!   removes it.
+//! - `unit` prints what has systemd start it at boot, `script` what has any
+//!   other machine do so.
 //!
 //! The last ones are for while it runs:
 //! - `check` reads the configuration, and changes nothing.
 //! - `status` says how it and its services stand.
-//! - `end` ends it.
+//! - `end` ends it, as the script does before the machine goes off.
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -44,7 +48,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -52,9 +56,9 @@ mod linux {
     use kuri_pub_files::child::{self, Release};
     use kuri_pub_files::config::{Config, OWN};
     use kuri_pub_files::keeper::Keeper;
-    use kuri_pub_files::local::{self, Answer, Ask, Desk, Now};
-    use kuri_pub_files::mark;
+    use kuri_pub_files::local::{self, Answer, Ask, Desk, Now, Paths};
     use kuri_pub_files::service::Files;
+    use kuri_pub_files::{boot, mark};
     use tokio::time::{Instant, sleep};
 
     const USAGE: &str = "usage: kuri-pub-files CONFIG
@@ -62,13 +66,15 @@ mod linux {
        kuri-pub-files publish CONFIG KIND NAME VERSION TREE OUT CHANNEL
        kuri-pub-files mark FOLDER
        kuri-pub-files unmark FOLDER NAME
+       kuri-pub-files unit CONFIG
+       kuri-pub-files script CONFIG
        kuri-pub-files check CONFIG
        kuri-pub-files status CONFIG
        kuri-pub-files end CONFIG";
 
     /// The words that are commands, and so no file's name.
-    const COMMANDS: [&str; 7] = [
-        "prepare", "publish", "mark", "unmark", "check", "status", "end",
+    const COMMANDS: [&str; 9] = [
+        "prepare", "publish", "mark", "unmark", "unit", "script", "check", "status", "end",
     ];
 
     /// How long a program that was told to end is waited for.
@@ -102,6 +108,14 @@ mod linux {
                 let keeper = Keeper::open(read(config)?.0)?;
                 wait_for(async move { keeper.publish(release).await })
             }
+            ["unit", config] => {
+                print!("{}", boot::unit(&read(config)?.1)?);
+                Ok(())
+            }
+            ["script", config] => {
+                print!("{}", boot::script(&read(config)?.1)?);
+                Ok(())
+            }
             ["check", config] => {
                 let (config, _) = read(config)?;
                 let services: Vec<_> = config.services.keys().map(|s| s.as_str()).collect();
@@ -128,11 +142,17 @@ mod linux {
         threads.block_on(it)
     }
 
-    /// The configuration, and the program's own folder in its state.
-    fn read(config: &str) -> Result<(Config, PathBuf), String> {
-        let config = Config::read(Path::new(config))?;
-        let own = config.state.join(OWN);
-        Ok((config, own))
+    /// The configuration, and where this program is with it.
+    fn read(config: &str) -> Result<(Config, Paths), String> {
+        let program = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+        let at = std::path::absolute(config).map_err(|e| format!("{config}: {e}"))?;
+        let config = Config::read(&at)?;
+        let paths = Paths {
+            own: config.state.join(OWN),
+            program,
+            config: at,
+        };
+        Ok((config, paths))
     }
 
     fn release_of(args: &[&str]) -> Result<Release, String> {
@@ -153,16 +173,17 @@ mod linux {
 
     /// Keeps the services until this program is told to end.
     fn stay(config: &str) -> Result<(), String> {
-        let (config, own) = read(config)?;
+        let (config, paths) = read(config)?;
         let keeper = Arc::new(Keeper::open(config)?);
-        wait_for(keep(own, keeper.clone()))?;
+        wait_for(keep(paths, keeper.clone()))?;
         // The kernel lets go of the state, once this process is gone: whoever
         // waits for that then knows that it is.
         std::mem::forget(keeper);
         Ok(())
     }
 
-    async fn keep(own: PathBuf, keeper: Arc<Keeper>) -> Result<(), String> {
+    async fn keep(paths: Paths, keeper: Arc<Keeper>) -> Result<(), String> {
+        let own = paths.own;
         let desk = Desk::new(keeper.clone());
         let listening = desk.listen(&own)?;
         keeper.begin().await;
@@ -176,8 +197,8 @@ mod linux {
     }
 
     /// Says how the program that runs stands, and fails if none does.
-    async fn status(own: PathBuf) -> Result<(), String> {
-        let Some(now) = local::standing(&own).await? else {
+    async fn status(at: Paths) -> Result<(), String> {
+        let Some(now) = local::standing(&at.own).await? else {
             return Err("it does not run".into());
         };
         for line in said(&now) {
@@ -207,23 +228,23 @@ mod linux {
     }
 
     /// Whether it is so that none runs, where none answers.
-    fn none_runs(own: &Path) -> Result<(), String> {
-        if Keeper::is_free(own)? {
+    fn none_runs(at: &Paths) -> Result<(), String> {
+        if Keeper::is_free(&at.own)? {
             return Ok(());
         }
         Err("something has its state and does not answer: ask again in a minute".into())
     }
 
     /// Ends the program that runs, if one does, and waits until it has.
-    async fn end(own: PathBuf) -> Result<(), String> {
-        match local::ask(&own, &Ask::End).await? {
+    async fn end(at: Paths) -> Result<(), String> {
+        match local::ask(&at.own, &Ask::End).await? {
             // There is nothing left to end.
-            None => return none_runs(&own),
+            None => return none_runs(&at),
             Some(Answer::Done(_)) => {}
             Some(other) => return Err(refused(other)),
         }
         let until = Instant::now() + PATIENCE;
-        while !Keeper::is_free(&own)? {
+        while !Keeper::is_free(&at.own)? {
             if Instant::now() > until {
                 return Err(format!("it has not ended in {} s", PATIENCE.as_secs()));
             }

@@ -7,12 +7,14 @@
 //! - [`child`]: what such a process does;
 //! - [`service`]: what setup may ask;
 //! - [`local`]: what it is asked on this machine;
+//! - [`boot`]: what starts it at boot;
 //! - [`mark`]: which folder a share is.
 
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod boot;
 pub mod child;
 pub mod config;
 mod folder;

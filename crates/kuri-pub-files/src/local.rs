@@ -67,6 +67,17 @@ pub struct Desk {
     registered: AtomicBool,
 }
 
+/// Where the program is, and what it was started with.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// Its own folder in the state.
+    pub own: PathBuf,
+    /// Its file.
+    pub program: PathBuf,
+    /// Its configuration.
+    pub config: PathBuf,
+}
+
 /// The task that listens. It ends with this, and the socket goes.
 #[derive(Debug)]
 pub struct Listening {
