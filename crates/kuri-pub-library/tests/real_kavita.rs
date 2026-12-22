@@ -1,16 +1,19 @@
-//! The bridge making persons in a real Kavita, not the tests' own.
+//! The bridge making persons in a real Kavita, not the tests' own, and
+//! keeping them in step.
 //!
 //! Runs only when `KURI_PUB_REAL_KAVITA` names a Kavita made for the test
 //! and `KURI_PUB_REAL_KAVITA_ADMIN` a file holding one of its admins' keys;
 //! otherwise each test passes without asking anything. Never point it at a
 //! Kavita people read from: it makes and deletes users there. It needs two
-//! libraries there, named `One` and `Two`.
+//! libraries there, named `One` and `Two`. With a series in `One`, it also
+//! looks that a reader's own lists outlive a change of what they may read.
 
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
+use kuri_pub::library::{SeriesArgs, WantArgs, WantedArgs};
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Persons, Readers};
-use kuri_pub_library::kavita::{self, ApiKey, Kavita, Session};
+use kuri_pub_library::config::{self, Given, Persons, Readers};
+use kuri_pub_library::kavita::{self, Access, ApiKey, Kavita, Session};
 use kuri_pub_library::service::Bridge;
 
 struct Real {
@@ -96,26 +99,41 @@ fn bridge_with(
     persons_at: std::path::PathBuf,
     readers: Readers,
 ) -> Bridge {
+    bridge_from(r, dir, Persons::new(), persons_at, readers)
+}
+
+/// A bridge that knows the persons `kept` already.
+fn bridge_from(
+    r: &Real,
+    dir: &std::path::Path,
+    kept: Persons,
+    persons_at: std::path::PathBuf,
+    readers: Readers,
+) -> Bridge {
     let cache = Cache::open(&dir.join("cache"), 1 << 20).unwrap();
-    Bridge::new(Kavita::new(&r.at).unwrap(), Persons::new(), cache, 64).making_persons(
+    Bridge::new(Kavita::new(&r.at).unwrap(), kept, cache, 64).making_persons(
         ApiKey::new(r.admin.clone()),
         persons_at,
         readers,
     )
 }
 
-/// A user's libraries, by name, and their age limit, as Kavita keeps them.
-async fn access(r: &Real, name: &str) -> (Vec<String>, i64, bool) {
+/// The user `name`, as Kavita tells an admin of them.
+async fn user(r: &Real, name: &str) -> serde_json::Value {
     let kavita = Kavita::new(&r.at).unwrap();
     let admin = Session::new(ApiKey::new(r.admin.clone()));
     let list: Vec<serde_json::Value> = kavita
         .get(&admin, "Users", &[("includePending", "false".to_owned())])
         .await
         .unwrap();
-    let u = list
-        .into_iter()
+    list.into_iter()
         .find(|u| u["username"] == name)
-        .expect("the user is there");
+        .expect("the user is there")
+}
+
+/// A user's libraries, by name, and their age limit, as Kavita keeps them.
+async fn access(r: &Real, name: &str) -> (Vec<String>, i64, bool) {
+    let u = user(r, name).await;
     let mut libraries: Vec<String> = u["libraries"]
         .as_array()
         .unwrap()
@@ -140,6 +158,7 @@ async fn a_real_kavita() {
     a_key_that_cannot_be_kept_takes_the_user_away(&r).await;
     a_name_kavita_has_is_refused(&r).await;
     an_adult_and_a_minor_are_given_what_the_config_says(&r).await;
+    a_reader_follows_the_household_and_the_lists(&r).await;
     a_library_kavita_has_not_is_found_at_the_start(&r).await;
 }
 
@@ -161,6 +180,80 @@ async fn an_adult_and_a_minor_are_given_what_the_config_says(r: &Real) {
     assert_eq!(access(r, &minor).await, (vec!["One".to_owned()], 2, true));
 }
 
+async fn a_reader_follows_the_household_and_the_lists(r: &Real) {
+    let dir = tempfile::tempdir().unwrap();
+    let (persons, given) = (dir.path().join("persons"), dir.path().join("given"));
+    // Each start reads what the one before it kept.
+    let start = |readers: Readers| {
+        let kept = if persons.exists() {
+            config::read_persons(&persons).unwrap()
+        } else {
+            Persons::new()
+        };
+        bridge_from(r, dir.path(), kept, persons.clone(), readers)
+            .remembering(given.clone(), config::read_given(&given).unwrap())
+    };
+    let names = |of: &[&str]| -> Vec<String> { of.iter().map(|n| (*n).to_owned()).collect() };
+    let name = fresh("eli");
+    let (adult, minor) = (device(&name, true), caller(&name));
+
+    let b = start(readers());
+    let seen = b.libraries(&adult).await.unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let one = seen.iter().find(|l| l.name == "One").unwrap().id;
+    let args = SeriesArgs {
+        library: Some(one),
+        collection: None,
+        page: None,
+        per_page: None,
+    };
+    let series = b.series(&adult, args).await.unwrap().items;
+    let series = series.first().map(|s| s.id);
+    if let Some(series) = series {
+        let want = WantArgs { series, want: true };
+        b.want(&adult, want).await.unwrap();
+    }
+    let before = user(r, &name).await;
+
+    // Under age from their next request on, and grown again from another.
+    let sees = b.libraries(&minor).await.unwrap();
+    assert_eq!((sees.len(), sees[0].id), (1, one));
+    assert_eq!(access(r, &name).await, (names(&["One"]), 2, true));
+    assert_eq!(b.libraries(&adult).await.unwrap().len(), 2);
+    assert_eq!(access(r, &name).await, (names(&["One", "Two"]), -1, true));
+    // The user is the same one: who they are, their roles, their own lists.
+    let after = user(r, &name).await;
+    for same in ["id", "username", "email", "roles", "identityProvider"] {
+        assert!(!before[same].is_null(), "{same}: {before}");
+        assert_eq!(before[same], after[same], "{same}");
+    }
+    if let Some(series) = series {
+        assert!(b.wanted(&adult, WantedArgs { series }).await.unwrap());
+    }
+
+    // What an admin gives by hand stands, also over a restart...
+    b.libraries(&minor).await.unwrap();
+    let admin = Session::new(ApiKey::new(r.admin.clone()));
+    let by_hand = Access {
+        libraries: names(&["One", "Two"]),
+        age_rating: Some(5),
+        include_unknowns: false,
+    };
+    let kavita = Kavita::new(&r.at).unwrap();
+    assert!(kavita.give(&admin, &name, &by_hand).await.unwrap());
+    let b = start(readers());
+    assert_eq!(b.libraries(&minor).await.unwrap().len(), 2);
+    assert_eq!(access(r, &name).await, (names(&["One", "Two"]), 5, false));
+    // ...until the lists say something else than they did.
+    let mut narrower = readers();
+    narrower.minor_libraries = names(&["Two"]);
+    narrower.minor_age_rating = 3;
+    let b = start(narrower);
+    let sees = b.libraries(&minor).await.unwrap();
+    assert_eq!((sees.len(), sees[0].name.as_str()), (1, "Two"));
+    assert_eq!(access(r, &name).await, (names(&["Two"]), 3, true));
+}
+
 async fn a_library_kavita_has_not_is_found_at_the_start(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
     let mut wrong = readers();
@@ -174,8 +267,9 @@ async fn a_library_kavita_has_not_is_found_at_the_start(r: &Real) {
 async fn a_new_person_is_made_kept_and_served(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
     let persons = dir.path().join("persons");
+    let given = dir.path().join("given");
     let name = fresh("cy");
-    let made = bridge(r, dir.path(), persons.clone());
+    let made = bridge(r, dir.path(), persons.clone()).remembering(given.clone(), Given::new());
     let seen = made.libraries(&caller(&name)).await.unwrap();
     assert_eq!(seen.len(), 1, "a minor, made with the minors' one library");
     let kept = config::read_persons(&persons).unwrap();
@@ -186,9 +280,11 @@ async fn a_new_person_is_made_kept_and_served(r: &Real) {
             .contains(&(name.clone(), kavita::marker(&name))),
         "a user named {name}, marked as the bridge's"
     );
-    // A bridge started from the file serves the person with their own key.
+    // A bridge started from the files serves the person with their own key,
+    // and needs no admin's to know their user is a minor's.
     let cache = Cache::open(&dir.path().join("cache2"), 1 << 20).unwrap();
-    let again = Bridge::new(Kavita::new(&r.at).unwrap(), kept, cache, 64);
+    let again = Bridge::new(Kavita::new(&r.at).unwrap(), kept, cache, 64)
+        .remembering(given.clone(), config::read_given(&given).unwrap());
     assert_eq!(
         again.libraries(&caller(&name)).await.unwrap().len(),
         seen.len()
