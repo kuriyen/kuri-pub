@@ -143,6 +143,12 @@ pub struct Socket(PathBuf);
 /// The longest the gateway may take to answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
+/// What the gateway says when a command does not follow within two seconds of
+/// the connection, as on a machine that is very busy. It refused nothing then:
+/// taken for a refusal, this would unpair a device that is to lose what it may
+/// use.
+const NOT_READ: &str = "error: no command";
+
 impl Socket {
     /// The socket of the gateway that keeps its state in `dir`.
     pub fn of(dir: impl Into<PathBuf>) -> Socket {
@@ -162,6 +168,10 @@ impl Control for Socket {
             // Every answer ends its line. One that does not was cut off.
             if !answer.ends_with('\n') {
                 return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            // Nor did it read the command, if it came too late.
+            if answer.trim_end() == NOT_READ {
+                return Err(io::ErrorKind::TimedOut.into());
             }
             Ok(answer)
         };
@@ -1118,13 +1128,18 @@ mod tests {
         assert_eq!(Phones::read(&status[..cut]), None);
     }
 
-    /// An answer that stops within a line was cut off, and says nothing.
+    /// An answer that stops within a line was cut off, and says nothing. Nor
+    /// does one to a command that was never read.
     #[tokio::test]
     async fn an_answer_cut_short_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let listener = tokio::net::UnixListener::bind(dir.path().join("control")).unwrap();
         let gateway = Socket::of(dir.path());
-        for (says, answers) in [("ok\n", true), ("household from setup at 1", false)] {
+        for (says, answers) in [
+            ("ok\n", true),
+            ("household from setup at 1", false),
+            ("error: no command\n", false),
+        ] {
             let answer = async {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut asked = String::new();
@@ -1135,7 +1150,10 @@ mod tests {
             let household = Command::new("household");
             let (answer, asked) = tokio::join!(gateway.ask(&household), answer);
             assert_eq!(asked, "household\n");
-            assert_eq!(answer.is_ok(), answers, "{answer:?}");
+            match answer {
+                Ok(_) => assert!(answers, "{says}"),
+                Err(e) => assert!(!answers && matches!(e, ControlError::Unreachable(_)), "{e}"),
+            }
         }
     }
 }

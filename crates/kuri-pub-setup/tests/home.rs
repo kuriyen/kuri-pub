@@ -254,9 +254,10 @@ async fn soon(what: &str, holds: impl AsyncFn() -> bool) {
 /// Waits until every app, the log among them, is behind the gateway.
 async fn all_behind(gateway: &Socket) {
     soon("everything is behind the gateway", async || {
-        let status = gateway.ask(&Command::new("status")).await.unwrap();
+        // It may not answer at once on a busy machine.
+        let status = gateway.ask(&Command::new("status")).await;
         let mut apps = apps().into_keys().chain(["dot"]);
-        apps.all(|app| status.contains(&format!("  {app} served by ")))
+        status.is_ok_and(|status| apps.all(|app| status.contains(&format!("  {app} served by "))))
     })
     .await;
 }
