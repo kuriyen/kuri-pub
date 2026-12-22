@@ -36,8 +36,8 @@ pub const APP: &str = "pub-setup";
 /// Which apps the calling device may use: () → [`Apps`].
 pub const APPS: &str = "apps";
 /// A ticket that pairs the preview page, for the caller's own person and with
-/// what a preview of theirs may use: () → [`Issued`]. One they asked for
-/// before and no one redeemed is withdrawn.
+/// what a preview of theirs may use: () → [`Issued`]. Asked again while the
+/// last is not redeemed and good for a while yet, it answers with that one.
 /// [`Code::NotFound`](crate::Code::NotFound) in a home that does not run the
 /// previewer, which comes with the builder, or has no address for the preview
 /// page.

@@ -565,8 +565,8 @@ async fn a_home_without_a_preview_page_says_so() {
     }
 }
 
-/// However often someone looks, one ticket of theirs is out, and their
-/// browser is one device.
+/// However often someone looks from one device, one ticket is out for it,
+/// and their browser is one device.
 #[tokio::test(start_paused = true)]
 async fn previews_do_not_pile_up() {
     let home = a_home_with_previews().await;
@@ -575,21 +575,23 @@ async fn previews_do_not_pile_up() {
     let anas = home.look(&ana, "ana", "app").await.unwrap();
 
     let first = home.look(&bo, "bo", "app").await.unwrap();
-    let second = home.look(&bo, "bo", "app").await.unwrap();
-    assert_eq!(home.withdrawn(), [first.name.as_str()]);
-    let told = format!("withdraw {}", first.name);
-    assert!(home.asked("withdraw ").contains(&told));
+    // Asked again it is the same one, and nothing is written.
+    let newest = home.newest();
+    for _ in 0..50 {
+        assert_eq!(home.look(&bo, "bo", "app").await.as_ref(), Ok(&first));
+    }
+    assert_eq!((home.newest(), home.withdrawn()), (newest, vec![]));
     assert_eq!(home.devices("bo").await, (vec!["app".into()], 1));
     // No one else's is touched.
     assert_eq!(home.devices("ana").await, (vec!["app".into()], 1));
     home.redeem(&anas.ticket, 12);
 
     // One redeemed a moment ago, which setup has not heard of, is a device.
-    let page = home.redeem(&second.ticket, 11);
+    let page = home.redeem(&first.ticket, 11);
     let third = home.look(&bo, "bo", "app").await.unwrap();
     let both = (vec!["app".into(), "preview".into()], 1);
     assert_eq!(home.devices("bo").await, both);
-    assert_eq!(home.withdrawn(), [first.name.as_str()]);
+    assert_eq!(home.withdrawn(), [""; 0]);
 
     // The browser kept its key, and pairs with it once more.
     assert_eq!(home.redeem(&third.ticket, 11), page);
@@ -603,6 +605,69 @@ async fn previews_do_not_pile_up() {
     assert!(!changes.any(|change| matches!(change, Some(Change::RemoveDevice { .. }))));
     let may_use = home.world.lock().gateway.may_use(&page).clone();
     assert!(may_use.contains("pub-drive/places"), "{may_use:?}");
+}
+
+/// Each device has a ticket of its own. What a setup that ran before has
+/// given out, no one can be given again, so it is withdrawn.
+#[tokio::test(start_paused = true)]
+async fn each_device_has_its_own_ticket_to_look() {
+    let home = a_home_with_previews().await;
+    let phone = home.paired("ana", "app", 1).await;
+    let page = home.paired("ana", "setup", 2).await;
+    let first = home.look(&phone, "ana", "app").await.unwrap();
+    let other = home.look(&page, "ana", "setup").await.unwrap();
+    assert_ne!(first.name, other.name);
+    assert_eq!(home.withdrawn(), [""; 0]);
+    assert_eq!(home.look(&phone, "ana", "app").await.unwrap(), first);
+
+    let Home { world, setup, dir } = home;
+    drop(setup);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let home = Home::start(
+        world,
+        dir,
+        &["pub-build:app:kuri-pub"],
+        vec![PREVIEW.into()],
+    );
+    let new = home.look(&phone, "ana", "app").await.unwrap();
+    let mut old = [first.name, other.name];
+    old.sort();
+    assert_eq!(home.withdrawn(), old);
+    assert_eq!(home.devices("ana").await.1, 1);
+    assert_eq!(home.look(&phone, "ana", "app").await.unwrap(), new);
+}
+
+/// A ticket that is given again can be redeemed for a while yet.
+#[tokio::test(start_paused = true)]
+async fn a_ticket_about_to_run_out_is_given_to_no_one() {
+    let home = a_home_with_previews().await;
+    let bo = home.paired("bo", "app", 1).await;
+    let first = home.look(&bo, "bo", "app").await.unwrap();
+    // It is good for ten minutes.
+    tokio::time::sleep(Duration::from_secs(4 * 60)).await;
+    assert_eq!(home.look(&bo, "bo", "app").await.unwrap(), first);
+    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    let second = home.look(&bo, "bo", "app").await.unwrap();
+    assert_eq!(home.withdrawn(), [first.name]);
+    assert_eq!(home.devices("bo").await.1, 1);
+    // Nor is one that ran out, which setup may have yet to hear.
+    tokio::time::sleep(Duration::from_secs(11 * 60)).await;
+    let third = home.look(&bo, "bo", "app").await.unwrap();
+    assert_ne!(third.name, second.name);
+}
+
+/// A phone that was passed on is given a ticket for whoever has it now, and
+/// never the one that is out for whoever had it.
+#[tokio::test(start_paused = true)]
+async fn a_phone_passed_on_looks_for_its_new_person() {
+    let home = a_home_with_previews().await;
+    let phone = home.paired("ana", "app", 1).await;
+    let anas = home.look(&phone, "ana", "app").await.unwrap();
+    assert_eq!(home.paired("bo", "app", 1).await, phone);
+    let bos = home.look(&phone, "bo", "app").await.unwrap();
+    assert_ne!(bos.name, anas.name);
+    let asked = home.asked("pair ").pop().unwrap();
+    assert!(asked.contains("--person bo "), "{asked}");
 }
 
 /// A phone that was lost leaves no ticket it asked for behind it.

@@ -57,6 +57,9 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 /// The longest wait before the log is read again. A gateway that started
 /// again serves no one until it was.
 const LOG_WAIT: Duration = Duration::from_secs(8);
+/// For how long a ticket to look is given again to the device that asked for
+/// it. It can be redeemed for a while after that, by whoever is given it last.
+const LOOK_AGAIN: Duration = TICKET_LIFE.checked_div(2).unwrap();
 /// The longest wait before a service that did not answer is asked again.
 const SERVICE_WAIT: Duration = Duration::from_secs(60);
 /// For how long a change whose write is not answered is tried again, and the
@@ -163,8 +166,8 @@ impl Handle {
     }
 
     /// A ticket for a preview page, for whoever the device `by` is paired for
-    /// and good on the page at `origin` alone. The one before that no one
-    /// redeemed is withdrawn.
+    /// and good on the page at `origin` alone. While one that it was given is
+    /// out, it is given that one again.
     pub async fn preview(&self, by: &str, origin: &str) -> Result<Paired, Fault> {
         let (by, origin) = (by.to_owned(), origin.to_owned());
         let wanted = Wanted::Preview { by, origin };
@@ -251,6 +254,13 @@ struct Asked {
     why: BTreeMap<String, String>,
 }
 
+/// A ticket to look at what was made for someone, and until when the device
+/// that asked for it is given it again.
+struct Look {
+    paired: Paired,
+    until: Instant,
+}
+
 /// What keeps setup from going on.
 #[derive(Default)]
 struct Troubles {
@@ -280,6 +290,9 @@ pub struct Runner<L, G, S, D> {
     look_for_devices: Instant,
     asked: BTreeMap<String, Asked>,
     asking: JoinSet<(Forget, Result<(), String>)>,
+    /// By device that asked for one, the ticket to look that it was given
+    /// last. A ticket is a secret, and is kept nowhere else.
+    looks: BTreeMap<String, Look>,
     troubles: Troubles,
     requests: mpsc::Receiver<Request>,
     view: watch::Sender<Arc<View>>,
@@ -324,6 +337,7 @@ where
             look_for_devices: now,
             asked: BTreeMap::new(),
             asking: JoinSet::new(),
+            looks: BTreeMap::new(),
             troubles: Troubles::default(),
             requests,
             view,
@@ -877,15 +891,44 @@ where
             ));
         };
         let device = preview_of(&asks.person);
-        // Those before that no one redeemed go, so that none pile up. A page
-        // that has just redeemed one is a device by now, and stays: its
+        // A page that has just redeemed one is a device by now, and stays: its
         // ticket withdrawn, it would be unpaired.
         if self.kept.home.tickets.values().any(|t| t.pairs == device) && !self.tickets().await {
             let why = "it did not say whether the ticket before was redeemed; ask again";
             return Err(Fault::new(Code::Gateway, why));
         }
-        self.withdraw(None, |pairs| *pairs == device).await?;
-        self.pair(None, device, origin).await
+        let home = &self.kept.home;
+        self.looks
+            .retain(|_, look| home.tickets.contains_key(&look.paired.ticket.id()));
+        // Asked again, there is one ticket still, and nothing to write. One
+        // about to run out would do whoever is given it no good. One from
+        // before the device was passed on is for the person who had it.
+        if let Some(look) = self.looks.get(by)
+            && home.tickets[&look.paired.ticket.id()].pairs == device
+            && Instant::now() < look.until
+        {
+            return Ok(look.paired.clone());
+        }
+        // So this one goes, and any that no device can be given again: those
+        // of a setup that ran before.
+        let others = self.looks.iter().filter(|(device, _)| *device != by);
+        let others: BTreeSet<String> = others.map(|(_, look)| look.paired.ticket.id()).collect();
+        let tickets = self.kept.home.tickets.iter();
+        let old: Vec<String> = tickets
+            .filter(|(name, ticket)| ticket.pairs == device && !others.contains(*name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for ticket in old {
+            self.write(None, &Change::WithdrawTicket { ticket }).await?;
+        }
+        let until = Instant::now() + LOOK_AGAIN;
+        let paired = self.pair(None, device, origin).await?;
+        let look = Look {
+            paired: paired.clone(),
+            until,
+        };
+        self.looks.insert(by.to_owned(), look);
+        Ok(paired)
     }
 
     /// Reads the log to its end, unless it has been; tries until `until`.

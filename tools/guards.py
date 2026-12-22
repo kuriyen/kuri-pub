@@ -886,7 +886,7 @@ M = [
  ("setup: a device just paired again", "runner.rs", "                self.tickets().await;\n                // Nor is", "                // Nor is", 12),
  ("setup: a lost phone's ticket to look", "runner.rs", "                    self.withdraw(by, |device| *device == theirs).await?;\n", "                    let _ = theirs;\n", 12),
  ("setup: only the phone and the setup page look", "runner.rs", "asks.filter(|device| asks_for_previews(device.role)) else {", "asks else {", 12),
- ("setup: one ticket to look at a time", "runner.rs", "        self.withdraw(None, |pairs| *pairs == device).await?;\n", "", 12),
+ ("setup: one ticket to look at a time", "runner.rs", "        for ticket in old {\n            self.write(None, &Change::WithdrawTicket { ticket }).await?;\n        }\n", "        let _ = old;\n", 12),
  ("setup: a preview just opened is a device", "runner.rs", " && !self.tickets().await {", " && false {", 12),
  ("setup: checked before the gateway is asked", "runner.rs", "        home.take(&issued(\"checked\"))\n            .map_err(|e| Fault::new(Code::BadName, e.to_string()))?;\n", "        let _ = home.take(&issued(\"checked\"));\n", 12),
  ("setup: a ticket no one was given", "runner.rs", "                let _ = gateway::withdraw(&self.gateway, &name).await;\n", "", 12),
@@ -943,6 +943,10 @@ M = [
  ("setup: no program is paired as who left", "runner.rs", "            None if home.used(name) => {", "            None if name.is_empty() => {", 12),
  ("setup: an agent's programs go with it", "runner.rs", "                for device in programs {", "                for device in programs.into_iter().take(0) {", 12),
  ("setup: an agent's tickets go with it", "runner.rs", "                self.withdraw(by, is_it).await?;\n", "", 12),
+ ("setup: a ticket to look is given again", "runner.rs", "            return Ok(look.paired.clone());\n", "            let _ = look;\n", 12),
+ ("setup: a ticket to look has some time left", "runner.rs", "            && Instant::now() < look.until\n", "", 12),
+ ("setup: a ticket to look is for whose the phone is", "runner.rs", "            && home.tickets[&look.paired.ticket.id()].pairs == device\n", "", 12),
+ ("setup: another device's ticket to look stays", "runner.rs", "ticket.pairs == device && !others.contains(*name)", "ticket.pairs == device", 12),
 ]
 only = sys.argv[1:]
 bad = []

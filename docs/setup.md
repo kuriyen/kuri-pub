@@ -493,8 +493,10 @@ thing a person can also ask for themselves (`look_ticket`, "Its methods",
 below), since pressing "Look at it" is to be all it takes.
 - It pairs a device of their own, which only reads, and only what they were
   given: nothing they could not read already.
-- At most one such ticket is out for a person. A new one withdraws the one
-  before.
+- At most one such ticket is out for each device that asks. Asked again
+  within five minutes, setup answers with the same one, and writes nothing.
+  After that it withdraws it and issues another, so that whoever is given one
+  has some minutes left to use it.
 - The preview page keeps its key, and pairs with it again each time. That is
   one device in the household, not one for each look.
 - The household lists it as the person's, like any other device. Unpairing a
