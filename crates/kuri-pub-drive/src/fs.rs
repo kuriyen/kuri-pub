@@ -24,7 +24,6 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
 
 use kuri_pub::drive::{Entry, EntryPage, OWN_FOLDER, TrashPage, Trashed};
 use kuri_pub::names::check_segment;
@@ -340,8 +339,12 @@ fn walk_from(root: &OwnedFd, names: &[&str]) -> Result<OwnedFd, Error> {
 
 /// Which folder or file an open handle is: its device and inode.
 fn identity(fd: &OwnedFd) -> Result<(u64, u64), Error> {
-    let st = rustix::fs::fstat(fd).map_err(from_errno)?;
-    Ok((widen(st.st_dev), widen(st.st_ino)))
+    Ok(id_of(&rustix::fs::fstat(fd).map_err(from_errno)?))
+}
+
+/// Which folder or file `st` is of: its device and inode.
+pub(crate) fn id_of(st: &Stat) -> (u64, u64) {
+    (widen(st.st_dev), widen(st.st_ino))
 }
 
 /// The names a folder holds, but `.` and `..`.
@@ -480,19 +483,13 @@ fn random_hex() -> Result<String, Error> {
 }
 
 impl Place {
-    /// The place whose folder is `path`, which must exist.
-    pub fn open(path: &Path) -> Result<Place, Error> {
-        let root = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| Error::Storage(format!("{}: {e}", path.display())))?;
-        Ok(Place {
+    /// The place whose folder `root` is, opened to read.
+    pub fn of(root: OwnedFd) -> Place {
+        Place {
             root,
             linking: false,
             before_move: Hook::default(),
-        })
+        }
     }
 
     /// The same place, running `hook` between the last look at what is
@@ -515,25 +512,30 @@ impl Place {
         }
     }
 
-    /// The place whose folder is `name` in `parent`, made if it is not
-    /// there: a person's own folder.
-    pub fn open_or_make(parent: &Path, name: &str) -> Result<Place, Error> {
+    /// The place whose folder is `name` in `parent`, a person's own: if
+    /// `make`, made when it is not there.
+    pub fn own_of(parent: &OwnedFd, name: &str, make: bool) -> Result<Place, Error> {
         makeable(name)?;
-        let parent = Place::open(parent)?;
-        match rustix::fs::mkdirat(&parent.root, name, Mode::from_raw_mode(0o750)) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(e) => return Err(from_errno(e)),
+        if make {
+            match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o750)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(from_errno(e)),
+            }
         }
-        Ok(Place {
-            root: open_dir(&parent.root, name)?,
-            linking: false,
-            before_move: Hook::default(),
-        })
+        open_dir(parent, name).map(Place::of)
+    }
+
+    /// Makes the place ready to be changed: finds how its file system
+    /// changes a name ([`Place::check_renames`]), and clears what an earlier
+    /// run left half done. Called once, before any request.
+    pub fn ready(mut self) -> Result<Place, Error> {
+        self.check_renames()?;
+        self.clear_unfinished()?;
+        Ok(self)
     }
 
     /// Clears what an earlier run left half done: files on their way in,
-    /// and removals cut short before their item was in the trash. Called
-    /// once, when the drive opens the place, before any request: nothing
+    /// and removals cut short before their item was in the trash. Nothing
     /// is on its way in yet.
     pub fn clear_unfinished(&self) -> Result<(), Error> {
         let tmp = self.own("tmp")?;

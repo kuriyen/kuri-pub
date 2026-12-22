@@ -63,8 +63,12 @@ kind = "video"                    # a hint for the front, below
 - A place with `{person}`, which must be the last name of its path, is a
   different folder for each person, made the first time they ask, and no
   one else's: its `read` and `write` can only be `self`.
+- A place with no `write` is only ever read: the drive puts nothing of its
+  own there, not even a person's own folder, so it may be mounted
+  read-only.
 - No place's folder is, holds or is inside another's, so each file is
-  under one rule.
+  under one rule. Nor may one meet the drive's own `state`, where its key
+  is.
 - `kind` (`files` by default, `books`, `video`, `music`, `games`; any
   other word is refused) tells the front which app opens what is inside.
   The drive itself treats every place alike.
@@ -74,11 +78,45 @@ kind = "video"                    # a hint for the front, below
   adults alone would be one word in this file away from giving every book to
   a minor. The config's `library` lists those
   folders, `[]` if there is none, and the drive refuses to start with a
-  place whose folder is, holds or is inside one of them, links resolved.
-  Adults manage the library's files over the home's share. The paths are as
-  the drive sees them: a second mount of a library folder (a bind mount, a
-  share mounted back) is not seen as the same folder, so the drive's host,
-  or its container, mounts the places and nothing else.
+  place whose folder is, holds or is inside one of them. Adults manage the
+  library's files over the home's share.
+
+**How folders are told apart.** Before it answers anyone, the drive opens
+each place's folder and finds each of the library's, and goes by the folders
+themselves, not by their paths: a link to a library folder is that folder,
+and so is a mount of it, or of a part of a disk that holds it, wherever it
+is mounted (a container's volumes are such mounts), or one mounted somewhere
+inside a place. From then on it serves the folders it opened, whatever their
+paths lead to later. So:
+
+- The drive must see the library's folders, though it needs no right to read
+  what is in them. In a container, mount them too, read-only. One that is not
+  there stops the drive from starting.
+- Start it once the disks are mounted, and again after mounting or moving
+  any of these folders: it looks once, as it starts.
+- Where it cannot tell whether two folders meet, it does not start either.
+  Three kinds of mount show files that are somewhere else as well and do not
+  say where:
+  - a union of disks (mergerfs, overlayfs). Two folders of one union are told
+    apart by their paths on it, so give the places, `library` and `state` all
+    as folders of the union, or all as folders of the disks under it;
+  - a network share, which may be this machine's own. Give the folder as it
+    is on the disk;
+  - the root of a chroot, which the kernel does not list among the mounts.
+    Mount that folder on itself before the chroot is entered
+    (`mount --bind DIR DIR`).
+- It does not see that a file in a place is a copy of a book, or a hard link
+  to one.
+
+**What a place is on.** A place that is changed is on a file system of this
+machine's own disks, and one that keeps files apart from each other: over a
+network share (NFS, SMB, a virtual machine's shared folder) the drive would
+learn late or never that a PC changed a file, and FAT and exFAT keep too
+little of a file to tell. The drive refuses to change anything on those, by
+name; a place that is only read may be on them.
+
+One drive at a time changes a folder: a second, started on a folder of the
+first's, is refused.
 
 ## Who
 

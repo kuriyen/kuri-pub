@@ -1,6 +1,7 @@
 //! The drive as a Kuri Link service: who may do what in which place, and
 //! the bytes of a file both ways on its streams.
 
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Service, Value};
@@ -56,12 +57,19 @@ struct Setup {
 /// and ana and bo change, and films only adults read.
 fn setup() -> Setup {
     let root = tempfile::tempdir().unwrap();
-    for dir in ["home", "family", "films", "books"] {
+    for dir in ["home", "family", "films", "books", "state"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
     }
     std::fs::write(root.path().join("films/film.mkv"), b"0123456789").unwrap();
-    let r = root.path().display();
-    let config = Config::parse(&format!(
+    Setup {
+        drive: Arc::new(Drive::new(config(root.path())).unwrap()),
+        root,
+    }
+}
+
+fn config(root: &std::path::Path) -> Config {
+    let r = root.display();
+    Config::parse(&format!(
         r#"
         state = "{r}/state"
         library = ["{r}/books"]
@@ -85,12 +93,7 @@ fn setup() -> Setup {
         kind = "video"
         "#
     ))
-    .unwrap();
-    config.check_disk().unwrap();
-    Setup {
-        drive: Arc::new(Drive::new(config).unwrap()),
-        root,
-    }
+    .unwrap()
 }
 
 async fn call<T: serde::de::DeserializeOwned>(
@@ -372,6 +375,110 @@ async fn a_device_does_only_what_its_role_is_for() {
         let family = places.iter().find(|p| p.place == "Family").unwrap();
         assert_eq!(family.write, write, "{role}");
     }
+}
+
+/// The check against the library is made on the folders the drive opens, so
+/// there is no drive without it, and it is those folders that are served,
+/// whatever their paths lead to afterwards.
+#[tokio::test]
+async fn no_drive_serves_a_folder_it_did_not_check() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    for dir in ["home", "family", "books", "state"] {
+        std::fs::create_dir(r.join(dir)).unwrap();
+    }
+    // Films are the library's, by a link.
+    std::os::unix::fs::symlink(r.join("books"), r.join("films")).unwrap();
+    let e = Drive::new(config(r)).unwrap_err();
+    assert!(e.contains("Films") && e.contains("age rating"), "{e}");
+
+    std::fs::remove_file(r.join("films")).unwrap();
+    std::fs::create_dir(r.join("films")).unwrap();
+    std::fs::write(r.join("books/book.pdf"), b"a book").unwrap();
+    std::fs::create_dir(r.join("books/bo")).unwrap();
+    let s = Setup {
+        drive: Arc::new(Drive::new(config(r)).unwrap()),
+        root,
+    };
+    let r = s.root.path();
+    // The folder for everyone's own, and the family's, now lead there.
+    for dir in ["home", "family"] {
+        std::fs::rename(r.join(dir), r.join(format!("{dir} before"))).unwrap();
+        std::os::unix::fs::symlink(r.join("books"), r.join(dir)).unwrap();
+    }
+    for place in ["Mine", "Family"] {
+        let page: EntryPage = call(&s, Some("bo"), drive::LIST, list(place, ""))
+            .await
+            .unwrap();
+        assert_eq!(page.items, [], "{place}");
+        put(&s, "bo", place, "new", b"new").await.unwrap();
+    }
+    assert!(r.join("home before/bo/new").exists());
+    assert!(r.join("family before/new").exists());
+    assert_eq!(std::fs::read_dir(r.join("books")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(r.join("books/bo")).unwrap().count(), 0);
+}
+
+/// Two drives would each clear what the other has on its way in.
+#[tokio::test]
+async fn a_folder_that_is_changed_is_one_drives_at_a_time() {
+    let s = setup();
+    put(&s, "ana", "Mine", "a", b"a").await.unwrap();
+    let e = Drive::new(config(s.root.path())).unwrap_err();
+    assert!(e.contains("Mine") && e.contains("another drive"), "{e}");
+    let Setup { drive, root } = s;
+    drop(drive);
+    Drive::new(config(root.path())).unwrap();
+}
+
+/// A place no one may change is a folder the drive needs no right to write:
+/// nothing of its own is put there, and it may be mounted read-only.
+#[tokio::test]
+async fn a_place_no_one_changes_is_only_read() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    for dir in ["films", "scans/bo", "state"] {
+        std::fs::create_dir_all(r.join(dir)).unwrap();
+    }
+    std::fs::write(r.join("films/film.mkv"), b"film").unwrap();
+    std::fs::write(r.join("scans/bo/page.pdf"), b"page").unwrap();
+    let at = r.display();
+    let config = || {
+        Config::parse(&format!(
+            "state = \"{at}/state\"\nlibrary = []\n\
+             [[place]]\nname = \"Films\"\npath = \"{at}/films\"\nread = \"everyone\"\n\
+             [[place]]\nname = \"Scans\"\npath = \"{at}/scans/{{person}}\"\nread = \"self\"\n"
+        ))
+        .unwrap()
+    };
+    let read_only = |yes: bool| {
+        for dir in ["films", "scans/bo", "scans"] {
+            let mode = if yes { 0o555 } else { 0o755 };
+            std::fs::set_permissions(r.join(dir), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    read_only(true);
+    let s = Setup {
+        drive: Arc::new(Drive::new(config()).unwrap()),
+        root: tempfile::tempdir().unwrap(),
+    };
+    for (place, name) in [("Films", "film.mkv"), ("Scans", "page.pdf")] {
+        let page: EntryPage = call(&s, Some("bo"), drive::LIST, list(place, ""))
+            .await
+            .unwrap();
+        let names: Vec<&str> = page.items.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, [name]);
+        let e = refusal(&s, caller(Some("bo")), drive::PUT, place).await;
+        assert_eq!(code(&e.unwrap()), "read_only");
+    }
+    // No scans of ana's yet: no folder is made for her.
+    let e = refusal(&s, caller(Some("ana")), drive::LIST, "Scans").await;
+    assert_eq!(code(&e.unwrap()), "not_found");
+    // Another drive may read them as well.
+    Drive::new(config()).unwrap();
+    read_only(false);
+    let held = |dir: &str| std::fs::read_dir(r.join(dir)).unwrap().count();
+    assert_eq!((held("films"), held("scans"), held("scans/bo")), (1, 1, 1));
 }
 
 #[tokio::test]

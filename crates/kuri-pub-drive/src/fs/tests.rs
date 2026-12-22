@@ -12,9 +12,15 @@ thread_local! {
     static LINKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The folder at `path`, as the drive opens it at its start.
+fn opened(path: &std::path::Path) -> OwnedFd {
+    let how = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    rustix::fs::open(path, how, Mode::empty()).unwrap()
+}
+
 fn place() -> (tempfile::TempDir, Place) {
     let dir = tempfile::tempdir().unwrap();
-    let place = Place::open(dir.path()).unwrap();
+    let place = Place::of(opened(dir.path()));
     let place = if LINKING.get() {
         place.linking()
     } else {
@@ -323,14 +329,22 @@ fn a_name_that_is_not_utf8_is_listed_and_not_found() {
 #[test]
 fn a_persons_folder_is_made_the_first_time() {
     let homes = tempfile::tempdir().unwrap();
-    let ana = Place::open_or_make(homes.path(), "ana").unwrap();
+    let all = opened(homes.path());
+    // Only where the person may change it.
+    assert_eq!(
+        Place::own_of(&all, "ana", false).err(),
+        Some(Error::NotFound)
+    );
+    let ana = Place::own_of(&all, "ana", true).unwrap();
     put(&ana, "a", b"a").unwrap();
-    let again = Place::open_or_make(homes.path(), "ana").unwrap();
-    assert_eq!(read(&again, "a"), b"a");
-    assert!(Place::open_or_make(homes.path(), "..").is_err());
-    assert!(Place::open_or_make(homes.path(), "a/b").is_err());
+    for make in [true, false] {
+        let again = Place::own_of(&all, "ana", make).unwrap();
+        assert_eq!(read(&again, "a"), b"a");
+    }
     symlink("/", homes.path().join("bo")).unwrap();
-    assert!(Place::open_or_make(homes.path(), "bo").is_err());
+    for bad in ["..", "a/b", "bo"] {
+        assert!(Place::own_of(&all, bad, true).is_err(), "{bad}");
+    }
 }
 
 #[test]

@@ -553,6 +553,20 @@ M = [
  ("drive: a method not sorted is a change", "asker.rs", "is_none_or(|m| m.kind != MethodKind::Read)", "is_some_and(|m| m.kind != MethodKind::Read)", 10),
  ("drive: places say what the device may do", "service.rs", "                write: asker.changes() && p.may_write(&asker),", "                write: p.may_write(&asker),", 10),
  ("drive: the trash is for those who may change", "service.rs", "        if (changes || method == drive::TRASH) && !rule.may_write(&asker) {", "        if changes && !rule.may_write(&asker) {", 10),
+ ("drive: no place meets the library", "folders.rs", "            &library,\n", "            &[],\n", 10),
+ ("drive: no place shows the drive's key", "folders.rs", "        apart(&state, ", "        apart(&[], ", 10),
+ ("drive: no file is under two rules", "folders.rs", "        apart(&places, ", "        apart(&[], ", 10),
+ ("drive: a mount of a folder is that folder", "folders.rs", "                    Some(true) => return Some(true),", "                    Some(true) => {}", 10),
+ ("drive: what is mounted inside a place counts", "folders.rs", ".chain(mounts.inside(&real))", ".chain(mounts.inside(&real).take(0))", 10),
+ ("drive: a folder is known by its inode", "folders.rs", "        if self.up.contains(&other.up[0]) || other.up.contains(&self.up[0]) {", "        if false {", 10),
+ ("drive: what cannot be told is refused", "folders.rs", "                    None => told = None,", "                    None => {}", 10),
+ ("drive: only disks are told apart by device", "folders.rs", "                let disks = self.device.0 != 0 && other.device.0 != 0;", "                let disks = true;", 10),
+ ("drive: a union or a network share may be any folder", "folders.rs", "            (Some(_), Some(_)) => (self.own && other.own).then_some(false),", "            (Some(_), Some(_)) => Some(false),", 10),
+ ("drive: no change over the network or on FAT", "folders.rs", "        if !place.is_only_read() && NOT_CHANGED.contains(&&found.kind[..]) {", "        if false {", 10),
+ ("drive: a folder is one drive's at a time", "folders.rs", "        Err(Errno::WOULDBLOCK) => Err(\"another drive is serving this folder\".into()),", "        Err(Errno::WOULDBLOCK) => Ok(()),", 10),
+ ("drive: a place no one changes is not held", "service.rs", "                if !rule.is_only_read() {\n                    folders::hold", "                if true {\n                    folders::hold", 10),
+ ("drive: a shared place no one changes is not written", "service.rs", "                    Folder::Shared(_) if rule.is_only_read() => {", "                    Folder::Shared(_) if false => {", 10),
+ ("drive: a person's place no one changes is not written", "service.rs", "Place::own_of(&parent, &person, !only_read)?", "Place::own_of(&parent, &person, true)?", 10),
 ]
 only = sys.argv[1:]
 bad = []

@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::io::SeekFrom;
+use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
@@ -28,6 +29,7 @@ use tokio::sync::OnceCell;
 
 use crate::asker::{self, Asker};
 use crate::config::{Config, Folder, PlaceRule};
+use crate::folders;
 use crate::fs::{self, Place};
 
 /// The size of the chunks a file is sent and taken in.
@@ -48,13 +50,22 @@ struct OwnCell {
     opening: Arc<tokio::sync::Mutex<Option<Arc<Place>>>>,
 }
 
+/// A place's folder, opened when the drive started.
+#[derive(Debug)]
+enum Opened {
+    /// One folder, the same for everyone.
+    Shared(Arc<Place>),
+    /// The folder that holds each person's own.
+    PerPerson(Arc<OwnedFd>),
+}
+
 /// The drive, serving the places its config names.
 #[derive(Debug)]
 pub struct Drive {
     config: Config,
-    /// Each place's folder, opened once, in the config's order; none for a
-    /// place with a folder for each person.
-    shared: Vec<Option<Arc<Place>>>,
+    /// Each place's folder, in the config's order. Opened once, so what was
+    /// checked at the start is what is served.
+    folders: Vec<Opened>,
     /// The persons' own folders, by place and person: each opened, checked
     /// and cleared once, by the first request that needs it, while any other
     /// waits for it. A second clearing could take away an upload the first
@@ -63,26 +74,34 @@ pub struct Drive {
 }
 
 impl Drive {
-    /// The drive for `config`, its shared places' folders opened and
-    /// checked.
+    /// The drive for `config`, its places' folders opened, seen to be apart
+    /// from each other, from the library's and from the drive's own state,
+    /// which must be there, and held for this drive alone.
     pub fn new(config: Config) -> Result<Drive, String> {
-        let shared = config
-            .places
-            .iter()
-            .map(|place| match &place.folder {
-                Folder::Shared(path) => Place::open(path)
-                    .and_then(|mut p| {
-                        p.check_renames()?;
-                        p.clear_unfinished()?;
-                        Ok(Some(Arc::new(p)))
-                    })
-                    .map_err(|e| format!("place {:?}: {e}", place.name)),
-                Folder::PerPerson(_) => Ok(None),
+        let folders = (config.places.iter())
+            .zip(folders::open(&config)?)
+            .map(|(rule, folder)| {
+                // Of one no one may change, nothing is written: it may be
+                // mounted read-only, and be another drive's too.
+                if !rule.is_only_read() {
+                    folders::hold(&folder).map_err(|e| format!("place {:?}: {e}", rule.name))?;
+                }
+                Ok(match &rule.folder {
+                    Folder::PerPerson(_) => Opened::PerPerson(Arc::new(folder)),
+                    Folder::Shared(_) if rule.is_only_read() => {
+                        Opened::Shared(Arc::new(Place::of(folder)))
+                    }
+                    Folder::Shared(_) => Opened::Shared(Arc::new(
+                        Place::of(folder)
+                            .ready()
+                            .map_err(|e| format!("place {:?}: {e}", rule.name))?,
+                    )),
+                })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, String>>()?;
         Ok(Drive {
             config,
-            shared,
+            folders,
             own: Mutex::default(),
         })
     }
@@ -116,9 +135,9 @@ impl Drive {
                 "this device was paired to look and not to change anything",
             ));
         }
-        match (&self.shared[i], &rule.folder) {
-            (Some(place), _) => Ok(place.clone()),
-            (None, Folder::PerPerson(parent)) => {
+        match &self.folders[i] {
+            Opened::Shared(place) => Ok(place.clone()),
+            Opened::PerPerson(parent) => {
                 let cell = self
                     .own
                     .lock()
@@ -135,13 +154,12 @@ impl Drive {
                         if let Some(place) = opened.as_ref() {
                             return Ok(place.clone());
                         }
-                        let parent = parent.clone();
+                        let (parent, only_read) = (parent.clone(), rule.is_only_read());
                         blocking(move || {
-                            let mut place = Place::open_or_make(&parent, &person)?;
-                            place.check_renames()?;
+                            let place = Place::own_of(&parent, &person, !only_read)?;
                             #[cfg(test)]
                             let _in = tests::Opening::enter();
-                            place.clear_unfinished()?;
+                            let place = if only_read { place } else { place.ready()? };
                             let place = Arc::new(place);
                             *opened = Some(place.clone());
                             Ok(place)
@@ -151,7 +169,6 @@ impl Drive {
                     .await?;
                 Ok(place.clone())
             }
-            (None, Folder::Shared(_)) => unreachable!("a shared place's folder is opened at start"),
         }
     }
 
@@ -520,14 +537,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_first_open_dropped_midway_is_not_cleared_over() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("home")).unwrap();
+        for dir in ["home", "state"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
         let r = root.path().display();
         let config = Config::parse(&format!(
             "state = \"{r}/state\"\nlibrary = []\n\
              [[place]]\nname = \"Mine\"\npath = \"{r}/home/{{person}}\"\nwrite = \"self\"\n"
         ))
         .unwrap();
-        config.check_disk().unwrap();
         let drive = Arc::new(Drive::new(config).unwrap());
         let list = |drive: Arc<Drive>| async move {
             drive

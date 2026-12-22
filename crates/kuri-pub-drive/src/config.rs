@@ -170,6 +170,11 @@ impl PlaceRule {
     pub fn may_write(&self, asker: &Asker) -> bool {
         self.write.takes_in(asker)
     }
+
+    /// Whether no one may change it, so that the drive only ever reads it.
+    pub fn is_only_read(&self) -> bool {
+        self.write.is_no_one()
+    }
 }
 
 /// The drive's config, checked.
@@ -186,15 +191,14 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads and checks the config at `path`, against the folders on disk.
+    /// Reads and checks the config at `path`. Its folders are looked at when
+    /// the drive opens them.
     pub fn read(path: &Path) -> Result<Config, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let config = Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        config.check_disk()?;
-        Ok(config)
+        Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Reads and checks a config's text, without looking at the disk.
+    /// Reads and checks a config's text.
     pub fn parse(text: &str) -> Result<Config, String> {
         let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
         if written.adults.is_some() {
@@ -226,63 +230,10 @@ impl Config {
         })
     }
 
-    /// Checks the folders on disk: each place's folder (for a place with
-    /// `{person}`, the one that holds them) and the library's are there,
-    /// and no place's is, holds or is inside another's, or the library's.
-    ///
-    /// No place meets the library's folders, whoever may read it: only the
-    /// library knows a book's age rating, and a place for adults alone would
-    /// be one word in this file away from giving every book to a minor.
-    /// Adults manage the library's files at home, over the share.
-    pub fn check_disk(&self) -> Result<(), String> {
-        let real = |path: &Path, what: &str| -> Result<PathBuf, String> {
-            let real = std::fs::canonicalize(path)
-                .map_err(|e| format!("{what} {}: {e}", path.display()))?;
-            if !real.is_dir() {
-                return Err(format!("{what} {} is not a folder", path.display()));
-            }
-            Ok(real)
-        };
-        let library: Vec<PathBuf> = self
-            .library
-            .iter()
-            .map(|p| real(p, "library"))
-            .collect::<Result<_, _>>()?;
-        let mut seen: Vec<(&str, PathBuf)> = Vec::new();
-        for place in &self.places {
-            let folder = match &place.folder {
-                Folder::Shared(p) | Folder::PerPerson(p) => p,
-            };
-            let at = real(folder, &format!("place {:?}:", place.name))?;
-            if let Some((other, _)) = seen.iter().find(|(_, p)| meets(p, &at)) {
-                return Err(format!(
-                    "places {other:?} and {:?} share a folder, or one holds the other: \
-                     a file would be under two rules",
-                    place.name
-                ));
-            }
-            if let Some(books) = library.iter().find(|l| meets(l, &at)) {
-                return Err(format!(
-                    "place {:?} meets the library's {}: books are read through the \
-                     library, which alone keeps a book from a minor by its age rating",
-                    place.name,
-                    books.display()
-                ));
-            }
-            seen.push((&place.name, at));
-        }
-        Ok(())
-    }
-
     /// A file in the state.
     pub fn kept(&self, name: &str) -> PathBuf {
         self.state.join(name)
     }
-}
-
-/// Whether one folder is, holds or is inside the other.
-fn meets(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
 }
 
 fn person(name: &str, list: &str) -> Result<(), String> {
@@ -539,53 +490,6 @@ mod tests {
         }
     }
 
-    /// A tree on disk: the library, and folders to make places of.
-    fn disk() -> (tempfile::TempDir, String) {
-        let root = tempfile::tempdir().unwrap();
-        for dir in ["books/kids", "home", "family", "films"] {
-            std::fs::create_dir_all(root.path().join(dir)).unwrap();
-        }
-        let r = root.path().display().to_string();
-        (root, r)
-    }
-
-    fn on_disk(r: &str, places: &str) -> Result<(), String> {
-        Config::parse(&format!(
-            "state = \"{r}/state\"\nlibrary = [\"{r}/books\"]\n{places}"
-        ))
-        .unwrap()
-        .check_disk()
-    }
-
-    #[test]
-    fn no_place_meets_the_library_whoever_reads_it() {
-        let (_root, r) = disk();
-        let place = |path: &str, read: &str| {
-            format!("[[place]]\nname = \"B\"\npath = \"{r}{path}\"\nread = {read}\n")
-        };
-        for (path, read) in [
-            // Even for adults alone: books are read through the library.
-            ("/books", "\"adults\""),
-            ("/books", "[\"ana\"]"),
-            ("/books", "\"everyone\""),
-            ("/books/kids", "\"everyone\""),
-            // A place that holds the library holds its books too.
-            ("", "\"adults\""),
-        ] {
-            let e = on_disk(&r, &place(path, read)).unwrap_err();
-            assert!(e.contains("age rating"), "{path} {read}: {e}");
-        }
-        let e = on_disk(
-            &r,
-            &format!(
-                "[[place]]\nname = \"M\"\npath = \"{r}/books/{{person}}\"\nwrite = \"self\"\n"
-            ),
-        )
-        .unwrap_err();
-        assert!(e.contains("age rating"), "{e}");
-        assert_eq!(on_disk(&r, &place("/films", "\"adults\"")), Ok(()));
-    }
-
     #[test]
     fn a_config_that_says_nothing_of_the_library_is_refused() {
         let e = Config::parse(
@@ -597,61 +501,5 @@ mod tests {
             "state = \"/s\"\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
         )
         .unwrap();
-    }
-
-    #[test]
-    fn a_link_to_the_library_is_the_library() {
-        let (root, r) = disk();
-        std::os::unix::fs::symlink(root.path().join("books"), root.path().join("shelf")).unwrap();
-        let e = on_disk(
-            &r,
-            &format!("[[place]]\nname = \"S\"\npath = \"{r}/shelf\"\nread = \"everyone\"\n"),
-        )
-        .unwrap_err();
-        assert!(e.contains("age rating"), "{e}");
-    }
-
-    #[test]
-    fn each_file_is_under_one_rule() {
-        let (_root, r) = disk();
-        let two = |a: &str, b: &str| {
-            format!(
-                "[[place]]\nname = \"A\"\npath = \"{r}{a}\"\nread = \"adults\"\n\
-                 [[place]]\nname = \"B\"\npath = \"{r}{b}\"\nread = \"adults\"\n"
-            )
-        };
-        assert_eq!(on_disk(&r, &two("/family", "/films")), Ok(()));
-        for (a, b) in [
-            ("/family", "/family"),
-            ("/home", "/home/{person}"),
-            // The second holds the first (and the library: the overlap is
-            // found first).
-            ("/films", ""),
-        ] {
-            let places = two(a, b).replace(
-                &format!("\"{r}/home/{{person}}\"\nread = \"adults\""),
-                &format!("\"{r}/home/{{person}}\"\nread = \"self\""),
-            );
-            let e = on_disk(&r, &places).unwrap_err();
-            assert!(e.contains("two rules"), "{a} {b}: {e}");
-        }
-    }
-
-    #[test]
-    fn a_folder_that_is_not_there_is_refused() {
-        let (_root, r) = disk();
-        let e = on_disk(
-            &r,
-            &format!("[[place]]\nname = \"A\"\npath = \"{r}/nope\"\nread = \"adults\"\n"),
-        )
-        .unwrap_err();
-        assert!(e.contains("nope"), "{e}");
-        let e = Config::parse(&format!(
-            "state = \"/s\"\nlibrary = [\"{r}/shelves\"]\n[[place]]\nname = \"A\"\npath = \"{r}/films\"\nread = \"adults\"\n"
-        ))
-        .unwrap()
-        .check_disk()
-        .unwrap_err();
-        assert!(e.contains("library"), "{e}");
     }
 }
