@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 kuri-pub = { path = "../kuri-pub" }
 kuri-pub-client = { path = "../kuri-pub-client" }
-kuri-link = { git = "https://github.com/kuriyen/kuri-link", rev = "26f3e671c4705a586b2ad4fa0b515087b7df0a23" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.7.0" }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }
