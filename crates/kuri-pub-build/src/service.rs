@@ -90,11 +90,22 @@ fn storage(e: impl std::fmt::Display) -> Fault {
     Fault::new(Code::Storage, e.to_string())
 }
 
-/// Whom the calling agent acts for, as the gateway paired it. The person's
-/// own devices are no agent, and are not taken for one: they hand in no tree.
-fn acts_for(caller: &Caller) -> Option<String> {
+/// The agent that calls, as the gateway paired it.
+struct Paired {
+    /// Whom it acts for.
+    person: String,
+    /// Its name, which is not what it calls itself in what it hands in.
+    agent: String,
+}
+
+/// The agent that calls. The person's own devices are no agent, and are not
+/// taken for one: they hand in no tree.
+fn paired(caller: &Caller) -> Option<Paired> {
     let agent = caller.agent()?;
-    Some(agent.acts_for.as_str().to_owned())
+    Some(Paired {
+        person: agent.acts_for.as_str().to_owned(),
+        agent: agent.name.as_str().to_owned(),
+    })
 }
 
 impl Builder {
@@ -237,16 +248,17 @@ impl ServedFor {
         Ok(())
     }
 
-    /// What `person` told the assistant that it is at work on now, in their
-    /// own words: from the bridge they speak through, since the agent's
+    /// What the person told the agent `by` that it is at work on now, in
+    /// their own words: from the bridge they speak through, since the agent's
     /// account of it is all that the agent hands in. A change is made without
     /// them where the bridge has none to give, and an owner is then told so.
-    async fn told(&self, person: &str) -> Option<Told> {
+    async fn told(&self, by: &Paired) -> Option<Told> {
+        let (person, agent) = (by.person.clone(), by.agent.clone());
         let home = self.builder.home().ok()?;
         let asked = async {
             let bridge = home.app(tinker::APP).await?;
-            let person = person.to_owned();
-            let reply = bridge.call_typed(TOLD, &OfPerson { person }).await;
+            let of = OfPerson { person, agent };
+            let reply = bridge.call_typed(TOLD, &of).await;
             reply.map_err(|e| e.to_string())
         };
         let why = match tokio::time::timeout(HEARD, asked).await {
@@ -254,22 +266,23 @@ impl ServedFor {
             Ok(Err(why)) => why,
             Err(_) => "it did not answer in time".into(),
         };
-        eprintln!("what {person} said for this change is not known: {why}");
+        let Paired { person, agent } = by;
+        eprintln!("what {person} said for {agent}'s change is not known: {why}");
         None
     }
 
     /// Everything a `make` needs that can be refused before its tree is
     /// sent: its base, that base's source, and room for the result's
     /// version.
-    async fn prepare(&self, person: String, args: MakeArgs) -> Result<Making, Fault> {
+    async fn prepare(&self, by: Paired, args: MakeArgs) -> Result<Making, Fault> {
         self.check(&args)?;
         let depot = self.builder.depot()?;
-        let turn = self.builder.turn_of(&person)?;
-        let (base, source) = self.base(&depot, &person, Some(&args.base)).await?;
+        let turn = self.builder.turn_of(&by.person)?;
+        let (base, source) = self.base(&depot, &by.person, Some(&args.base)).await?;
         next_version(base.version(), &BTreeSet::new())?;
         // Now, while the agent waits for this: once it has handed the tree
         // in, it may have gone on to something else.
-        let told = self.told(&person).await;
+        let told = self.told(&by).await;
         let dir = tempfile::Builder::new()
             .prefix("job-")
             .tempdir_in(&self.builder.inner.settings.jobs)
@@ -282,7 +295,7 @@ impl ServedFor {
             served: self.clone(),
             depot,
             base,
-            person,
+            person: by.person,
             told,
             args,
             dir,
@@ -459,13 +472,13 @@ async fn say(
     let _ = send.shutdown().await;
 }
 
-/// The agent's person and the arguments of a request, or its refusal.
+/// The agent that calls and the arguments of a request, or its refusal.
 fn read<T: serde::de::DeserializeOwned>(
     caller: &Caller,
     method: &str,
     args: Value,
-) -> Result<(String, T), Fault> {
-    let person = acts_for(caller).ok_or_else(|| {
+) -> Result<(Paired, T), Fault> {
+    let by = paired(caller).ok_or_else(|| {
         Fault::new(
             Code::NoPerson,
             "the builder takes trees from a person's agent, paired as one",
@@ -474,7 +487,7 @@ fn read<T: serde::de::DeserializeOwned>(
     let args = args
         .deserialized()
         .map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))?;
-    Ok((person, args))
+    Ok((by, args))
 }
 
 fn failed(f: Fault) -> AppError {
@@ -493,9 +506,10 @@ impl Service for ServedFor {
                 return Err(AppError::NoSuchMethod(method));
             }
             let reply = async {
-                let (person, args): (_, BaseArgs) = read(&caller, &method, args)?;
+                let (by, args): (_, BaseArgs) = read(&caller, &method, args)?;
                 let depot = self.builder.depot()?;
-                let (manifest, source) = self.base(&depot, &person, args.version.as_ref()).await?;
+                let (manifest, source) =
+                    self.base(&depot, &by.person, args.version.as_ref()).await?;
                 let reply = BaseReply {
                     version: manifest.version().to_string(),
                     manifest: manifest.digest().clone().into(),
@@ -517,9 +531,10 @@ impl Service for ServedFor {
             match method.as_str() {
                 build::SOURCE => {
                     let packed = async {
-                        let (person, args): (_, BaseArgs) = read(&caller, &method, args)?;
+                        let (by, args): (_, BaseArgs) = read(&caller, &method, args)?;
                         let depot = self.builder.depot()?;
-                        let (_, source) = self.base(&depot, &person, args.version.as_ref()).await?;
+                        let (_, source) =
+                            self.base(&depot, &by.person, args.version.as_ref()).await?;
                         depot.fetch_whole(&source, build::MAX_TREE).await
                     };
                     let packed = packed.await.map_err(failed)?;
@@ -533,8 +548,8 @@ impl Service for ServedFor {
                 }
                 build::MAKE => {
                     let making = async {
-                        let (person, args) = read(&caller, &method, args)?;
-                        self.prepare(person, args).await
+                        let (by, args) = read(&caller, &method, args)?;
+                        self.prepare(by, args).await
                     };
                     let making = making.await.map_err(failed)?;
                     // A task of its own, so the connection's end does not end

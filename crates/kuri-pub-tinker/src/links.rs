@@ -39,6 +39,34 @@ pub struct Asking {
     pub at: PathBuf,
     /// What the app in which a person answers is called, to tell them.
     pub answered_in: String,
+    /// The site of that app, `https://` and its name with nothing after:
+    /// the one a page may send a person to. Without it a page only says what
+    /// the app is called.
+    pub answered_at: Option<String>,
+    /// The name the assistant is paired under at the gateway, as each
+    /// person's agent ([`Host::agent`]).
+    pub agent: Option<String>,
+}
+
+impl Asking {
+    /// Whether a page may offer to open `at`. The host says where a question
+    /// can be answered, and it runs beside a model that reads anything: a
+    /// person who presses the button takes what opens for their account's.
+    fn is_answered_at(&self, at: &str) -> bool {
+        let rest = (self.answered_at.as_deref()).and_then(|site| at.strip_prefix(site));
+        // After the site's name, and not a longer name that begins with it.
+        rest.is_some_and(|rest| rest.starts_with('/'))
+            && at.len() <= 2048
+            && at.bytes().all(|b| b.is_ascii_graphic())
+    }
+}
+
+/// Whether `site` is a site and nothing more: what is under it begins with it
+/// and a slash.
+pub(crate) fn is_site(site: &str) -> bool {
+    let name = site.strip_prefix("https://").unwrap_or_default();
+    let part = |b: u8| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b);
+    !name.is_empty() && name.bytes().all(part)
 }
 
 /// What is kept across restarts.
@@ -127,6 +155,7 @@ impl Links {
                 person: person.to_owned(),
                 asks: self.asks(),
             },
+            agent: self.asking.agent.clone(),
         })
     }
 
@@ -205,7 +234,7 @@ impl Links {
         let stands = match answer {
             Answer::Asked { until, open } => Linking::Asked {
                 until,
-                open,
+                open: open.filter(|at| self.asking.is_answered_at(at)),
                 place: self.asking.answered_in.clone(),
             },
             Answer::Ended { how, why } => Linking::Ended {
@@ -292,16 +321,50 @@ impl Links {
 mod tests {
     use super::*;
 
+    fn asking() -> Asking {
+        Asking {
+            app: "pub".into(),
+            at: "id".into(),
+            answered_in: "home".into(),
+            answered_at: None,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn a_page_opens_only_the_site_that_is_written_down() {
+        let mut asking = asking();
+        assert!(!asking.is_answered_at("https://home.example/q/7"));
+        asking.answered_at = Some("https://home.example".into());
+        assert!(asking.is_answered_at("https://home.example/q/7"));
+
+        for site in [
+            "https://home.example",
+            "https://10.0.0.7:8443",
+            "https://[::1]",
+        ] {
+            assert!(is_site(site), "{site}");
+        }
+        // Each would let something else pass for it, or never match.
+        for site in [
+            "https://",
+            "http://home.example",
+            "home.example",
+            "https://home.example/",
+            "https://home.example/a",
+            "https://a@home.example",
+            "https://home.example?a",
+        ] {
+            assert!(!is_site(site), "{site}");
+        }
+    }
+
     /// An answer can be on its way while its question is taken back. It is
     /// no answer to the one asked since.
     #[test]
     fn an_answer_is_to_the_question_it_was_given_to() {
         let dir = tempfile::tempdir().unwrap();
-        let asking = Asking {
-            app: "pub".into(),
-            at: "id".into(),
-            answered_in: "home".into(),
-        };
+        let asking = asking();
         let links = Links::open(asking, dir.path()).unwrap();
         let asks = |number| {
             let asked = Asked {

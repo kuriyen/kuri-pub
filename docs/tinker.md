@@ -25,7 +25,7 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | `call linking` | `{}` | how that question stands |
 | `call stop_linking` | `{}` | takes it back if it waits still, and says how it stands then |
 | `call forget` | `{person, number}` | setup's, and no device's (setup.md): drops the person's link and the question they asked |
-| `call told` | `{person}` | the builder's, and no device's (builder.md, "What the person said"): `{told?: {text, at, cut?}}`, what the person said that the assistant is at work on now. Absent when it is at work on nothing, or began by itself |
+| `call told` | `{person, agent}` | the builder's, and no device's (builder.md, "What the person said"): `{told?: {text, at, cut?}}`, what the person said that the assistant is at work on now. Absent when it is at work on nothing, or began by itself, and when `agent`, which hands a change in, is not the name the assistant is paired under |
 
 `follow` answers with a CBOR sequence (RFC 8742) of maps of one key, at most 64 KiB each:
 
@@ -68,7 +68,7 @@ An owner has an assistant here once the account it belongs to agreed. They ask o
 | `state` | Says | |
 |---|---|---|
 | `none` | | nobody was asked, or the question was taken back, or the bridge began anew since |
-| `asked` | `until`, `in`, perhaps `open` | it waits, until that many milliseconds since 1970-01-01 UTC, for an answer in the app called `in`; `open` is the `https` address where that app shows it |
+| `asked` | `until`, `in`, perhaps `open` | it waits, until that many milliseconds since 1970-01-01 UTC, for an answer in the app called `in`; `open` is the address where that app shows it, on the site the bridge's configuration names and on no other |
 | `linked` | `account` | they agreed: `follow` has the conversation now |
 | `ended` | `how`, `why` | it is over without that; `why` is a sentence for the person |
 
@@ -105,6 +105,8 @@ state = "/var/lib/kuri-pub-tinker"      # its key, where the gateway is, and the
 app = "pub"                             # what the assistant knows this app as
 at = "/run/user/1000/tinker/pub/id"     # the directory of its program's sockets
 answered_in = "home"                    # what the app is called in which people answer
+answered_at = "https://home.example"    # and its site, if it is on the web
+agent = "tinker"                        # what the assistant is paired as, to hand changes in
 ```
 
 It names no person: each owner links their own. In the directory are `link.sock`, where links are asked for, and for each account that is linked one named by its number, such as `17.sock`. The program there says which account it is for; unless that is the one the person linked, the bridge shows its conversation to no one. Which is whose, the bridge keeps in `state` as `links.json`.
@@ -117,8 +119,14 @@ person = "ana"                          # as the household names them
 account = "ana"                         # whose assistant it is
 app = "pub"
 at = "/run/user/1000/tinker/pub.sock"   # where its program answers
+agent = "tinker"                        # what it is paired as
 ```
 
 One conversation is one person's, and one socket one conversation's. Again the program at the socket says whose assistant it is, by the account's name.
+
+- **`answered_at` is where a page may send people to answer.** The assistant's program says where a question opens, and a person takes what a button opens for their account's own app. So an address elsewhere is not passed on, and without `answered_at` none is: a page then says what the app is called and no more.
+- **`agent` is the NAME in the gateway's `pair agent NAME`**, the same for everyone whose assistant this is. A person can have other agents that hand changes in. What they said to this one is given for its changes alone, and without `agent` for none.
+
+**One user is one trust.** The bridge, the assistant's program and the model it runs are the same user here, so a model that set out to could read and write what the other two keep: the bridge's key, which account is whose, and what the program wrote down of a conversation. What the bridge says a person said is therefore as good as that program's record of it, and no better.
 
 The first time, leave a ticket from the gateway's `pair back-end` in `state` as `gateway.ticket`. It calls nothing through the gateway, so it needs no other pairing.

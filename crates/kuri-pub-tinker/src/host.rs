@@ -42,6 +42,9 @@ pub struct Host {
     pub app: String,
     /// Whose assistant it is.
     pub whose: Whose,
+    /// The name under which the gateway knows the assistant when it hands a
+    /// change in for this person. Without one, no change is taken for its.
+    pub agent: Option<String>,
 }
 
 /// Whose assistant a host is to say it is.
@@ -65,12 +68,6 @@ pub enum Whose {
 /// taken for one.
 pub(crate) fn is_number(id: &str) -> bool {
     !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Whether `at` is an address a page may offer to open: nothing but a web
-/// address, since other schemes do other things, and one of them runs a script.
-fn is_address(at: &str) -> bool {
-    at.starts_with("https://") && at.len() <= 2048 && at.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The lines a host writes.
@@ -235,7 +232,7 @@ pub enum Answer {
     Asked {
         /// When it lapses.
         until: u64,
-        /// Where the person can open it.
+        /// Where the person can open it, as the host has it.
         open: Option<String>,
     },
     /// The person agreed.
@@ -301,7 +298,7 @@ impl Question {
             (Some("asked"), _) => {
                 let until = number(&line, "until");
                 let until = until.ok_or_else(|| broken("a question without an end"))?;
-                let open = text(&line, "open").filter(|at| is_address(at));
+                let open = text(&line, "open");
                 return Ok(Answer::Asked {
                     until,
                     open: open.map(str::to_owned),

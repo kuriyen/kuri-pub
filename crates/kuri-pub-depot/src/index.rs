@@ -21,7 +21,9 @@
 //! refuses every later write until the depot restarts. Replaying a record twice
 //! changes nothing, so a crash between writing a snapshot and emptying the log
 //! loses nothing either. The state lives in memory: it holds names and
-//! digests, not content.
+//! digests, not content, but for a person's words about a candidate. Those
+//! go when it is kept, and the log is compacted then, so that no file has
+//! them either.
 //!
 //! The snapshot is written to a temporary file, synced, and renamed over the
 //! old one; only then is the log emptied.
@@ -158,6 +160,9 @@ pub struct Index {
     kinds: Kinds,
     /// Why writes are refused, once an append could not be cut back.
     broken: Option<String>,
+    /// Whether a file still has a person's words about a candidate that was
+    /// kept since.
+    to_forget: bool,
     #[cfg(test)]
     fail: Fail,
 }
@@ -217,6 +222,7 @@ impl Index {
             in_log: records.len(),
             kinds,
             broken: None,
+            to_forget: false,
             #[cfg(test)]
             fail: Fail::default(),
         };
@@ -247,20 +253,7 @@ impl Index {
                 "the index refuses writes until the depot restarts: {why}"
             )));
         }
-        let mut payload = Vec::new();
-        ciborium::into_writer(&record, &mut payload)
-            .map_err(|e| io::Error::other(format!("encoding a record: {e}")))?;
-        // A longer one would be read back as damage, and close the index.
-        if payload.len() > MAX_RECORD as usize {
-            return Err(io::Error::other(format!(
-                "a record of {} bytes, over the cap of {MAX_RECORD}",
-                payload.len()
-            )));
-        }
-        let mut frame = Vec::with_capacity(8 + payload.len());
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
-        frame.extend_from_slice(&payload);
+        let frame = frame(&record)?;
         if let Err(e) = self.write_frame(&frame) {
             if let Err(cut) = self.cut_back() {
                 self.broken = Some(format!(
@@ -270,12 +263,29 @@ impl Index {
             return Err(e);
         }
         self.len += frame.len() as u64;
+        self.to_forget |= self.forgets(&record);
         apply(&mut self.kinds, &record);
         self.in_log += 1;
-        if self.in_log >= COMPACT_AFTER {
+        if self.in_log >= COMPACT_AFTER || self.to_forget {
             self.compact()?;
         }
         Ok(())
+    }
+
+    /// Whether `record` keeps a candidate that has a person's words, so that
+    /// they are to be on no disk any more.
+    fn forgets(&self, record: &Record) -> bool {
+        let Record::Channel {
+            kind,
+            name,
+            version,
+            ..
+        } = record
+        else {
+            return false;
+        };
+        let kept = self.entry(kind, name).and_then(|e| e.version(version));
+        kept.is_some_and(|v| v.told.is_some())
     }
 
     fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
@@ -354,6 +364,7 @@ impl Index {
         self.log.sync_all()?;
         self.len = 0;
         self.in_log = 0;
+        self.to_forget = false;
         Ok(())
     }
 }
@@ -425,6 +436,25 @@ fn apply(kinds: &mut Kinds, record: &Record) {
             }
         }
     }
+}
+
+/// `record` as the log holds it: its length, its checksum, and it.
+fn frame(record: &Record) -> io::Result<Vec<u8>> {
+    let mut payload = Vec::new();
+    ciborium::into_writer(record, &mut payload)
+        .map_err(|e| io::Error::other(format!("encoding a record: {e}")))?;
+    // A longer one would be read back as damage, and close the index.
+    if payload.len() > MAX_RECORD as usize {
+        return Err(io::Error::other(format!(
+            "a record of {} bytes, over the cap of {MAX_RECORD}",
+            payload.len()
+        )));
+    }
+    let mut frame = Vec::with_capacity(8 + payload.len());
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
 }
 
 /// Adds a version, unless the name has it: what it is by now, kept or not,
@@ -590,10 +620,22 @@ mod tests {
             assert_eq!(held(&index), [None, bo(), bo()]);
         }
         // Kept, and still kept once the channel has moved back.
+        let mut log = [offer("1+p1"), offer("1+p2"), channel("1+p1", 1)]
+            .map(|record| frame(&record).unwrap())
+            .concat();
         index.append(channel("1+p1", 1)).unwrap();
+        // And what was said for it is in no file any more.
+        let files = fs::read_dir(dir.path()).unwrap();
+        let files = files.map(|file| fs::read(file.unwrap().path()).unwrap());
+        let on_disk = files.collect::<Vec<_>>().concat();
+        let holds = |what: &str| {
+            let words = told(what).text;
+            on_disk.windows(words.len()).any(|w| w == words.as_bytes())
+        };
+        assert!(holds("1+p2") && !holds("1+p1"));
         index.append(channel("1", 2)).unwrap();
+        log.extend(frame(&channel("1", 2)).unwrap());
         assert_eq!(held(&index), [None, None, bo()]);
-        let log = fs::read(dir.path().join("log")).unwrap();
         for _ in 0..2 {
             drop(index);
             index = Index::open(dir.path()).unwrap();

@@ -362,17 +362,18 @@ async fn another_accounts_conversation_is_not_shown() {
 async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
     let mut home = Home::new(LONG, LONG).await;
     let ana = home.assistant("ana");
-    let _bo = home.assistant("bo");
     let builder = home.client("the builder").await;
-    let told = async |person: &str| -> Result<Option<Told>, Code> {
+    let told_by = async |person: &str, agent: &str| -> Result<Option<Told>, Code> {
         let of = OfPerson {
             person: person.into(),
+            agent: agent.into(),
         };
         let asked = builder.call_typed(TOLD, &of);
         let asked = tokio::time::timeout(PATIENCE, asked).await;
         let reply: Result<ToldReply, _> = asked.expect("an answer in time");
         reply.map(|reply| reply.told).map_err(code)
     };
+    let told = async |person: &str| told_by(person, "tinker").await;
     let turn = |n: u64, turn: &str, says: &str| {
         let says = says.replace('\n', "\\n");
         format!(
@@ -409,9 +410,17 @@ async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
     let cut = told("ana").await.unwrap().unwrap();
     assert!(cut.cut && cut.text.len() == MAX_TEXT);
 
+    // Another agent of hers hands something in while this one is at work: it
+    // was not asked for with these words. Nor is it known of one that is
+    // paired under no name this knows.
+    assert_eq!(told_by("ana", "another").await, Ok(None));
+    let cys = home.assistant("cy");
+    *cys.kept.lock().unwrap() = [turn(1, "t1", "a"), turn(2, "t2", "b")].into();
+    assert_eq!(told("cy").await, Ok(None));
+
     // Of someone who has no assistant here, and of one that does not run.
     assert_eq!(told("eve").await, Err(Code::NotLinked));
-    assert_eq!(told("cy").await, Err(Code::NoConversation));
+    assert_eq!(told("bo").await, Err(Code::NoConversation));
     // To no one else: not to the person themselves, nor to their assistant.
     for device in [
         "ana's app",
@@ -424,6 +433,7 @@ async fn the_builder_learns_what_a_person_said_that_is_being_worked_on() {
         let client = home.client(device).await;
         let of = OfPerson {
             person: "ana".into(),
+            agent: "tinker".into(),
         };
         let asked = client.call_typed::<_, ToldReply>(TOLD, &of).await;
         assert_eq!(code(asked.unwrap_err()), Code::ReadOnly, "{device}");

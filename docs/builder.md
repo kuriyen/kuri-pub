@@ -94,11 +94,12 @@ A candidate page is code a model wrote and no person has read, so it is served a
 
 ## What the person said
 
-`asked` is the agent's own account, so it proves nothing about itself. The home has the person's words from somewhere the agent has no part in: the bridge they speak through (tinker.md). When a change is handed in, the builder asks the bridge `told`: what this person said that their assistant is at work on now. The words go to the depot with the candidate (contract.md §3.1), and the setup page shows them to the owner who decides, above the agent's account.
+`asked` is the agent's own account, so it proves nothing about itself. The person's own words are where they said them: the assistant's program writes a message down as it comes in, before its model reads it, and the bridge they speak through (tinker.md) passes that on. When a change is handed in, the builder asks the bridge `told`: what this person said to the agent that hands it in, and that it is at work on now. The words go to the depot with the candidate (contract.md §3.1), and the setup page shows them to the owner who decides, above the agent's account.
 
+- **They show an account that was bent, and not one that was forged.** What an agent read can have talked it into another change and into other words for it; that changes nothing of what its program wrote down. But that program and its model are one user (tinker.md, "Running it"), so a model that set out to could write there too. An owner decides by the diff and the candidate, with these words beside them.
 - **It is one message, the one the assistant works on.** A change that holds several requests has the others in `asked` alone, and in the conversation.
-- **They can be missing**, and an owner is told so: when there is no bridge, when the person has no assistant there, when the assistant began by itself, and when the change came from an agent they speak to elsewhere. The change is made all the same, since whoever decides sees the diff and the candidate too.
-- **They are the person's, said to their assistant and to no one else.** So they are searched for secrets as the tree is, are kept beside the candidate and not in the patch record, which everyone may read once a candidate is kept, and are dropped when it is.
+- **They can be missing**, and an owner is told so: when there is no bridge, when the person has no assistant there, when the assistant began by itself, and when the change came from another agent of theirs: which one hands it in is what the gateway says, by the name it is paired under. The change is made all the same, since whoever decides sees the diff and the candidate too.
+- **They are the person's, said to their assistant and to no one else.** So they are searched for secrets as the tree is, are kept beside the candidate and not in the patch record, which everyone may read once a candidate is kept, and are dropped when it is, from the depot's disk as well.
 
 The builder's pairing needs `pub-tinker/told` for it, beside `pub`.
 

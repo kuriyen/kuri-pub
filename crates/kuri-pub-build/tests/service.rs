@@ -43,7 +43,11 @@ fn claims(entries: &[(&str, &str)]) -> Value {
 }
 
 fn agent_of(person: &str) -> Value {
-    claims(&[("role", "agent"), ("agent", "tinker"), ("for", person)])
+    named_agent_of("tinker", person)
+}
+
+fn named_agent_of(agent: &str, person: &str) -> Value {
+    claims(&[("role", "agent"), ("agent", agent), ("for", person)])
 }
 
 struct Known(HashMap<PeerId, Value>);
@@ -98,7 +102,8 @@ impl Check for Nothing {
     }
 }
 
-/// Stands in for the assistant's bridge: what each person has just said.
+/// Stands in for the assistant's bridge: what each person has just said to
+/// their agent `tinker`.
 #[derive(Clone, Default)]
 struct Bridge(Arc<Mutex<HashMap<&'static str, Told>>>);
 
@@ -112,12 +117,13 @@ impl Service for Bridge {
         Box::pin(async move {
             assert_eq!(method, TOLD);
             assert_eq!(caller.service().unwrap().as_str(), "builder");
-            let OfPerson { person } = args.deserialized().unwrap();
+            let OfPerson { person, agent } = args.deserialized().unwrap();
             // It has a conversation of Bo's and of no one else.
             if person != "bo" {
                 return Err(AppError::Failed("not_linked: no assistant".into()));
             }
             let told = self.0.lock().unwrap().get(person.as_str()).cloned();
+            let told = told.filter(|_| agent == "tinker");
             Ok(Value::serialized(&ToldReply { told }).unwrap())
         })
     }
@@ -139,6 +145,8 @@ struct Home {
     bo: Client,
     /// Bo's agent for `app/other`.
     bos_other: Client,
+    /// Another agent of Bo's.
+    bos_second: Client,
     nodes: Vec<Node>,
 }
 
@@ -198,8 +206,17 @@ async fn node(key: NodeKey) -> Node {
 async fn home() -> Home {
     let dir = tempfile::tempdir().unwrap();
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let keys: Vec<NodeKey> = (0..6).map(|_| NodeKey::generate()).collect();
-    let [builder_key, ana_key, tools_key, bos_key, cys_key, bo_key] = &keys[..] else {
+    let keys: Vec<NodeKey> = (0..7).map(|_| NodeKey::generate()).collect();
+    let [
+        builder_key,
+        ana_key,
+        tools_key,
+        bos_key,
+        cys_key,
+        bo_key,
+        second_key,
+    ] = &keys[..]
+    else {
         unreachable!()
     };
     let to_depot = Known(HashMap::from([
@@ -242,6 +259,7 @@ async fn home() -> Home {
     let to_builder = Known(HashMap::from([
         (bos_key.public(), agent_of("bo")),
         (cys_key.public(), agent_of("cy")),
+        (second_key.public(), named_agent_of("second", "bo")),
         (
             bo_key.public(),
             claims(&[("role", "app"), ("person", "bo")]),
@@ -274,6 +292,7 @@ async fn home() -> Home {
     let cys = client(cys_key, &builder_node, &app("page")).await;
     let bo = client(bo_key, &builder_node, &app("page")).await;
     let bos_other = client(bos_key, &builder_node, &app("other")).await;
+    let bos_second = client(second_key, &builder_node, &app("page")).await;
     nodes.extend([depot, builder_node]);
     let one = publish(&tools, "1.0", true).await;
     publish(&tools, "0.9", false).await;
@@ -290,6 +309,7 @@ async fn home() -> Home {
         cys,
         bo,
         bos_other,
+        bos_second,
         nodes,
     }
 }
@@ -429,8 +449,8 @@ async fn an_agent_fetches_a_source_and_hands_in_a_change() {
     assert_eq!(version_of(events), "1.0+p2");
 }
 
-/// The agent says what it was asked. Beside that goes what its person said,
-/// which it has no part in.
+/// The agent says what it was asked. Beside that goes what its person said to
+/// it, and to no other.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_learns_what_the_person_said_and_not_only_the_agents_account() {
     let home = home().await;
@@ -445,6 +465,10 @@ async fn an_owner_learns_what_the_person_said_and_not_only_the_agents_account() 
     home.bridge.0.lock().unwrap().insert("bo", said.clone());
     let version = version_of(make(&home.bos, "1.0", "two").await.unwrap());
     assert_eq!(home.told(&version).await, Some(said));
+    // Another agent of his hands a change in meanwhile, and says that it is
+    // the one he speaks to: they are no words of his about that change.
+    let version = version_of(make(&home.bos_second, "1.0", "other").await.unwrap());
+    assert_eq!(home.told(&version).await, None);
     // The bridge refuses to say, as one that is not there does.
     let version = version_of(make(&home.cys, "1.0", "three").await.unwrap());
     assert_eq!(home.told(&version).await, None);

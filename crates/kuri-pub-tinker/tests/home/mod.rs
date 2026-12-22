@@ -225,6 +225,8 @@ pub fn links(dir: &Path) -> Result<Links, String> {
         app: "pub".into(),
         at: dir.join("id"),
         answered_in: "the accounts' app".into(),
+        answered_at: Some("https://account.example".into()),
+        agent: Some("tinker".into()),
     };
     Links::open(asking, &dir.join("state"))
 }
@@ -239,6 +241,8 @@ impl Home {
                 at: socket(dir.path(), person),
                 app: "pub".into(),
                 whose: Whose::Named(person.into()),
+                // Cy's is paired as none.
+                agent: (person != "cy").then(|| "tinker".into()),
             };
             (person.to_owned(), host)
         });

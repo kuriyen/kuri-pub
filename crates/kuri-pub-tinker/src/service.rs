@@ -142,8 +142,15 @@ impl Bridge {
             return Err(Fault::new(Code::ReadOnly, why));
         }
         if method == TOLD {
-            let OfPerson { person } = read(method, args)?;
-            let told = self.host(&person)?.told().await?;
+            let OfPerson { person, agent } = read(method, args)?;
+            let host = self.host(&person)?;
+            // Beside another agent's change they would pass for what that
+            // one was asked for.
+            let told = if host.agent == Some(agent) {
+                host.told().await?
+            } else {
+                None
+            };
             return encoded(&ToldReply { told });
         }
         let ForgetArgs { person, number } = read(method, args)?;

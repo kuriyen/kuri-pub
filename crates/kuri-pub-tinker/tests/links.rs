@@ -240,7 +240,8 @@ async fn two_who_press_at_once_ask_once_and_two_people_ask_twice() {
     assert_eq!(asked, ["ana", "bo"]);
 }
 
-/// On a phone the way to that app is a button, and only to a web address.
+/// On a phone the way to that app is a button. The assistant's program says
+/// where it leads, and it leads to that app's site or there is none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_says_where_it_can_be_opened() {
     let mut home = Home::linked().await;
@@ -253,6 +254,10 @@ async fn a_question_says_where_it_can_be_opened() {
         (good, Some(good)),
         ("javascript:alert(1)", None),
         ("http://account.example/q/7", None),
+        ("https://elsewhere.example/q/7", None),
+        ("https://account.example.elsewhere.example/q/7", None),
+        ("https://account.example@elsewhere.example/q/7", None),
+        ("https://account.example:7/q/7", None),
         ("https://account.example/ q", None),
         (&long, None),
         ("", None),

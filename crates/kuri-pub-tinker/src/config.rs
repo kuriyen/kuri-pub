@@ -8,6 +8,9 @@
 //! at = "/run/user/1000/tinker/pub/id"     # where its program's sockets are
 //! answered_in = "home"                    # what the app is called in which
 //!                                         # a person agrees
+//! answered_at = "https://home.example"    # and its site, if it is on the web
+//! agent = "tinker"                        # what the assistant is paired as,
+//!                                         # to hand changes in
 //! ```
 //!
 //! With `linking` each owner links their own assistant, and the file names
@@ -20,7 +23,10 @@
 //! account = "ana"                         # whose assistant it is
 //! app = "pub"
 //! at = "/run/user/1000/tinker/pub.sock"   # where its program answers
+//! agent = "tinker"
 //! ```
+//!
+//! Without an `agent`, no change is said to be made for what a person said.
 //!
 //! A conversation is one person's, and a socket is one conversation's: two
 //! people who shared one would read and answer each other's questions. What
@@ -40,7 +46,7 @@ use kuri_link::Person;
 use serde::Deserialize;
 
 use crate::host::{Host, Whose};
-use crate::links::Asking;
+use crate::links::{Asking, is_site};
 
 /// The largest configuration file read.
 pub const MAX_CONFIG: u64 = 64 * 1024;
@@ -61,6 +67,7 @@ struct Conversation {
     account: String,
     app: String,
     at: PathBuf,
+    agent: Option<String>,
 }
 
 /// The configuration, as read and checked.
@@ -93,8 +100,19 @@ impl Config {
         let written: Written = toml::from_str(&text).map_err(|e| at(&e))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         let state = dir.join(written.state);
+        let named = |agent: &Option<String>| match agent {
+            Some(name) if Person::new(name.as_str()).is_err() => {
+                Err(at(&format!("{name:?} is no agent's name")))
+            }
+            _ => Ok(()),
+        };
         match (written.linking, written.conversation.is_empty()) {
             (Some(mut asking), true) => {
+                named(&asking.agent)?;
+                if let Some(site) = asking.answered_at.as_ref().filter(|s| !is_site(s)) {
+                    let why = format!("answered_at is https:// and a name, not {site:?}");
+                    return Err(at(&why));
+                }
                 asking.at = dir.join(asking.at);
                 return Ok(Config {
                     state,
@@ -111,10 +129,12 @@ impl Config {
         for c in written.conversation {
             let person = Person::new(c.person.as_str())
                 .map_err(|_| at(&format!("{:?} is no person's name", c.person)))?;
+            named(&c.agent)?;
             let host = Host {
                 at: dir.join(c.at),
                 app: c.app,
                 whose: Whose::Named(c.account),
+                agent: c.agent,
             };
             if hosts.values().any(|h| h.at == host.at) {
                 let why = format!("{} is two people's", host.at.display());
@@ -170,6 +190,10 @@ mod tests {
                 conversation("ana", "/run/a"),
                 "adress = \"/run/b\"\n".into(),
             ],
+            [
+                conversation("ana", "/run/a"),
+                "agent = \"No Name\"\n".into(),
+            ],
         ] {
             assert!(read(&bad).is_err(), "{bad:?}");
         }
@@ -187,10 +211,17 @@ mod tests {
         );
         assert!(asking.at.is_absolute() && asking.at.ends_with("id"));
 
+        assert_eq!((asking.answered_at, asking.agent), (None, None));
+        let more = |line: &str| vec![format!("{linking}{line}\n")];
+        let whole = more("answered_at = \"https://home.example\"\nagent = \"tinker\"");
+        assert!(read(&whole).is_ok());
+
         for bad in [
             vec![],
             vec![linking.into(), conversation("ana", "/run/a")],
-            vec![format!("{linking}person = \"ana\"\n")],
+            more("person = \"ana\""),
+            more("answered_at = \"https://home.example/at\""),
+            more("agent = \"No Name\""),
         ] {
             assert!(read(&bad).is_err(), "{bad:?}");
         }

@@ -18,11 +18,15 @@ use crate::names::{Kind, Name, Version};
 /// made, [`OfVersion`], and only an owner asks it, where they decide.
 pub const TOLD: &str = "told";
 
-/// Whose words are asked for.
+/// Whose words are asked for, and for whose change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfPerson {
     /// The person, as the household names them.
     pub person: String,
+    /// The agent of theirs that handed the change in, by the name it is
+    /// paired under. A person can have several, and what they told one is
+    /// not why another made a change.
+    pub agent: String,
 }
 
 /// Of which candidate the words are asked for.
@@ -52,8 +56,8 @@ pub struct Told {
 /// What was told, if anything was.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToldReply {
-    /// Absent when the assistant was at work on nothing its person said, and
-    /// when the builder could not learn it.
+    /// Absent when the assistant was at work on nothing its person said, when
+    /// the change is another agent's, and when the builder could not learn it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Told>,
 }
