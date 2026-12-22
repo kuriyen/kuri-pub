@@ -259,6 +259,8 @@ pub struct Home {
     pub tickets: BTreeMap<String, Ticket>,
     /// The services the home runs, by name.
     pub services: BTreeSet<String>,
+    /// Those it ran and runs no longer.
+    pub removed_services: BTreeSet<String>,
 }
 
 /// A person in the household.
@@ -514,11 +516,13 @@ impl Home {
                 if !self.services.insert(service.clone()) {
                     return unfit(format!("the home runs {service} already"));
                 }
+                self.removed_services.remove(service);
             }
             Change::RemoveService { service } => {
                 if !self.services.remove(service) {
                     return unfit(format!("the home runs no {service}"));
                 }
+                self.removed_services.insert(service.clone());
                 for resident in self.persons.values_mut() {
                     resident.given.remove(service);
                 }
@@ -741,6 +745,10 @@ mod tests {
         })
         .unwrap();
         assert!(home.services.is_empty() && home.persons["bo"].given.is_empty());
+        assert_eq!(home.removed_services, [s("drive")].into());
+        let service = s("drive");
+        home.take(&Change::AddService { service }).unwrap();
+        assert!(home.removed_services.is_empty());
     }
 
     #[test]
@@ -1134,7 +1142,7 @@ mod tests {
         let talks = |scope: &Scope| scope.allows("chat", "chat.say");
         let own = scope(&home, "helper", "ana");
         assert!(talks(&own) && makes(&own));
-        assert!(!own.allows("chat", "forget") && !own.allows("pub-setup", "apps"));
+        assert!(!own.allows("chat", "chat.forget") && !own.allows("pub-setup", "apps"));
         let program = scope(&home, "tinker", "ana");
         assert!(!talks(&program) && makes(&program));
         assert!(scope(&home, "helper", "bo").is_none(), "it is ana's");

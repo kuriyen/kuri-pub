@@ -37,10 +37,10 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::apart::Apart;
-use crate::catalog::Catalog;
+use crate::catalog::{CHAT, Catalog};
 use crate::files::Files;
 use crate::forgets::Forget;
-use crate::gateway::{self, Control, Phones, Stands, TICKET_LIFE};
+use crate::gateway::{self, BackEnds, Control, Phones, Stands, TICKET_LIFE};
 use crate::grants::asks_for_previews;
 use crate::household::{Change, Device, Home, Role};
 use crate::log::{Entry, Log, LogError, MOVED};
@@ -458,7 +458,9 @@ where
             if self.at_end
                 && let Err(e) = self.mend().await
             {
-                self.troubles.log = Some(e.to_string());
+                // That the gateway is away is said by itself.
+                let why = (e.code != Code::Gateway).then(|| e.to_string());
+                self.troubles.log = why;
                 self.follow.failed();
             }
         }
@@ -886,6 +888,8 @@ where
                 self.check(by)?;
                 self.refuse_minor(person)?;
             }
+            // Kuri-dot may have come since setup looked last.
+            Change::AddService { service } if service != CHAT => self.run_chat().await?,
             // It would be nothing they can use. And someone who then stops
             // being an owner would still have it, by name, so it would never
             // be asked to forget them.
@@ -925,10 +929,28 @@ where
     }
 
     /// Writes what a log from before this setup may lack: that no program acts
-    /// for a minor.
+    /// for a minor, and that the home runs chat.
     async fn mend(&mut self) -> Result<(), Fault> {
         for change in self.kept.home.without_minors_programs() {
             self.write(None, &change).await?;
+        }
+        self.run_chat().await
+    }
+
+    /// Has the home run chat, if its kuri-dot does and the log never said
+    /// whether the home runs it. Without that, kuri-dot would have chat for no
+    /// one from the first other service on. A home that stopped running it
+    /// stays without.
+    async fn run_chat(&mut self) -> Result<(), Fault> {
+        let home = &self.kept.home;
+        if home.services.contains(CHAT) || home.removed_services.contains(CHAT) {
+            return Ok(());
+        }
+        let paired = BackEnds::of(&self.gateway).await;
+        let paired = paired.map_err(|e| Fault::new(Code::Gateway, e.to_string()))?;
+        if paired.serve(CHAT) {
+            let service = CHAT.to_owned();
+            self.write(None, &Change::AddService { service }).await?;
         }
         Ok(())
     }

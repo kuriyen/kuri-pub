@@ -142,6 +142,8 @@ struct World {
     /// What runs where the files are, and which services do.
     program: Program,
     there: Names,
+    /// Whether the home's kuri-dot has chat.
+    chat: bool,
     files: Files,
 
     plan: Plan,
@@ -297,6 +299,10 @@ impl World {
         let written = self.dot.write(after, change);
         if let Ok(number) = written {
             self.knows(number);
+            let services = &self.dot.home(number).services;
+            if self.chat && !services.is_empty() && !services.contains("chat") {
+                self.wrong("kuri-dot has chat for no one".into());
+            }
         }
         written
     }
@@ -599,6 +605,7 @@ impl World {
             }
             back_ends.extend(stands.key);
         }
+        back_ends.extend(self.gateway.holds("dot").map(str::to_owned));
         if *self.gateway.back_ends() != back_ends {
             self.wrong("the gateway lets in a back end that is no service's".into());
         }
@@ -670,7 +677,7 @@ fn entitled(home: &Home) -> BTreeMap<String, (Device, BTreeSet<String>)> {
 }
 
 /// The services of the model home. Each serves one app of the same name.
-const NAMES: [&str; 5] = ["drive", "library", "builder", "pub", "previewer"];
+const NAMES: [&str; 6] = ["drive", "library", "builder", "pub", "previewer", "chat"];
 
 const fn method(name: &'static str, kind: MethodKind) -> Method {
     let services = &[];
@@ -722,13 +729,19 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(plan: Plan, there: Names) -> Shared {
+    fn new(plan: Plan, story: Story) -> Shared {
+        let Story { there, chat, .. } = story;
         let called = |service| Catalog::called_there(service).unwrap();
+        let mut gateway = Gateway::default();
+        if chat {
+            gateway.has_kuri_dot();
+        }
         let world = World {
             program: Program::of(there.iter().map(|service| (called(service), *service))),
             there,
+            chat,
             dot: Dot::default(),
-            gateway: Gateway::default(),
+            gateway,
             services: BTreeMap::new(),
             files: Files::default(),
             plan,
@@ -1047,6 +1060,8 @@ impl Owner {
                 (Err(fault), None) => match fault.code.as_str() {
                     "unanswered" => unsure = true,
                     "storage" => {}
+                    // Whether the home is to run chat first is asked there.
+                    "gateway" if matches!(change, Change::AddService { .. }) => {}
                     _ => self.shared.wrong(format!("{change:?}: {fault}")),
                 },
             }
@@ -1214,19 +1229,35 @@ struct Story {
     tell: Tell,
     /// The services that run where the files are.
     there: Names,
+    /// Whether its kuri-dot has chat.
+    chat: bool,
 }
 
 type Tell = for<'a> fn(&'a mut Owner) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
 
 /// A home where someone starts each service by hand.
 const fn by_hand(tell: Tell) -> Story {
-    Story { tell, there: &[] }
+    let there = &[];
+    let chat = false;
+    Story { tell, there, chat }
+}
+
+/// The same, whose kuri-dot has chat.
+const fn with_chat(tell: Tell) -> Story {
+    let chat = true;
+    Story {
+        chat,
+        ..by_hand(tell)
+    }
 }
 
 /// A home where setup has pub started where the files are.
 const fn with_files(tell: Tell) -> Story {
     let there = &[PUB];
-    Story { tell, there }
+    Story {
+        there,
+        ..by_hand(tell)
+    }
 }
 
 /// Someone is added, pairs their phone, is given a service, loses it, has it
@@ -1247,6 +1278,21 @@ fn someone_comes_and_goes(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> +
         home.make(ana, give("bo", "drive")).await;
         let person = "bo".into();
         home.make(ana, Change::RemovePerson { person }).await;
+    })
+}
+
+/// A home is installed, with a service before it has an owner. Someone is
+/// given chat, and loses it.
+fn a_home_is_installed(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        home.ask(None, service("drive")).await;
+        home.make(None, add("ana", false, true)).await;
+        home.pair(None, device("ana", Role::App), &key(1)).await;
+        home.ask(ana, add("bo", false, false)).await;
+        home.make(ana, give("bo", "chat")).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        home.make(ana, take_back("bo", "chat")).await;
     })
 }
 
@@ -1378,7 +1424,7 @@ fn run(story: Story, plan: &Plan) -> Vec<Of> {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let shared = Shared::new(plan.clone(), story.there);
+        let shared = Shared::new(plan.clone(), story);
         let (handles_in, handles) = watch::channel(None);
         let mut home = Owner {
             shared: shared.clone(),
@@ -1522,6 +1568,13 @@ fn one_thing_goes_wrong_as_someone_comes_and_goes() {
 }
 
 #[test]
+fn one_thing_goes_wrong_as_a_home_is_installed() {
+    within(LIMIT, || {
+        one_thing_goes_wrong(with_chat(a_home_is_installed))
+    });
+}
+
+#[test]
 fn one_thing_goes_wrong_while_someone_is_an_owner() {
     within(LIMIT, || {
         one_thing_goes_wrong(by_hand(an_owner_for_a_while))
@@ -1571,6 +1624,7 @@ fn several_things_go_wrong_in_each_story() {
     within(LIMIT.max(Duration::from_secs(2 * runs())), || {
         for story in [
             by_hand(someone_comes_and_goes),
+            with_chat(a_home_is_installed),
             by_hand(an_owner_for_a_while),
             by_hand(a_phone_is_passed_on),
             by_hand(someone_looks),

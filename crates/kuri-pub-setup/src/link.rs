@@ -18,7 +18,7 @@ use kuri_link::{
     CallError, Client, FaultCode, Node, NodeKey, PeerAddr, Registration, Relays, Ticket, Value,
 };
 use kuri_pub::files::{SERVICES, START, STOP, Standing, StartArgs, StopArgs};
-use kuri_pub::forget::{FORGET, ForgetArgs};
+use kuri_pub::forget::ForgetArgs;
 use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault, access, files, setup};
 use serde::Serialize;
@@ -246,7 +246,8 @@ impl Forgetful for Services {
             number: forget.number,
         };
         // Whatever it answers with, it has answered that it did.
-        let answer: Result<Value, Missed> = self.call(app, FORGET, &args, FORGET_WAIT).await;
+        let forget = Catalog::forget(app);
+        let answer: Result<Value, Missed> = self.call(app, forget, &args, FORGET_WAIT).await;
         answer.map(drop).map_err(|e| e.to_string())
     }
 }

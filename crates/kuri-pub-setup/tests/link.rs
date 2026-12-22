@@ -174,10 +174,22 @@ impl Service for Household {
 }
 
 /// A service that notes whom it was asked to forget, or cannot.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Forgetting {
     asked: Arc<Mutex<Vec<ForgetArgs>>>,
     fails: Option<&'static str>,
+    /// The method it is asked by.
+    by: &'static str,
+}
+
+impl Default for Forgetting {
+    fn default() -> Forgetting {
+        Forgetting {
+            asked: Arc::default(),
+            fails: None,
+            by: FORGET,
+        }
+    }
 }
 
 impl Service for Forgetting {
@@ -192,7 +204,7 @@ impl Service for Forgetting {
             if let Some(why) = self.fails {
                 return Err(AppError::Failed(why.into()));
             }
-            assert_eq!(method, FORGET);
+            assert_eq!(method, self.by);
             self.asked.lock().unwrap().push(from_value(args)?);
             Ok(Value::Null)
         })
@@ -314,16 +326,27 @@ async fn a_service_is_told_whom_to_forget() {
     within(async {
         let home = Home::new().await;
         let builds = [Forgetting::default(), Forgetting::default()];
+        let chat = Forgetting {
+            by: "chat.forget",
+            ..Forgetting::default()
+        };
         let _behind = [
             home.serves("pub-build:app:one", builds[0].clone()).await,
             home.serves("pub-build:app:two", builds[1].clone()).await,
+            home.serves("chat", chat.clone()).await,
         ];
         let setup = home.setup().await;
         setup.forget("pub-build:app:two", &bo()).await.unwrap();
         assert!(builds[0].asked.lock().unwrap().is_empty());
-        let person = "bo".into();
-        let asked = builds[1].asked.lock().unwrap();
-        assert_eq!(*asked, [ForgetArgs { person, number: 5 }]);
+        let asked = || ForgetArgs {
+            person: "bo".into(),
+            number: 5,
+        };
+        assert_eq!(*builds[1].asked.lock().unwrap(), [asked()]);
+        // Chat has a name of its own for it.
+        assert!(chat.asked.lock().unwrap().is_empty());
+        setup.forget("chat", &bo()).await.unwrap();
+        assert_eq!(*chat.asked.lock().unwrap(), [asked()]);
     })
     .await;
 }

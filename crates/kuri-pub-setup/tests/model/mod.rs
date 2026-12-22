@@ -155,6 +155,16 @@ impl Gateway {
         held.or_insert_with(|| key.to_owned()) == key
     }
 
+    /// Has a kuri-dot that serves the household's log and chat, as one
+    /// program with one key.
+    pub fn has_kuri_dot(&mut self) {
+        let key = NodeKey::from_bytes(&[250; 32]).public().to_string();
+        self.back_ends.insert(key.clone());
+        for app in ["dot", "chat"] {
+            self.apps.insert(app.to_owned(), key.clone());
+        }
+    }
+
     /// What is paired to serve apps.
     pub fn back_ends(&self) -> &BTreeSet<String> {
         &self.back_ends

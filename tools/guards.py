@@ -992,6 +992,12 @@ M = [
  ("setup: no one is made more while they are apart", "gateway.rs", "        if apart.is_some() && makes_more(gateway, home).await? {", "        if false {", 12),
  ("setup: all is said again once they agree", "gateway.rs", "        if apart.is_none() {\n            self.number = number;", "        if true {\n            self.number = number;", 12),
  ("setup: a household cut short is none", "gateway.rs", "    (listed.len() == count).then_some(listed)", "    Some(listed).filter(|_| count < 1000)", 12),
+ ("setup: a home runs chat if its kuri-dot has it", "runner.rs", "        if paired.serve(CHAT) {", "        if false {", 12),
+ ("setup: and not otherwise", "runner.rs", "        if paired.serve(CHAT) {", "        if true {", 12),
+ ("setup: chat comes before another service", "runner.rs", "            Change::AddService { service } if service != CHAT => self.run_chat().await?,\n", "", 12),
+ ("setup: chat comes without anyone adding a service", "runner.rs", "        }\n        self.run_chat().await\n", "        }\n        Ok(())\n", 12),
+ ("setup: a home that took chat out stays without", "runner.rs", " || home.removed_services.contains(CHAT)", "", 12),
+ ("setup: chat is asked to forget by its own method", "catalog.rs", "            CHAT => FORGET_CHAT,\n", "", 12),
 ]
 only = sys.argv[1:]
 bad = []

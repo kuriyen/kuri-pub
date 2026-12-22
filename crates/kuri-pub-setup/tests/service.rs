@@ -233,7 +233,7 @@ impl Home {
 
     /// The same, which shows previews at `preview`.
     async fn with(preview: Vec<String>) -> Home {
-        Home::of(World::default(), preview).await
+        Home::of(World::default(), preview, 1).await
     }
 
     /// The same, where setup has pub started where the files are.
@@ -244,10 +244,11 @@ impl Home {
             world.there = &["pub"];
             world.program = Program::of([("depot", "pub"), ("drive", "pub-drive")]);
         }
-        Home::of(world, Vec::new()).await
+        Home::of(world, Vec::new(), 1).await
     }
 
-    async fn of(world: World, preview: Vec<String>) -> Home {
+    /// One where adding its owner is change `number`.
+    async fn of(world: World, preview: Vec<String>, number: u64) -> Home {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::start(world, dir, &["pub-build:app:kuri-pub"], preview);
         let ana = json!({"person": "ana", "minor": false, "owner": true});
@@ -256,10 +257,7 @@ impl Home {
             .answer(None, setup::ADD_PERSON, ana)
             .await
             .unwrap();
-        let done = Made {
-            number: 1,
-            done: true,
-        };
+        let done = Made { number, done: true };
         assert_eq!(made, Reply::Made(done));
         home
     }
@@ -1221,6 +1219,162 @@ async fn no_one_is_given_more_before_kuri_dot_has_answered() {
         assert!(uses(&phone).len() > had.len());
         let household = home.household().await;
         assert_eq!((household.done, household.trouble), (made.number, None));
+    }
+}
+
+/// Whether `key` can use chat.
+fn talks(home: &Home, key: &str) -> bool {
+    let world = home.world.lock();
+    world.gateway.may_use(key).contains("chat/chat.say")
+}
+
+/// As soon as a household runs any service, its kuri-dot has chat for those
+/// who have the service `chat`, and before for everyone. So whatever comes
+/// first, by setup or before there was one, owners have it in the end and
+/// others once they were given it, in both.
+#[tokio::test(start_paused = true)]
+async fn no_order_of_the_first_steps_leaves_chat_off_or_open() {
+    let person = |person: &str, owner| Change::AddPerson {
+        person: person.into(),
+        minor: false,
+        owner,
+    };
+    let service = |service: &str| Change::AddService {
+        service: service.into(),
+    };
+    let steps = [
+        person("ana", true),
+        person("bo", false),
+        service("pub"),
+        service("drive"),
+    ];
+    let args = |change: &Change| match change {
+        Change::AddPerson {
+            person,
+            minor,
+            owner,
+        } => (
+            setup::ADD_PERSON,
+            json!({"person": person, "minor": minor, "owner": owner}),
+        ),
+        Change::AddService { service } => (setup::ADD_SERVICE, json!({"service": service})),
+        _ => unreachable!(),
+    };
+    let mut orders = 0;
+    for order in 0..4 * 4 * 4 * 4 {
+        let at = |place: u32| order / 4usize.pow(place) % 4;
+        let places: Vec<usize> = (0..4).map(at).collect();
+        let place = |step| places.iter().position(|one| *one == step);
+        let (Some(ana), Some(bo), Some(_), Some(_)) = (place(0), place(1), place(2), place(3))
+        else {
+            continue;
+        };
+        // The first person is an owner.
+        if bo < ana {
+            continue;
+        }
+        orders += 1;
+        for before in 0..=4 {
+            let world = World::default();
+            world.lock().gateway.has_kuri_dot();
+            let (theirs, ours) = places.split_at(before);
+            for (after, step) in (0..).zip(theirs) {
+                let written = world.lock().dot.write(after, &steps[*step]);
+                assert!(written.is_ok());
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let home = Home::start(world, dir, &[], Vec::new());
+            for step in ours {
+                let (method, args) = args(&steps[*step]);
+                home.setup.answer(None, method, args).await.unwrap();
+            }
+            home.settled().await;
+            {
+                let world = home.world.lock();
+                let from = u64::try_from(before).unwrap() + 1;
+                for number in from..=world.dot.newest() {
+                    let services = &world.dot.home(number).services;
+                    let off = !services.is_empty() && !services.contains("chat");
+                    assert!(!off, "{places:?}, {before} of them before: at {number}");
+                }
+            }
+            let (anas, bos) = (
+                home.paired("ana", "app", 1).await,
+                home.paired("bo", "app", 2).await,
+            );
+            assert!(talks(&home, &anas) && !talks(&home, &bos));
+            home.make(setup::GIVE, json!({"person": "bo", "service": "chat"}))
+                .await;
+            assert!(talks(&home, &bos));
+        }
+    }
+    assert_eq!(orders, 12);
+}
+
+/// An owner who takes chat out of the home has it stay out. With no service
+/// left, kuri-dot would have it for everyone again, and the gateway lets no
+/// one there.
+#[tokio::test(start_paused = true)]
+async fn a_home_that_stopped_running_chat_stays_without() {
+    let world = World::default();
+    world.lock().gateway.has_kuri_dot();
+    let home = Home::of(world, Vec::new(), 2).await;
+    let anas = home.paired("ana", "app", 1).await;
+    assert!(talks(&home, &anas));
+    home.make(setup::REMOVE_SERVICE, json!({"service": "chat"}))
+        .await;
+    assert!(!talks(&home, &anas));
+
+    let Home { world, setup, dir } = home;
+    drop(setup);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let home = Home::start(world, dir, &[], Vec::new());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let drive = json!({"service": "drive"});
+    home.make(setup::ADD_SERVICE, drive.clone()).await;
+    let runs = |home: &Home| {
+        let world = home.world.lock();
+        world.dot.home(world.dot.newest()).services.clone()
+    };
+    assert_eq!(runs(&home), ["drive".to_owned()].into());
+    assert!(!talks(&home, &anas));
+    home.make(setup::REMOVE_SERVICE, drive).await;
+    assert!(runs(&home).is_empty() && !talks(&home, &anas));
+    home.make(setup::ADD_SERVICE, json!({"service": "chat"}))
+        .await;
+    assert!(talks(&home, &anas));
+}
+
+/// The home's kuri-dot is replaced by one that has chat. Setup hears of it by
+/// itself, and before it writes down another service. If the gateway does not
+/// say, no service is written down.
+#[tokio::test(start_paused = true)]
+async fn a_home_whose_kuri_dot_gains_chat_runs_it() {
+    for adds in [false, true] {
+        let home = Home::new().await;
+        home.make(setup::ADD_SERVICE, json!({"service": "pub"}))
+            .await;
+        assert!(!home.service("chat").await.added);
+        let drive = json!({"service": "drive"});
+        home.world.lock().gone = true;
+        let newest = home.newest();
+        let refused = home.refused(setup::ADD_SERVICE, drive.clone()).await;
+        assert_eq!((refused.as_str(), home.newest()), ("gateway", newest));
+        {
+            let mut world = home.world.lock();
+            world.gone = false;
+            world.gateway.has_kuri_dot();
+        }
+        if adds {
+            home.make(setup::ADD_SERVICE, drive).await;
+            let world = home.world.lock();
+            let chat = "chat".to_owned();
+            let first = world.dot.change(newest + 1);
+            assert_eq!(first, Some(&Change::AddService { service: chat }));
+        } else {
+            tokio::time::sleep(Duration::from_secs(70)).await;
+        }
+        assert!(home.service("chat").await.added);
     }
 }
 

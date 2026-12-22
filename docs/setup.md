@@ -768,8 +768,9 @@ for an owner who has lost every device.
   household has or had, the same for several people. With one that does not
   yet, setup can pair no agent.
 - **Every service**, on each of its apps, `forget {person, number}`, for
-  the service `setup` alone. Until a service has it, a change that takes it
-  from someone waits for that service, though their devices have lost it.
+  the service `setup` alone. Chat's is `chat.forget`. Until a service has it, a
+  change that takes it from someone waits for that service, though their
+  devices have lost it.
 - **The file-side program**, in a home that has one, its three methods for the
   service `setup` alone. Setup's own pairing has them in no other home.
 - **The gateway** must let setup say what a device may use before it is
@@ -840,6 +841,16 @@ server has them at the addresses under `[pages]`. The first one under
 `url`.
 
 ## Adding a service
+
+**Chat comes by itself.** As soon as a household runs any service, kuri-dot has
+chat for its owners and for those who were given the service `chat`, and for
+no one else; before that, for everyone. So setup writes `chat` into the log
+itself, as soon as it sees that the home's kuri-dot serves the app and that
+the log never said anything of it, and never writes another service before
+it. That way no order of the first steps, nor a log from before setup was
+there, leaves chat off for everyone, or on for someone who was not given it.
+An owner may take it out of the home like any other service, and then it stays
+out until they add it again.
 
 The services page lists those the home can run, and those it runs:
 - the library;

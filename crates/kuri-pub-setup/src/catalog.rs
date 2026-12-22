@@ -27,7 +27,13 @@ pub const DRIVE: &str = "drive";
 pub const TINKER: &str = "tinker";
 
 /// Chat, which kuri-dot serves, as the app of the same name.
+///
+/// A home whose kuri-dot has it runs it, without anyone adding it. As soon as
+/// a household runs any service, kuri-dot has chat for those who have the
+/// service of this name and for no one else; before, for everyone.
 pub const CHAT: &str = "chat";
+/// How chat is asked to `forget`.
+const FORGET_CHAT: &str = "chat.forget";
 
 /// Chat's methods, by kuri-dot's own rule: they are for a person, in the
 /// native app and on the app's page. So those that only read are a member's
@@ -51,6 +57,11 @@ const CHATS: &[Method] = &[
     member("chat.follow"),
     member("chat.upload"),
     member("chat.download"),
+    Method {
+        name: FORGET_CHAT,
+        kind: MethodKind::Service,
+        services: &[access::SETUP],
+    },
 ];
 
 const fn member(name: &'static str) -> Method {
@@ -179,6 +190,14 @@ impl Catalog {
             .collect()
     }
 
+    /// The method by which `app` is asked to forget someone.
+    pub fn forget(app: &str) -> &'static str {
+        match app {
+            CHAT => FORGET_CHAT,
+            _ => FORGET,
+        }
+    }
+
     /// The service, if there is one, that `service` is asked with to forget
     /// someone, and not by itself, when both have to.
     pub fn asked_with(service: &str) -> Option<&'static str> {
@@ -209,7 +228,7 @@ impl Catalog {
     }
 
     /// What the client setup calls others with may use: the household's log,
-    /// [`FORGET`] at every service, whatever else names setup, and the program
+    /// `forget` at every service, whatever else names setup, and the program
     /// that runs services where the files are, in a home that has one. It is
     /// the same whichever services the home runs, so setup need not pair again
     /// for each it adds.
@@ -218,7 +237,7 @@ impl Catalog {
         for served in services.values_mut() {
             let forgets: Vec<Served> = served
                 .iter()
-                .filter(|s| Method::of(s.methods, FORGET).is_none())
+                .filter(|s| Method::of(s.methods, Catalog::forget(&s.app)).is_none())
                 .map(|s| self::served(&s.app, FORGETS))
                 .collect();
             served.extend(forgets);
@@ -368,6 +387,7 @@ mod tests {
                 };
                 let scope = grants::device(role, Some(&who), &serving);
                 for method in CHATS {
+                    let talks = talks && method.kind == MethodKind::Member;
                     let may = scope.allows(CHAT, method.name);
                     assert_eq!(may, talks, "{role}, {}", method.name);
                 }
@@ -486,7 +506,7 @@ mod tests {
     fn setup_calls_what_names_it_and_no_more() {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
         let mut rules = vec![
-            "chat/forget",
+            "chat/chat.forget",
             "dot/household.read",
             "dot/household.state",
             "dot/household.write",

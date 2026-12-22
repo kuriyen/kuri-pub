@@ -419,6 +419,11 @@ impl BackEnds {
         self.keys.contains(key)
     }
 
+    /// Whether a back end holds `app`, connected now or not.
+    pub fn serve(&self, app: &str) -> bool {
+        self.apps.contains_key(app)
+    }
+
     /// An app that the back end `key` holds, if it holds one that is not of
     /// `apps`.
     pub fn serves_other(&self, key: &str, apps: &[String]) -> Option<&str> {
@@ -883,6 +888,7 @@ mod tests {
         assert_eq!(paired.serves_other(&chat, &apps), Some("dot"));
         assert_eq!(paired.taken(&apps, &depot), None);
         assert_eq!(paired.taken(&apps, &chat), Some(("pub", depot.as_str())));
+        assert!(paired.serve("pub") && paired.serve("dot") && !paired.serve("chat"));
 
         let none = "apps (0):\nphones (0):\nback ends (0):\n";
         assert_eq!(BackEnds::read(none), Some(BackEnds::default()));
