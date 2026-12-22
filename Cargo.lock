@@ -2238,6 +2238,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuri-pub-preview"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kuri-link",
+ "kuri-pub",
+ "kuri-pub-client",
+ "kuri-pub-depot",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "kuri-pub-setup"
 version = "0.0.0"
 dependencies = [

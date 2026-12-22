@@ -9,7 +9,9 @@
 //!
 //! See `docs/setup.md`, "Kinds of method".
 
-use crate::{build, drive, library, methods};
+use ciborium::Value;
+
+use crate::{build, drive, library, methods, preview};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,6 +49,8 @@ pub const SETUP: &str = "setup";
 pub const FOLLOWER: &str = "follower";
 /// The service that makes the changes a person asks for.
 pub const BUILDER: &str = "builder";
+/// The service that shows a person the candidates made for them.
+pub const PREVIEWER: &str = "previewer";
 /// The service that brings content in and hands it out.
 pub const TOOLS: &str = "tools";
 
@@ -61,15 +65,16 @@ const fn method(name: &'static str, kind: MethodKind, services: &'static [&'stat
 use MethodKind::{Agent, Member, Owner, Read, Service};
 
 const READERS: &[&str] = &[FOLLOWER, BUILDER, TOOLS];
+const VERSION_READERS: &[&str] = &[FOLLOWER, BUILDER, TOOLS, PREVIEWER];
 
 /// The depot's methods, of the app [`methods::APP`].
 pub const PUB: &[Method] = &[
     method(methods::KINDS, Read, READERS),
     method(methods::LIST, Read, READERS),
-    method(methods::VERSIONS, Read, READERS),
-    method(methods::MANIFEST, Read, READERS),
+    method(methods::VERSIONS, Read, VERSION_READERS),
+    method(methods::MANIFEST, Read, VERSION_READERS),
     method(methods::HAS, Read, READERS),
-    method(methods::GET, Read, READERS),
+    method(methods::GET, Read, VERSION_READERS),
     method(methods::PUT, Owner, &[BUILDER, TOOLS]),
     method(methods::PUBLISH, Owner, &[TOOLS]),
     method(methods::OFFER, Service, &[BUILDER]),
@@ -116,6 +121,29 @@ pub const BUILD: &[Method] = &[
     method(build::MAKE, Agent, &[]),
 ];
 
+/// The previewer's methods, of the app [`preview::APP`].
+pub const PREVIEW: &[Method] = &[method(preview::LOOK, Read, &[])];
+
+/// Whether `claims`, those of a person's device, say the person is an owner
+/// of the household. What they leave out, say twice, or say as anything but
+/// true is not said.
+pub fn is_owner(claims: &Value) -> bool {
+    says_yes(claims, "household") && says_yes(claims, "owner")
+}
+
+fn says_yes(claims: &Value, key: &str) -> bool {
+    let Value::Map(entries) = claims else {
+        return false;
+    };
+    let mut said = entries
+        .iter()
+        .filter(|(k, _)| matches!(k, Value::Text(k) if k == key));
+    matches!(
+        (said.next(), said.next()),
+        (Some((_, Value::Bool(true))), None)
+    )
+}
+
 impl Method {
     /// The method `name` in `table`, if the table has it.
     pub fn of(table: &[Method], name: &str) -> Option<Method> {
@@ -141,6 +169,7 @@ mod tests {
             (LIBRARY, &library::CALLS, &library::OPENS),
             (DRIVE, &drive::CALLS, &drive::OPENS),
             (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
+            (PREVIEW, &[preview::LOOK], &[]),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -185,6 +214,7 @@ mod tests {
             calls(FOLLOWER),
             ["kinds", "list", "versions", "manifest", "has", "get"]
         );
+        assert_eq!(calls(PREVIEWER), ["versions", "manifest", "get"]);
         assert!(!calls(BUILDER).contains(&"deliver") && calls(TOOLS).contains(&"deliver"));
         assert!(calls(SETUP).is_empty() && calls("").is_empty());
         assert_eq!(Method::of(PUB, "delete"), None);

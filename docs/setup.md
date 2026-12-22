@@ -647,6 +647,13 @@ it from the pairing in the same change.
 The builder also needs the assistant's program that finds its secrets,
 which setup installs beside it. Without one the builder does not start.
 
+With the builder, setup adds the **previewer** (`preview.md`), which shows
+a person their candidates on the preview's address. It runs on the install
+machine, beside the web server, and has two pairings: one it serves
+`pub-preview` through, and one as the service `previewer`, which reads
+versions from `pub`. The web server sends the preview's address to it, and
+to nothing else.
+
 ## Every hand step, and where it goes
 
 | Today, by hand | In the product |

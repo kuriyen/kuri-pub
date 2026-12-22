@@ -14,7 +14,8 @@ refuses a node bound to it earlier. The ticket travels after the `#` of the
 page's address, which a browser never sends to the page's server, and the page
 removes it from the address bar and the history as soon as it has read it.
 
-A page that should only browse pairs with a ticket limited to the contract's read-only
+A page that should only browse, such as a candidate being looked at
+(docs/preview.md), pairs with a ticket limited to the contract's read-only
 methods (§3). With Kuri Link 0.7.0's gateway:
 
 ```sh

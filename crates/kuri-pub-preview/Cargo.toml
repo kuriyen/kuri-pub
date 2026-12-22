@@ -1,0 +1,29 @@
+[package]
+name = "kuri-pub-preview"
+version = "0.0.0"
+description = "Shows a person a candidate for a web page of kuri-pub's, by a link their own device asked for, before an owner keeps it."
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kuri-pub = { path = "../kuri-pub" }
+kuri-pub-client = { path = "../kuri-pub-client" }
+kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.7.0" }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "fs", "net"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+kuri-pub-depot = { path = "../kuri-pub-depot" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+tempfile = "3"
+tokio = { version = "1", features = ["process"] }

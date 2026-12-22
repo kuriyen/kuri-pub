@@ -187,9 +187,9 @@ Every caller reaching the depot has been admitted by the home's gateway. The dep
 
 ### 3.1 Candidates (revision 2.4, proposed)
 
-A **candidate** is a version made for one person, who asked for a change. It is recorded with `offer`, and it is held: only that person and the home's owners may read it, until an owner keeps it. The home's builder reads every candidate, since it makes them.
+A **candidate** is a version made for one person, who asked for a change. It is recorded with `offer`, and it is held: only that person and the home's owners may read it, until an owner keeps it. The home's builder reads every candidate, since it makes them, and so does its previewer, which shows each to its person and the owners (preview.md).
 
-- **Who asks** is what the gateway's claims say (setup.md, "The household"): `person`, and `owner` with `household` for an owner; `service` for the builder. A claim that is missing is read as the narrowest it could be. Nothing in the arguments says who asks.
+- **Who asks** is what the gateway's claims say (setup.md, "The household"): `person`, and `owner` with `household` for an owner; `service` for the builder and the previewer. A claim that is missing is read as the narrowest it could be. Nothing in the arguments says who asks.
 - **To anyone else a candidate does not exist.** `kinds`, `list` and `versions` leave it out, counts included. `manifest`, `get`, and `versions` paging after it answer `not_found`, in the words they use for what was never published. `has` answers `false`.
 - **What is held** is the manifest and every blob that candidates alone lead to: files, source, patch record, diff and log. A blob that a version everyone may read leads to as well, of whatever name, is everyone's. A blob put but not yet offered is not held: whoever knows its digest can read it, and only the one who put it does.
 - **Keeping it** is pointing a channel at it with `set_channel`, which for a candidate is an owner's alone (`read_only` to the person it is for and to the builder). From then on it is a version like any other, and stays one if the channel moves back. So a channel never points at a candidate.

@@ -208,6 +208,14 @@ page.example {
 }
 ```
 
+A candidate is on no channel, so no follower serves one. A person looks at
+theirs through the previewer, which gives their own device a link that opens
+it once ([docs/preview.md](docs/preview.md)):
+
+```text
+kuri-pub-preview CONFIG
+```
+
 To see what a version is, and for a builder's change what was asked and
 the diff:
 

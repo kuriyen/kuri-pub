@@ -82,7 +82,7 @@ The agent can read its pairing, and text it reads may talk it into using it othe
 
 A candidate page is code a model wrote and no person has read, so it is served as an untrusted page:
 1. **It is served from another origin** (another host name) than `stable`, so it shares no storage with the page in use and cannot read that page's key.
-2. **It is shown to its person and the owners only.** A web server that follows channels cannot do this, since it does not know who asks, and no channel points at a candidate. The page that asks who is there before it shows one is not built yet. Until it is, the preview's host name does not exist.
+2. **It is shown to its person and the owners only.** A web server that follows channels cannot do this, since it does not know who asks, and no channel points at a candidate. The previewer does it, by a link the person's own device asks for (preview.md).
 3. **The preview pairs on its own, read-only**: the methods contract.md §3 lists as a read-only grant, and no access to the builder.
 4. **Keeping a candidate happens on the setup page or in the native app**, never on the candidate or on the page it would replace.
 5. **The page's Content Security Policy comes from the server, as a response header**, not from a `<meta>` inside the page, which is part of what the agent can change. The header limits `connect-src` to the home's relay. Once a candidate is kept it holds the page's key, and this header is what still stands between that key and anywhere else.
