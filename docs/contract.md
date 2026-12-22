@@ -220,7 +220,7 @@ A **candidate** is a version made for one person, who asked for a change. It is 
   - Every blob that only these led to is taken off the disk: files, source, patch record, diff and log. One that another version leads to, or another person's candidate, stays. If that fails partway, `forget` answers `storage`, what is left is still held, and asking again finishes it.
   - A number answered for that person, or an earlier one, is answered again and takes nothing: they may have been given pub back since, and have asked for another change. The number of a version that went may be given again.
   - A blob that someone put and has not yet named in a version may go too, if it is one of these. `publish` or `offer` then says `missing_blobs`, and the client puts it again.
-  - A change still being built is not stopped by this. It is offered when it is done, and is then held for someone who cannot reach it.
+  - Setup asks the builder first, and the depot once it has answered. What the builder had under way for that person is then in the depot, and goes with the rest, or never comes.
 
 **Through a facade.** The depot does not see the gateway's claims, so the facade passes them on: it asks for each method as `on_behalf`, `{claims, method, args}`, by `call` or `open` as the method itself is asked. The depot believes the claims only from the peer it paired as the service `facade`. From any other peer it answers the method as for someone unknown, who reads no candidate. A facade does not answer `on_behalf` itself. Where the depot has no such method, being older, the facade asks for the method alone. These three are arguments like any others, so a facade that says more is refused by a depot that does not know it.
 
@@ -235,7 +235,7 @@ Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
-The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
+The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and the drive and the depot (§3.1) `read_only`; library.md and drive.md say what they mean there. The builder's and the previewer's (`pub-preview`) answer `read_only` to whoever asks them to `forget` and is not setup. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
 
 `storage` says that the depot could not read or write its own disk. A facade answers it too while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 

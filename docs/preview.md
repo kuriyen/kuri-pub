@@ -11,10 +11,11 @@ On the Kuri Link app `pub-preview` (`kuri_pub::preview` is this in code):
 | Method | Args | What it does |
 |---|---|---|
 | `call look` | `{kind, name, version}` | `{url, secs}`: a link that opens this candidate in a browser, once, within `secs` seconds |
+| `call forget` | `{person, number}` | setup's, and no device's (setup.md): ends the person's links and sessions, and those that show an owner a candidate made for that person |
 
-- It is a read method (setup.md, "Kinds of method"): any device whose person was given the service may call it, the setup page's of an owner included.
+- `look` is a read method (setup.md, "Kinds of method"): any device whose person was given the service may call it, the setup page's of an owner included.
 - `not_found`: the version is not a candidate made for this person, and they are not an owner. Someone else's candidate is refused in the words used for one that does not exist. A version an owner has kept is no candidate any more, and is seen where it is in use.
-- `no_person`: the device is no one's. `bad_manifest`: the version has no `index.html`. `storage`: the depot is out of reach. `bad_name`: a name or a version that cannot be one, or arguments that are not `look`'s (contract.md §4).
+- `no_person`: the device is no one's. `bad_manifest`: the version has no `index.html`. `storage`: the depot is out of reach. `bad_name`: a name or a version that cannot be one, or arguments that are not the method's (contract.md §4). `read_only`: anyone but setup asked to `forget`.
 
 The previewer reads candidates from the depot as the service `previewer`, which may read every one and change nothing (contract.md §3.1). So it is the previewer that keeps each to its person and the owners.
 
@@ -25,7 +26,7 @@ The previewer reads candidates from the depot as the service `previewer`, which 
    The candidate needs the home to have anything to show, so a browser that looks for the first time also pairs. Whoever hands the person the link may put a browser ticket of role `preview` after it, `#SECRET.TICKET`: the page sends SECRET alone, and passes TICKET on to the candidate after the `#`, as any page is given one.
 3. The session shows that one candidate, for an hour from then. A second candidate, opened in the same browser, takes its place.
 
-Links and sessions are kept in memory: restarting the previewer ends them all. A person removed from the household gets no new link at once, and a session they had ends within the hour.
+Links and sessions are kept in memory: restarting the previewer ends them all. A person removed from the household gets no new link at once, and the sessions they had end when setup has the previewer `forget` them. If that is late, they end within the hour.
 
 A link is for whoever opens it first. A person can hand theirs to someone else, as they could show them the screen.
 

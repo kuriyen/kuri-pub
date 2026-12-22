@@ -251,7 +251,11 @@ Every change goes one way, through setup:
    started again, since the household is what lets it serve devices at
    all: none is served with more than it now has.
 4. Setup asks each service the change concerns to `forget` whoever it
-   took away (below), and keeps asking until each has answered.
+   took away (below), and keeps asking until each has answered. Of pub's it
+   asks the builder first, then the depot, then the previewer, each once the
+   one before has answered: what the builder is about to offer has to be in
+   the depot before that drops what is held, and what the previewer shows
+   comes from there.
 5. Only when the gateway has answered with that number, and every `forget`
    has been answered, is the change shown to the owner as done. Until then
    the setup step shows it as waiting.

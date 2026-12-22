@@ -10,6 +10,7 @@ use kuri_link::{
     AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode, Node,
     NodeKey, Origin as From, PeerId, Relays, Value,
 };
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::preview::{self, Look, LookArgs};
 use kuri_pub::{
     Channel, Code, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin, PatchRecord,
@@ -106,6 +107,7 @@ struct Home {
     bo: Client,
     cy: Client,
     follower: Client,
+    setup: Client,
     web: SocketAddr,
 }
 
@@ -223,10 +225,11 @@ async fn home_at(url: Option<&str>) -> Home {
         device("bo", "page"),
         device("cy", "app"),
         service("follower"),
+        service("setup"),
     ];
     let (more, clients) = serving(preview::APP, previewer.clone(), &callers).await;
     nodes.extend(more);
-    let [ana, bo, cy, follower] = clients.try_into().ok().unwrap();
+    let [ana, bo, cy, follower, setup] = clients.try_into().ok().unwrap();
     let out = look(&bo, "page", "1.0+p1").await.unwrap_err();
     assert_eq!(out.code, Code::Storage, "no depot yet");
     previewer.reach(reads);
@@ -243,6 +246,7 @@ async fn home_at(url: Option<&str>) -> Home {
         bo,
         cy,
         follower,
+        setup,
         web,
     }
 }
@@ -259,6 +263,16 @@ async fn look(client: &Client, page: &str, version: &str) -> Result<Look, Fault>
 async fn look_with(client: &Client, args: Value) -> Result<Look, Fault> {
     match client.call(preview::LOOK, args).await {
         Ok(reply) => Ok(reply.deserialized().unwrap()),
+        Err(CallError::Fault(f)) if f.code == FaultCode::App => Err(Fault::parse(&f.message)),
+        Err(other) => panic!("{other}"),
+    }
+}
+
+async fn forget(client: &Client, person: &str, number: u64) -> Result<(), Fault> {
+    let person = person.into();
+    let args = Value::serialized(&ForgetArgs { person, number }).unwrap();
+    match client.call(FORGET, args).await {
+        Ok(_) => Ok(()),
         Err(CallError::Fault(f)) if f.code == FaultCode::App => Err(Fault::parse(&f.message)),
         Err(other) => panic!("{other}"),
     }
@@ -404,6 +418,39 @@ async fn a_session_shows_its_candidate_and_nothing_else() {
     let head = h.raw("HEAD /", &headers, "").await;
     assert_eq!((head.status, head.body.len()), (200, 0));
     assert_eq!(h.raw("DELETE /", &headers, "").await.status, 405);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_ends_when_setup_says_its_person_has_no_pub() {
+    let h = home().await;
+    for who in [&h.ana, &h.bo, &h.follower] {
+        let refused = forget(who, "bo", 5).await.unwrap_err();
+        assert_eq!(refused.code, Code::ReadOnly);
+    }
+    let bos = h.session(&h.bo, "1.0+p1").await;
+    let anas = h.session(&h.ana, "1.0+p1").await;
+    let cys = h.session(&h.cy, "1.0+p2").await;
+    let link = secret(&look(&h.bo, "page", "1.0+p1").await.unwrap());
+    for session in [&bos, &anas, &cys] {
+        assert_eq!(h.get("/", session).await.status, 200);
+    }
+    let kept = || fs::read_dir(&h.files).unwrap().count();
+    assert_eq!(kept(), 2);
+
+    forget(&h.setup, "bo", 5).await.unwrap();
+    assert_eq!(h.get("/", &bos).await.status, 403);
+    // What an owner looks at is gone from the depot too.
+    assert_eq!(h.get("/", &anas).await.status, 403);
+    assert_ne!(h.open(&link).await.status, 200);
+    assert_eq!(h.get("/", &cys).await.status, 200);
+    assert_eq!(kept(), 1, "nothing of his is on the disk");
+
+    // Given pub back, he looks again, and a number answered ends nothing.
+    let again = h.session(&h.bo, "1.0+p1").await;
+    for number in [5, 4] {
+        forget(&h.setup, "bo", number).await.unwrap();
+        assert_eq!(h.get("/", &again).await.status, 200);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

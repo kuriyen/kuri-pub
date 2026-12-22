@@ -9,19 +9,24 @@
 //!
 //! A `make` once handed in is worked through to its end, whether or not the
 //! agent stays to hear of it: a connection that broke would otherwise throw a
-//! long build away, and the candidate is found in the depot.
+//! long build away, and the candidate is found in the depot. Only when its
+//! person no longer has pub does nothing come of it ([`FORGET`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::args::Args;
 use kuri_pub::build::{self, BaseArgs, BaseReply, Event, MakeArgs};
+use kuri_pub::forget::{Answered, FORGET, ForgetArgs};
 use kuri_pub::methods::VersionItem;
 use kuri_pub::told::{OfPerson, TOLD, Told, ToldReply};
-use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Origin, Version, tinker};
+use kuri_pub::{
+    Channel, Code, Digest, Fault, Kind, Manifest, Name, Origin, Version, access, tinker,
+};
 use kuri_pub_client::Pub as Depot;
 use kuri_pub_client::resident::Home;
 use sha2::{Digest as _, Sha256};
@@ -69,21 +74,53 @@ struct Inner {
     home: Mutex<Option<Home>>,
     /// One build at a time, in the order they were handed in.
     turn: Semaphore,
+    persons: Mutex<Persons>,
+}
+
+impl Inner {
+    fn persons(&self) -> MutexGuard<'_, Persons> {
+        self.persons.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[derive(Default)]
+struct Persons {
     /// Whose trees are being worked on: one each, so no one's agent fills
     /// the queue or the disk.
-    persons: Mutex<BTreeSet<String>>,
+    at_work: BTreeMap<String, Arc<Work>>,
+    forgotten: Answered,
+}
+
+/// A tree being worked on, as [`FORGET`] finds it.
+#[derive(Default)]
+struct Work {
+    /// Its person no longer has pub.
+    for_no_one: AtomicBool,
+    /// Held while what came of the tree is put in the depot.
+    offering: tokio::sync::Mutex<()>,
 }
 
 /// A person's one tree; let go when dropped.
 struct Turn {
     inner: Arc<Inner>,
     person: String,
+    work: Arc<Work>,
+}
+
+impl Turn {
+    /// Refuses to go on for a person who no longer has pub.
+    fn still_wanted(&self) -> Result<(), Fault> {
+        if self.work.for_no_one.load(Ordering::SeqCst) {
+            let why = format!("{} no longer has pub", self.person);
+            return Err(Fault::new(Code::ReadOnly, why));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let mut persons = self.inner.persons.lock().unwrap_or_else(|p| p.into_inner());
-        persons.remove(&self.person);
+        self.inner.persons().at_work.remove(&self.person);
     }
 }
 
@@ -121,7 +158,7 @@ impl Builder {
                 settings,
                 home: Mutex::new(None),
                 turn: Semaphore::new(1),
-                persons: Mutex::new(BTreeSet::new()),
+                persons: Mutex::default(),
             }),
         })
     }
@@ -158,17 +195,47 @@ impl Builder {
 
     /// Lets `person` have one tree worked on, if none of theirs is.
     fn turn_of(&self, person: &str) -> Result<Turn, Fault> {
-        let mut persons = self.inner.persons.lock().unwrap_or_else(|p| p.into_inner());
-        if !persons.insert(person.to_owned()) {
+        let mut persons = self.inner.persons();
+        if persons.at_work.contains_key(person) {
             return Err(Fault::new(
                 Code::Busy,
                 format!("a tree handed in for {person} is being worked on; wait for it"),
             ));
         }
+        let work = Arc::<Work>::default();
+        persons.at_work.insert(person.to_owned(), work.clone());
         Ok(Turn {
             inner: self.inner.clone(),
             person: person.to_owned(),
+            work,
         })
+    }
+
+    /// What setup asks when a person no longer has pub: nothing comes of a
+    /// tree of theirs that is still being worked on. Answered once nothing
+    /// more of theirs can reach the depot, which setup asks after this. So
+    /// what was on its way there is there by then, and goes with the rest.
+    async fn forget(&self, caller: &Caller, args: Value) -> Result<(), Fault> {
+        let serves = access::Method::of(access::BUILD, FORGET);
+        let service = caller.service();
+        if !service.is_some_and(|s| serves.is_some_and(|m| m.serves(s.as_str()))) {
+            let why = "only the home's setup says who no longer has pub";
+            return Err(Fault::new(Code::ReadOnly, why));
+        }
+        let args: ForgetArgs = parse(FORGET, args)?;
+        let work = {
+            let mut persons = self.inner.persons();
+            let new = persons.forgotten.is_new(&args);
+            let work = persons.at_work.get(&args.person).cloned();
+            if let (true, Some(work)) = (new, &work) {
+                work.for_no_one.store(true, Ordering::SeqCst);
+            }
+            work
+        };
+        if let Some(work) = work {
+            let _ = work.offering.lock().await;
+        }
+        Ok(())
     }
 }
 
@@ -300,7 +367,7 @@ impl ServedFor {
             told,
             args,
             dir,
-            _turn: turn,
+            turn,
         })
     }
 }
@@ -323,7 +390,7 @@ struct Making {
     told: Option<Told>,
     args: MakeArgs,
     dir: JobDir,
-    _turn: Turn,
+    turn: Turn,
 }
 
 impl Making {
@@ -386,6 +453,9 @@ impl Making {
         let builder = &self.served.builder.inner;
         step("waiting");
         let _turn = builder.turn.acquire().await.expect("never closed");
+        if let Err(f) = self.turn.still_wanted() {
+            return build::failed(&f.to_string());
+        }
         match self.build(events).await {
             Ok(Outcome::Unchanged) => Event::Unchanged,
             Ok(Outcome::Failed(why)) => build::failed(&why),
@@ -441,6 +511,8 @@ impl Making {
     }
 
     async fn offer(&self, manifest: &Manifest, digests: &[Digest]) -> Result<(), Fault> {
+        let _offering = self.turn.work.offering.lock().await;
+        self.turn.still_wanted()?;
         let blobs = self.blobs().map_err(storage)?;
         self.depot.put_missing(digests, |d| blobs.path(d)).await?;
         let told = self.told.clone();
@@ -481,9 +553,11 @@ fn read<T: Args>(caller: &Caller, method: &str, args: Value) -> Result<(Paired, 
             "the builder takes trees from a person's agent, paired as one",
         )
     })?;
-    let args = kuri_pub::args::read(args)
-        .map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))?;
-    Ok((by, args))
+    Ok((by, parse(method, args)?))
+}
+
+fn parse<T: Args>(method: &str, args: Value) -> Result<T, Fault> {
+    kuri_pub::args::read(args).map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))
 }
 
 fn failed(f: Fault) -> AppError {
@@ -498,6 +572,10 @@ impl Service for ServedFor {
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
+            if method == FORGET {
+                let forgot = self.builder.forget(&caller, args).await;
+                return forgot.map(|()| Value::Null).map_err(failed);
+            }
             if method != build::BASE {
                 return Err(AppError::NoSuchMethod(method));
             }
@@ -563,7 +641,7 @@ impl Service for ServedFor {
     }
 
     fn method_names(&self) -> Vec<String> {
-        [build::BASE, build::SOURCE, build::MAKE]
+        [build::BASE, build::SOURCE, build::MAKE, FORGET]
             .map(str::to_owned)
             .to_vec()
     }

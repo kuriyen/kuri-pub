@@ -45,6 +45,7 @@ On `pub-build:KIND:NAME`. `kuri_pub::build` is this section in code.
 | `call base` | `{version?}` | `{version, manifest: Digest, source: Digest}`: what the version was built from. Without `version`, the version in use: the one the configured channel, `stable`, points at |
 | `open source` | `{version?}` | server → client: that version's source tree, packed (contract.md §2.1). The client checks it against `source`, since a stream that broke ends as a whole one does |
 | `open make` | `{base: version, asked: [text], agent?: text, tree: Digest, size: uint}` | client → server: the changed tree, packed, `size` bytes that hash to `tree`. Server → client: events, below |
+| `call forget` | `{person, number: uint}` | setup's, and no agent's (setup.md): nothing comes of a tree still being worked on for that person. Answered once nothing more of theirs can reach the depot: an offer already under way is made first |
 
 `version` may name a candidate only if it was made for the person the agent acts for. Anyone else's is `not_found`, as one that does not exist is.
 

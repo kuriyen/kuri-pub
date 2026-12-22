@@ -1,7 +1,8 @@
 //! Links and the sessions they open. A link is good once and for two
 //! minutes; a session lasts an hour from its link and no longer, whatever is
-//! done in it, since nothing tells the previewer that a person has left the
-//! household. Both are in memory alone: a restart ends them all.
+//! done in it. Both end when the person who asked for them, or for whom the
+//! candidate was made, no longer has pub ([`Sessions::forget`]). They are in
+//! memory alone: a restart ends them all.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,8 +20,19 @@ pub const SESSION: Duration = Duration::from_secs(3600);
 /// goes.
 pub const MOST: usize = 64;
 
+/// A candidate that a link or a session shows.
+#[derive(Debug, Clone)]
+pub struct Shown {
+    /// The candidate.
+    pub manifest: Arc<Manifest>,
+    /// Whom it was made for.
+    pub held_for: String,
+    /// Who asked to look at it: they, or an owner.
+    pub asked: String,
+}
+
 /// What each secret opens, and until when.
-type Kept = HashMap<String, (Arc<Manifest>, Instant)>;
+type Kept = HashMap<String, (Shown, Instant)>;
 
 /// The links not yet opened, and the sessions.
 #[derive(Debug, Default)]
@@ -36,7 +48,7 @@ fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn add(to: &mut Kept, shows: Arc<Manifest>, until: Instant) -> Result<String, String> {
+fn add(to: &mut Kept, shows: Shown, until: Instant) -> Result<String, String> {
     if to.len() >= MOST {
         let oldest = to.iter().min_by_key(|(_, (_, until))| *until);
         let oldest = oldest.map(|(secret, _)| secret.clone());
@@ -49,7 +61,7 @@ fn add(to: &mut Kept, shows: Arc<Manifest>, until: Instant) -> Result<String, St
 
 impl Sessions {
     /// A new link's secret, for `shows`.
-    pub fn link(&mut self, shows: Arc<Manifest>, now: Instant) -> Result<String, String> {
+    pub fn link(&mut self, shows: Shown, now: Instant) -> Result<String, String> {
         self.sweep(now);
         add(&mut self.links, shows, now + LINK)
     }
@@ -67,7 +79,7 @@ impl Sessions {
     /// What the session with this secret shows, while it lasts.
     pub fn shows(&self, session: &str, now: Instant) -> Option<Arc<Manifest>> {
         let (shows, until) = self.open.get(session)?;
-        (now < *until).then(|| shows.clone())
+        (now < *until).then(|| shows.manifest.clone())
     }
 
     /// Forgets the links and sessions that are over.
@@ -76,12 +88,20 @@ impl Sessions {
         self.open.retain(|_, (_, until)| now < *until);
     }
 
+    /// Ends what `person` asked for, and what shows a candidate of theirs to
+    /// anyone.
+    pub fn forget(&mut self, person: &str) {
+        for kept in [&mut self.links, &mut self.open] {
+            kept.retain(|_, (shows, _)| shows.asked != person && shows.held_for != person);
+        }
+    }
+
     /// Every candidate a link or a session still leads to.
     pub fn all(&self) -> impl Iterator<Item = &Arc<Manifest>> {
         self.links
             .values()
             .chain(self.open.values())
-            .map(|(m, _)| m)
+            .map(|(shows, _)| &shows.manifest)
     }
 }
 
@@ -90,14 +110,46 @@ mod tests {
     use super::*;
     use kuri_pub::{Digest, Kind, ManifestBuilder, Name, Version};
 
-    fn shows(version: &str) -> Arc<Manifest> {
+    fn shows(version: &str) -> Shown {
         let (kind, name) = (Kind::new("app").unwrap(), Name::new("page").unwrap());
         let m = ManifestBuilder::new(&kind, &name, &Version::new(version).unwrap()).file(
             "index.html",
             &Digest::sha256(b"x"),
             1,
         );
-        Arc::new(m.build().unwrap())
+        Shown {
+            manifest: Arc::new(m.build().unwrap()),
+            held_for: "bo".into(),
+            asked: "bo".into(),
+        }
+    }
+
+    #[test]
+    fn what_a_person_asked_for_ends_with_them_and_what_shows_their_candidate() {
+        let (mut s, now) = (Sessions::default(), Instant::now());
+        let mut both = |version: &str, held_for: &str, asked: &str| {
+            let shown = || Shown {
+                held_for: held_for.into(),
+                asked: asked.into(),
+                ..shows(version)
+            };
+            let link = s.link(shown(), now).unwrap();
+            s.open(&link, now).unwrap().unwrap();
+            s.link(shown(), now).unwrap();
+        };
+        both("1", "bo", "bo");
+        both("2", "bo", "ana");
+        both("3", "cy", "ana");
+        both("4", "cy", "cy");
+        let left = |s: &Sessions| {
+            let mut left: Vec<_> = s.all().map(|m| m.version().to_string()).collect();
+            left.sort();
+            left
+        };
+        s.forget("bo");
+        assert_eq!(left(&s), ["3", "3", "4", "4"]);
+        s.forget("ana");
+        assert_eq!(left(&s), ["4", "4"]);
     }
 
     #[test]
@@ -108,7 +160,8 @@ mod tests {
         assert_eq!(link.len(), 64);
         let session = s.open(&link, now).unwrap().unwrap();
         assert_ne!(session, link);
-        assert_eq!(s.shows(&session, now).unwrap().digest(), one.digest());
+        let shown = s.shows(&session, now).unwrap();
+        assert_eq!(shown.digest(), one.manifest.digest());
         assert_eq!(s.open(&link, now).unwrap(), None, "used up");
         // Neither secret is good in the other's place.
         assert!(s.shows(&link, now).is_none());

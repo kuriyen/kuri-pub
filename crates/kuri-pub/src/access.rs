@@ -121,10 +121,14 @@ pub const BUILD: &[Method] = &[
     method(build::BASE, Agent, &[]),
     method(build::SOURCE, Agent, &[]),
     method(build::MAKE, Agent, &[]),
+    method(forget::FORGET, Service, &[SETUP]),
 ];
 
 /// The previewer's methods, of the app [`preview::APP`].
-pub const PREVIEW: &[Method] = &[method(preview::LOOK, Read, &[])];
+pub const PREVIEW: &[Method] = &[
+    method(preview::LOOK, Read, &[]),
+    method(forget::FORGET, Service, &[SETUP]),
+];
 
 /// The assistant's bridge's methods, of the app [`tinker::APP`]. What it is
 /// told it does as its person, and what it says may be anything it read: so
@@ -209,8 +213,12 @@ mod tests {
             (PUB, &methods::CALLS[..], &methods::OPENS[..]),
             (LIBRARY, &library::CALLS, &library::OPENS),
             (DRIVE, &drive::CALLS, &drive::OPENS),
-            (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
-            (PREVIEW, &[preview::LOOK], &[]),
+            (
+                BUILD,
+                &[build::BASE, forget::FORGET],
+                &[build::SOURCE, build::MAKE],
+            ),
+            (PREVIEW, &[preview::LOOK, forget::FORGET], &[]),
             (TINKER, &tinker::CALLS, &[tinker::FOLLOW]),
             (FILES, &files::CALLS, &[]),
         ] {
@@ -233,7 +241,7 @@ mod tests {
         }
         // An agent hands a tree in, for the person it acts for, and does
         // nothing else; no device and no service does so in its place.
-        for method in BUILD {
+        for method in BUILD.iter().filter(|m| m.name != forget::FORGET) {
             assert_eq!((method.kind, method.services), (Agent, &[][..]));
         }
         for method in TINKER {
@@ -253,8 +261,11 @@ mod tests {
             assert!(!Method::of(PUB, name).unwrap().serves(BUILDER), "{name}");
         }
         assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
-        let forget = Method::of(PUB, forget::FORGET).unwrap();
-        assert_eq!((forget.kind, forget.services), (Service, &[SETUP][..]));
+        // Each keeps something of a person, and setup says when no more.
+        for table in [PUB, BUILD, PREVIEW, TINKER] {
+            let forget = Method::of(table, forget::FORGET).unwrap();
+            assert_eq!((forget.kind, forget.services), (Service, &[SETUP][..]));
+        }
         // The drive's `put` is another method of the same name.
         assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
     }

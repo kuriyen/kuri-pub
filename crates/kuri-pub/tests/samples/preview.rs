@@ -1,5 +1,6 @@
 //! `pub-preview`, which shows a person a candidate (docs/preview.md).
 
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::names::{MAX_LABEL, MAX_NAME, MAX_VERSION};
 use kuri_pub::preview::{self, LOOK, Look, LookArgs};
 use kuri_pub::{Code, Digest, Kind, Name, Version, access};
@@ -10,7 +11,7 @@ use crate::longest;
 pub const APP: App = App {
     name: preview::APP,
     methods: access::PREVIEW,
-    no_reply: &[],
+    no_reply: &[FORGET],
     module: include_str!("../../src/preview.rs"),
     not_methods: &["APP"],
     document: include_str!("../../../../docs/preview.md"),
@@ -32,6 +33,11 @@ fn make(f: &mut Folder) {
         &longest(MAX_VERSION),
     );
     f.args(LOOK, "longest", &most);
+    let gone = ForgetArgs {
+        person: "ana".into(),
+        number: 41,
+    };
+    f.args(FORGET, "", &gone);
     let secret = Digest::sha256("a secret".as_bytes());
     let look = Look {
         url: format!("https://preview.example/.kuri/open#{}", secret.hex()),
@@ -51,6 +57,10 @@ fn make(f: &mut Folder) {
             (
                 Code::NoPerson,
                 "this device is no one's: pair it for a person to look at their candidates",
+            ),
+            (
+                Code::ReadOnly,
+                "only the home's setup says who no longer has pub",
             ),
         ],
         None,

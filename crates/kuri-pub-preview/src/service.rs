@@ -12,12 +12,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
+use kuri_pub::args::Args;
+use kuri_pub::forget::{Answered, FORGET, ForgetArgs};
 use kuri_pub::preview::{self, Look, LookArgs};
 use kuri_pub::{Code, Digest, Fault, Kind, Name, access};
 use kuri_pub_client::Pub;
 
 use crate::files::Files;
-use crate::session::{LINK, Sessions};
+use crate::session::{LINK, Sessions, Shown};
 
 /// The file a page starts at.
 pub const INDEX: &str = "index.html";
@@ -47,6 +49,7 @@ pub(crate) struct Inner {
     pub(crate) settings: Settings,
     pub(crate) files: Files,
     sessions: Mutex<Sessions>,
+    forgotten: Mutex<Answered>,
     depot: Mutex<Option<Pub>>,
 }
 
@@ -75,6 +78,7 @@ impl Previewer {
                 settings,
                 files,
                 sessions: Mutex::default(),
+                forgotten: Mutex::default(),
                 depot: Mutex::default(),
             }),
         }
@@ -121,12 +125,12 @@ impl Previewer {
             .iter()
             .find(|v| v.version == version.as_str())
             .and_then(|v| v.held_for.as_deref());
-        if !held.is_some_and(|held_for| may_look(caller, person.as_str(), held_for)) {
+        let Some(held_for) = held.filter(|p| may_look(caller, person.as_str(), p)) else {
             return Err(Fault::new(
                 Code::NotFound,
                 format!("no candidate {version} of {kind}/{name} for {person}"),
             ));
-        }
+        };
         let manifest = depot.manifest(&kind, &name, &version).await?;
         if !manifest.files().iter().any(|f| f.path == INDEX) {
             return Err(Fault::new(
@@ -134,10 +138,15 @@ impl Previewer {
                 format!("{version} of {kind}/{name} has no {INDEX}: it is no page"),
             ));
         }
+        let shown = Shown {
+            manifest: Arc::new(manifest),
+            held_for: held_for.to_owned(),
+            asked: person.as_str().to_owned(),
+        };
         let link = self
             .inner
             .sessions()
-            .link(Arc::new(manifest), Instant::now())
+            .link(shown, Instant::now())
             .map_err(|e| Fault::new(Code::Storage, e))?;
         Ok(Look {
             // After the `#`, which a browser sends to no server: the link is
@@ -146,6 +155,32 @@ impl Previewer {
             secs: LINK.as_secs(),
         })
     }
+
+    /// What setup asks when a person no longer has pub, once the depot has
+    /// answered the same: their links and sessions end, and those in which
+    /// an owner looks at a candidate made for them.
+    fn forget(&self, caller: &Caller, args: &ForgetArgs) -> Result<(), Fault> {
+        let serves = access::Method::of(access::PREVIEW, FORGET);
+        let service = caller.service();
+        if !service.is_some_and(|s| serves.is_some_and(|m| m.serves(s.as_str()))) {
+            let why = "only the home's setup says who no longer has pub";
+            return Err(Fault::new(Code::ReadOnly, why));
+        }
+        let mut forgotten = self.inner.forgotten.lock().expect("not poisoned");
+        if forgotten.is_new(args) {
+            self.inner.sessions().forget(&args.person);
+            self.sweep();
+        }
+        Ok(())
+    }
+}
+
+fn parse<T: Args>(method: &str, args: Value) -> Result<T, Fault> {
+    kuri_pub::args::read(args).map_err(|e| Fault::new(Code::BadName, format!("{method}: {e}")))
+}
+
+fn failed(fault: Fault) -> AppError {
+    AppError::Failed(fault.to_string())
 }
 
 impl Service for Previewer {
@@ -156,15 +191,19 @@ impl Service for Previewer {
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
-            if method != preview::LOOK {
-                return Err(AppError::NoSuchMethod(method));
+            match method.as_str() {
+                preview::LOOK => {
+                    let args = parse(preview::LOOK, args).map_err(failed)?;
+                    let look = self.look(&caller, args).await.map_err(failed)?;
+                    Value::serialized(&look).map_err(|e| AppError::Failed(format!("storage: {e}")))
+                }
+                FORGET => {
+                    let args = parse(FORGET, args).map_err(failed)?;
+                    self.forget(&caller, &args).map_err(failed)?;
+                    Ok(Value::Null)
+                }
+                _ => Err(AppError::NoSuchMethod(method)),
             }
-            let looked = match kuri_pub::args::read(args) {
-                Ok(args) => self.look(&caller, args).await,
-                Err(e) => Err(Fault::new(Code::BadName, format!("{method}: {e}"))),
-            };
-            let look = looked.map_err(|f| AppError::Failed(f.to_string()))?;
-            Value::serialized(&look).map_err(|e| AppError::Failed(format!("storage: {e}")))
         })
     }
 }
