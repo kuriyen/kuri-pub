@@ -39,6 +39,7 @@ use crate::catalog::Catalog;
 use crate::contract::{GATEWAY, NOT_OWNER, UNANSWERED, fault};
 use crate::forgets::Forget;
 use crate::gateway::{self, Control, Phones, Stands, TICKET_LIFE};
+use crate::grants::asks_for_previews;
 use crate::household::{Change, Device, Home, Role};
 use crate::log::{Entry, Log, LogError, MOVED};
 use crate::state::{Disk, Kept, ReadError, Store};
@@ -83,7 +84,8 @@ pub struct View {
     /// The devices of the household that the gateway does not hold as what
     /// they are there, and that may use nothing.
     pub astray: BTreeSet<String>,
-    /// By device, the apps it may use; none of one that may not ask which.
+    /// By device, the apps it may use as what the household has it as; none
+    /// of one that may not ask which.
     pub apps: BTreeMap<String, BTreeSet<String>>,
     /// What services have yet to forget, each with why it has not, if it
     /// was asked.
@@ -103,10 +105,12 @@ pub struct Paired {
     pub expires: u64,
 }
 
-/// What an owner asks for.
+/// What is asked for: a preview by the device it names, and the rest by an
+/// owner.
 enum Wanted {
     Change(Change),
     Pair { device: Device, origin: String },
+    Preview { by: String, origin: String },
 }
 
 /// What came of it: a change's number, and the ticket of a pairing.
@@ -114,7 +118,8 @@ type Answer = Result<(u64, Option<Paired>), Fault>;
 
 struct Request {
     /// The owner who asks, whom the household must still hold as one when
-    /// their turn comes; none for whoever runs setup's machine.
+    /// their turn comes; none for whoever runs setup's machine, and for what
+    /// takes no owner.
     by: Option<String>,
     wanted: Wanted,
     answer: oneshot::Sender<Answer>,
@@ -155,6 +160,16 @@ impl Handle {
     ) -> Result<Paired, Fault> {
         let origin = origin.to_owned();
         let (_, paired) = self.ask(by, Wanted::Pair { device, origin }).await?;
+        paired.ok_or_else(stopping)
+    }
+
+    /// A ticket for a preview page, for whoever the device `by` is paired for
+    /// and good on the page at `origin` alone. The one before that no one
+    /// redeemed is withdrawn.
+    pub async fn preview(&self, by: &str, origin: &str) -> Result<Paired, Fault> {
+        let (by, origin) = (by.to_owned(), origin.to_owned());
+        let wanted = Wanted::Preview { by, origin };
+        let (_, paired) = self.ask(None, wanted).await?;
         paired.ok_or_else(stopping)
     }
 
@@ -442,15 +457,16 @@ where
     }
 
     /// Writes down which tickets were redeemed, and by which device, and
-    /// lets go of those that cannot be redeemed any more.
-    async fn tickets(&mut self) {
+    /// lets go of those that cannot be redeemed any more. Whether those the
+    /// household has now are the ones no one has redeemed.
+    async fn tickets(&mut self) -> bool {
         self.look_for_devices = Instant::now()
             + match self.kept.home.tickets.is_empty() {
                 true => LOOK,
                 false => LOOK_FOR_DEVICES,
             };
         if !self.at_end {
-            return;
+            return false;
         }
         for (name, ticket) in self.kept.home.tickets.clone() {
             let changes = match gateway::ticket(&self.gateway, &name).await {
@@ -465,16 +481,17 @@ where
                 Ok(changes) => changes,
                 Err(e) => {
                     self.troubles.gateway = Some(e.to_string());
-                    return;
+                    return false;
                 }
             };
             for change in changes {
                 if let Err(e) = self.write(None, &change).await {
                     self.troubles.log = Some(e.to_string());
-                    return;
+                    return false;
                 }
             }
         }
+        true
     }
 
     /// What is to be written of the ticket `ticket`, which pairs a device as
@@ -598,11 +615,8 @@ where
             .filter_map(Option::as_deref)
             .collect();
         let serving = self.catalog.serving(&self.kept.home.services);
-        let mut apps = self.kept.apps(&serving);
-        // Whose those are is not what the household says.
-        apps.retain(|device, _| !self.astray.contains(device));
         let view = View {
-            apps,
+            apps: self.kept.apps(&serving),
             home: self.kept.home.clone(),
             number: self.kept.number(),
             done: self.done,
@@ -636,6 +650,10 @@ where
                     let paired = self.pair(by, device, &origin).await;
                     paired.map(|paired| (paired.number, Some(paired)))
                 }
+                Wanted::Preview { by, origin } => {
+                    let paired = self.preview(&by, &origin).await;
+                    paired.map(|paired| (paired.number, Some(paired)))
+                }
             },
         };
         // Whoever asked may have given up waiting. It is done all the same.
@@ -656,17 +674,20 @@ where
                 person,
                 owner: false,
             } if self.has_another_owner(person) => {
-                let tickets = self.kept.home.tickets.iter().filter(|(_, ticket)| {
-                    ticket.pairs.person == *person && ticket.pairs.role == Role::Setup
-                });
-                let names: Vec<String> = tickets.map(|(name, _)| name.clone()).collect();
-                for ticket in names {
-                    self.write(by, &Change::WithdrawTicket { ticket }).await?;
+                self.withdraw(by, person, Role::Setup).await?;
+            }
+            Change::RemoveDevice { device } => {
+                // One that has just redeemed another ticket would be back at
+                // once if that were found out after it was removed.
+                self.tickets().await;
+                // Nor is what it may have asked for to outlive it: a phone
+                // is removed when it is lost.
+                let removed = self.kept.home.devices.get(device);
+                if let Some(removed) = removed.filter(|d| asks_for_previews(d.role)) {
+                    let person = removed.person.clone();
+                    self.withdraw(by, &person, Role::Preview).await?;
                 }
             }
-            // One that has just redeemed another ticket would be back at
-            // once if that were found out after it was removed.
-            Change::RemoveDevice { .. } => self.tickets().await,
             _ => {}
         }
         self.write(by, &change).await
@@ -708,7 +729,7 @@ where
         if device.role == Role::Setup && !resident.owner {
             return Err(fault(
                 NOT_OWNER,
-                format!("{person} is not an owner, so a setup page of theirs could do nothing"),
+                format!("{person} is not an owner, so a setup page of theirs could set nothing up"),
             ));
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -742,6 +763,44 @@ where
                 Err(e)
             }
         }
+    }
+
+    /// Withdraws the tickets that would each make a device of `person`'s with
+    /// `role`.
+    async fn withdraw(&mut self, by: Option<&str>, person: &str, role: Role) -> Result<(), Fault> {
+        let tickets = self.kept.home.tickets.iter();
+        let theirs = tickets.filter(|(_, t)| t.pairs.person == person && t.pairs.role == role);
+        let names: Vec<String> = theirs.map(|(name, _)| name.clone()).collect();
+        for ticket in names {
+            self.write(by, &Change::WithdrawTicket { ticket }).await?;
+        }
+        Ok(())
+    }
+
+    async fn preview(&mut self, by: &str, origin: &str) -> Result<Paired, Fault> {
+        // As the household has it now: it may have been removed since it
+        // asked.
+        let asks = self.kept.home.devices.get(by);
+        let Some(asks) = asks.filter(|device| asks_for_previews(device.role)) else {
+            return Err(Fault::new(
+                Code::NoPerson,
+                "only the native app and the setup page of someone in this home may ask for this",
+            ));
+        };
+        let device = Device {
+            person: asks.person.clone(),
+            role: Role::Preview,
+            agent: None,
+        };
+        // Those before that no one redeemed go, so that none pile up. A page
+        // that has just redeemed one is a device by now, and stays: its
+        // ticket withdrawn, it would be unpaired.
+        if self.kept.home.tickets.values().any(|t| t.pairs == device) && !self.tickets().await {
+            let why = "it did not say whether the ticket before was redeemed; ask again";
+            return Err(fault(GATEWAY, why));
+        }
+        self.withdraw(None, &device.person, Role::Preview).await?;
+        self.pair(None, device, origin).await
     }
 
     /// Reads the log to its end, unless it has been; tries until `until`.

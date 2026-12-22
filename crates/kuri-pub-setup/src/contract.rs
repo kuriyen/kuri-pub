@@ -4,10 +4,12 @@
 //! every service.
 //!
 //! Every method of [`APP`] is an owner's ([`METHODS`]), what only shows the
-//! household included, but for [`APPS`], which tells any device of a person
-//! what it may use itself. A change is answered with [`Made`] as soon as it
-//! is done, or a few seconds after the household's log holds it. One not done
-//! by then is `done: false`, and [`HOUSEHOLD`] says what it waits for.
+//! household included, but for two that are for anyone in the home:
+//! [`APPS`] tells a device what it may use itself, and [`LOOK_TICKET`] lets
+//! its person look at what was made for them. A change is answered with
+//! [`Made`] as soon as it is done, or a few seconds after the household's log
+//! holds it. One not done by then is `done: false`, and [`HOUSEHOLD`] says
+//! what it waits for.
 //!
 //! A refusal is a [`Fault`], `<code>: <detail>`, as every service of pub's
 //! answers. kuri-dot's own refusals are passed on with their codes:
@@ -28,6 +30,12 @@ pub const APP: &str = "pub-setup";
 
 /// `call`: which apps the calling device may use; [`Apps`].
 pub const APPS: &str = "apps";
+/// `call`: a ticket that pairs the preview page, for the caller's own person
+/// and with what a preview of theirs may use; no arguments, [`Issued`]. One
+/// they asked for before and no one redeemed is withdrawn. `not_found` in a
+/// home that does not run the previewer, which comes with the builder, or has
+/// no address for the preview page.
+pub const LOOK_TICKET: &str = "look_ticket";
 /// `call`: the household and where its changes stand; [`Household`].
 pub const HOUSEHOLD: &str = "household";
 /// `call`: adds a person; [`AddPersonArgs`], [`Made`].
@@ -54,12 +62,24 @@ pub const WITHDRAW: &str = "withdraw";
 /// `call`: unpairs a device; [`DeviceArgs`], [`Made`].
 pub const UNPAIR: &str = "unpair";
 
-/// Every method of [`APP`], each an owner's but [`APPS`]: who lives in the
-/// home, their devices and what each has are for owners alone to see.
+/// Every method of [`APP`], each an owner's but two: who lives in the home,
+/// their devices and what each has are for owners alone to see.
+///
+/// [`LOOK_TICKET`] is a member's, since it writes a ticket and gives no one
+/// more than they have: a preview only reads, for the person who asked. But
+/// what holds it is not what holds members' methods. The setup page has it,
+/// which has none of those, since an owner asks there; and the app's page has
+/// it not, as code a change can reach is to pair nothing. So
+/// [`grants`](crate::grants) knows it by name.
 pub const METHODS: &[Method] = &[
     Method {
         name: APPS,
         kind: MethodKind::Read,
+        services: &[],
+    },
+    Method {
+        name: LOOK_TICKET,
+        kind: MethodKind::Member,
         services: &[],
     },
     owners(HOUSEHOLD),
@@ -111,12 +131,12 @@ pub struct ForgetArgs {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Apps {
     /// By name, the Kuri Link apps of which the calling device may use
-    /// anything, for the person it is paired for. [`APP`] is one of them
-    /// where it may do more there than ask this.
+    /// anything, for the person it is paired for. [`APP`] is one of them for
+    /// a device that has its owner methods, and for no other.
     pub apps: Vec<String>,
 }
 
-/// Arguments of [`APPS`] and [`HOUSEHOLD`]: none.
+/// Arguments of [`APPS`], [`LOOK_TICKET`] and [`HOUSEHOLD`]: none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoArgs {}
 
@@ -402,10 +422,11 @@ mod tests {
     }
 
     #[test]
-    fn every_method_but_one_is_an_owners() {
+    fn every_method_but_two_is_an_owners() {
         for method in METHODS {
             let kind = match method.name {
                 APPS => MethodKind::Read,
+                LOOK_TICKET => MethodKind::Member,
                 _ => MethodKind::Owner,
             };
             assert_eq!(method.kind, kind, "{}", method.name);

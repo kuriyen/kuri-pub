@@ -128,7 +128,8 @@ mod tests {
 
     /// Setup's own methods are an owner's from the first change on, and are
     /// on no page the builder may change. Anyone's device may ask it what it
-    /// may use, and that is all.
+    /// may use, and anyone's app and setup page for a ticket to look at what
+    /// was made for them, and that is all.
     #[test]
     fn an_owner_always_reaches_setup() {
         let serving = Catalog::new([]).serving(&running(&[]));
@@ -147,17 +148,24 @@ mod tests {
             for method in contract::METHODS {
                 let may = match method.name {
                     contract::APPS => role != Role::Agent,
+                    contract::LOOK_TICKET => [Role::App, Role::Setup].contains(&role),
                     _ => reaches,
                 };
                 assert_eq!(scope.allows(contract::APP, method.name), may, "{role}");
             }
         }
         let bo = Holder::default();
-        for role in [Role::App, Role::Page, Role::Preview] {
+        let (asks, looks) = ("pub-setup/apps", "pub-setup/look_ticket");
+        for (role, may) in [
+            (Role::App, vec![asks, looks]),
+            (Role::Setup, vec![looks]),
+            (Role::Page, vec![asks]),
+            (Role::Preview, vec![asks]),
+            (Role::Agent, vec![]),
+        ] {
             let scope = grants::device(role, Some(&bo), &serving);
-            assert_eq!(scope.rules().collect::<Vec<_>>(), ["pub-setup/apps"]);
+            assert_eq!(scope.rules().collect::<Vec<_>>(), may, "{role}");
         }
-        assert!(grants::device(Role::Setup, Some(&bo), &serving).is_none());
     }
 
     #[test]

@@ -401,22 +401,29 @@ A device is paired with a role, never with every app:
 | Role | Device | read and member | owner | service |
 |---|---|---|---|---|
 | app | the native app on a person's phone or computer | of the services the person was given | if its person is an owner | never |
-| setup | the setup page, for its person | read only, of every service, if its person is an owner | if its person is an owner | never |
+| setup | the setup page, for its person | read only, of every service, if its person is an owner; and `look_ticket` of setup's | if its person is an owner | never |
 | page | the app's web page, for its person | of the services the person was given | never | never |
 | preview | the preview page | read only, of the services the person was given | never | never |
 | service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
 | agent | the assistant, acting for one person | never | never | never; only the agent methods of the apps it may change |
 
-Setup itself is not a service anyone is given. Whatever a person has or has
-not, their devices may ask setup which apps they may use (`apps`, below), so
-the everyday page knows which tabs to draw; only the setup page of someone
-who is no owner may not. The rest of setup's methods are owner methods.
+Setup itself is not a service anyone is given. Two of its methods are for
+anyone in the home, whatever they were given, and the rest are owner
+methods:
+- `apps` tells a device which apps it may use, so the everyday page knows
+  which tabs to draw. Only the setup page of someone who is no owner may not
+  ask.
+- `look_ticket` gives a person a ticket for a preview of their own, so they
+  can look at what was made for them. Their native app and their setup page
+  may ask. The app's page may not, since code a change can reach is to pair
+  nothing, nor may a preview, a service or an agent.
 
 An owner is given every service the home runs, as long as they are an
 owner, on every device, by role. A service an owner gave a person by name,
 themselves included, is theirs whether or not they are an owner.
 
-A setup page whose person is not an owner may use nothing at all.
+A setup page whose person is not an owner may use nothing but
+`look_ticket`.
 
 The gateway's scope checks this first, and each back end checks it again
 against the claims, so a device paired too widely by hand is still
@@ -462,6 +469,20 @@ is for one role, good for ten minutes and for one device:
   relay takes a `setup` key only on a connection whose origin is the
   setup page's, so the ticket opened anywhere else pairs nothing.
 - `page` and `preview`: a link opened on that page's address, as now.
+
+An owner's tickets pair any of these. A ticket for a `preview` is the one
+thing a person can also ask for themselves (`look_ticket`, "Its methods",
+below), since pressing "Look at it" is to be all it takes.
+- It pairs a device of their own, which only reads, and only what they were
+  given: nothing they could not read already.
+- At most one such ticket is out for a person. A new one withdraws the one
+  before.
+- The preview page keeps its key, and pairs with it again each time. That is
+  one device in the household, not one for each look.
+- The household lists it as the person's, like any other device. Unpairing a
+  phone or a setup page withdraws a ticket it may just have asked for. It
+  does not unpair the previews it paired earlier, so after losing a phone,
+  an owner looks through what else its person has.
 
 **Making someone an owner, or not**, is one change. Their devices keep
 their roles; setup widens or narrows their scopes in the same change, so
@@ -551,12 +572,13 @@ again without doing anything.
 ### Its methods
 
 `pub-setup` is a Kuri Link app (`kuri_pub_setup::contract` is this in
-code). Every method but `apps` is an owner method, `household` too, since who
-lives in the home and what they have are for its owners to see:
+code). Every method but the first two is an owner method, `household` too,
+since who lives in the home and what they have are for its owners to see:
 
 | Method | Args | What it does |
 |---|---|---|
 | `apps` | none | which apps the calling device may use; a read method |
+| `look_ticket` | none | a ticket for a preview of the caller's own, and the link that opens the page with it; a member method |
 | `household` | none | everyone, with their devices, their tickets and what they were given; the services and which run; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
@@ -574,14 +596,23 @@ lives in the home and what they have are for its owners to see:
 - **`apps` is for every device of a person**, and answers with that
   device's own and no one else's: `{"apps": ["pub", "pub-drive"]}`, the
   names of the Kuri Link apps of which it may use anything, for its role
-  and its person. `pub-setup` is among them only for a device that may do
-  more there than ask this. A device that has nothing yet is answered with
+  and its person. `pub-setup` is among them only for a device that may use
+  its owner methods. A device that has nothing yet is answered with
   an empty list. One the household does not hold, or holds as something
   else than the claims say, is refused with `no_person`; one that was
   removed does not get past the gateway. A later answer may have more
   fields, so whoever reads it takes no notice of those it does not know.
   The list says what to draw. What a device may do, the gateway and each
   service still decide at every request.
+- **`look_ticket` is for the `app` and `setup` devices of anyone**, owner or
+  not, and answers as `pair` does: a ticket of role `preview`, for the
+  caller's own person, good on the preview page's address alone. It is a
+  member method and not a read one, since it writes a ticket into the
+  household. It is `not_found` in a home that does not run the previewer,
+  which comes with the builder, or has no address for the preview page, and
+  `no_person` to any other device. Setup looks the asking device up in the
+  household when its turn comes, so one that was removed meanwhile is given
+  nothing.
 - **What a change answers** is `{number, done}`, as soon as it is done, or
   a few seconds after the log holds it if it is not done by then. That is
   no failure: `household` says which service it waits for, and why.

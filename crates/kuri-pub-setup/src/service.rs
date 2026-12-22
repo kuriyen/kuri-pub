@@ -10,8 +10,10 @@
 //! Whether the person is an owner is then checked a third time, against the
 //! household itself, as the change is made ([`Handle`]).
 //!
-//! Any device of a person may ask one thing, which apps it may use
-//! ([`contract::APPS`]), and is told of no one else's.
+//! Two methods are for anyone in the home. A device of a person may ask which
+//! apps it may use ([`contract::APPS`]), and is told of no one else's. Their
+//! app or setup page may ask for a ticket to look at what was made for them
+//! ([`contract::LOOK_TICKET`]), and gets one for no one else.
 //!
 //! Whoever runs the machine setup is on asks the same through
 //! [`local`](crate::local), as no person at all: the installer has to write
@@ -32,7 +34,7 @@ use crate::contract::{
     SetOwnerArgs, TicketArgs, TicketItem, WaitingItem, fault,
 };
 use crate::household::{Change, Device, Role};
-use crate::runner::{Handle, View};
+use crate::runner::{Handle, Paired, View};
 
 /// How long a device the gateway lets in, and setup does not have yet, is
 /// waited for: it is a moment, as setup lets it in itself.
@@ -60,7 +62,7 @@ pub enum Reply {
     Household(Household),
     /// To a change.
     Made(Made),
-    /// To [`PAIR`](contract::PAIR).
+    /// To [`PAIR`](contract::PAIR) and [`LOOK_TICKET`](contract::LOOK_TICKET).
     Issued(Issued),
 }
 
@@ -120,10 +122,10 @@ impl Setup {
             contract::HOUSEHOLD => {
                 return Ok(Reply::Household(self.household(&self.handle.view())));
             }
-            contract::APPS => {
+            contract::APPS | contract::LOOK_TICKET => {
                 return Err(Fault::new(
                     Code::NoPerson,
-                    "only a device is told which apps it may use",
+                    "only a device of a person may ask for this",
                 ));
             }
             contract::PAIR => return self.pair(by, read(args)?).await.map(Reply::Issued),
@@ -192,32 +194,53 @@ impl Setup {
         Ok(Reply::Made(Made { number, done }))
     }
 
-    /// Which apps the device that is calling may use: the one with the key
-    /// the gateway vouches for, as what the household has it as, and only if
-    /// that is what the gateway says it is.
-    async fn apps(&self, caller: &Caller) -> Result<Apps, Fault> {
-        let refused = || Fault::new(Code::NoPerson, "this device is no one's in this home");
+    /// The device that is calling, by the key the gateway vouches for, if the
+    /// household has it as what the gateway says it is; with where things
+    /// stand.
+    async fn device(&self, caller: &Caller) -> Result<(String, Arc<View>), Fault> {
         let (Some(key), Some(person), Some(role)) = (caller.peer(), caller.person(), caller.role())
         else {
-            return Err(refused());
+            return Err(no_ones());
         };
         let key = key.to_string();
-        let held = |view: &View| {
+        let held = |view: &Arc<View>| {
             let device = view.home.devices.get(&key);
-            device.is_some_and(|device| {
+            let theirs = device.is_some_and(|device| {
                 device.person == person.as_str() && device.role.as_str() == role.as_str()
-            })
+            });
+            theirs && !view.astray.contains(&key)
         };
-        let may_ask = |view: &Arc<View>| held(view) && view.apps.contains_key(&key);
         let mut views = self.handle.views();
-        let shown = tokio::time::timeout(DEVICE_WAIT, views.wait_for(may_ask)).await;
+        let shown = tokio::time::timeout(DEVICE_WAIT, views.wait_for(held)).await;
         let Ok(Ok(view)) = shown else {
-            return Err(refused());
+            return Err(no_ones());
         };
-        let apps = view.apps.get(&key).into_iter().flatten().cloned();
+        Ok((key, Arc::clone(&view)))
+    }
+
+    /// Which apps the device that is calling may use.
+    async fn apps(&self, caller: &Caller) -> Result<Apps, Fault> {
+        let (key, view) = self.device(caller).await?;
+        let apps = view.apps.get(&key).ok_or_else(no_ones)?;
         Ok(Apps {
-            apps: apps.collect(),
+            apps: apps.iter().cloned().collect(),
         })
+    }
+
+    /// A ticket for a preview page of the caller's person, whoever they are.
+    async fn look(&self, caller: &Caller) -> Result<Issued, Fault> {
+        let (key, view) = self.device(caller).await?;
+        let origin = self.pages.preview.first();
+        let shown = view.home.services.contains(access::PREVIEWER);
+        let Some(origin) = origin.filter(|_| shown) else {
+            return Err(Fault::new(
+                Code::NotFound,
+                "this home has no preview page: it does not run the previewer, which \
+                 comes with the builder, or has no address for it",
+            ));
+        };
+        let paired = self.handle.preview(&key, origin).await?;
+        Ok(self.issued(paired, Some(origin)).await)
     }
 
     async fn pair(&self, by: Option<&str>, args: PairArgs) -> Result<Issued, Fault> {
@@ -235,8 +258,13 @@ impl Setup {
         };
         let at = origin.as_deref().unwrap_or_default();
         let paired = self.handle.pair(by, device, at).await?;
+        Ok(self.issued(paired, origin.as_deref()).await)
+    }
+
+    /// What is told of a ticket, for a page at `origin` if it is a page's.
+    async fn issued(&self, paired: Paired, origin: Option<&str>) -> Issued {
         let ticket = paired.ticket.to_string();
-        Ok(Issued {
+        Issued {
             number: paired.number,
             done: self.handle.done(paired.number, DONE_WAIT).await,
             // After the `#`, which a browser sends to no server.
@@ -244,7 +272,7 @@ impl Setup {
             name: paired.ticket.id(),
             ticket,
             expires: millis(paired.expires),
-        })
+        }
     }
 
     /// Where the page of a device paired as `role` is opened, `asked` if it
@@ -334,6 +362,11 @@ impl Setup {
     }
 }
 
+/// The refusal of a device the household does not hold as what it says.
+fn no_ones() -> Fault {
+    Fault::new(Code::NoPerson, "this device is no one's in this home")
+}
+
 fn read<T: DeserializeOwned>(args: impl Args) -> Result<T, Fault> {
     args.read().map_err(|why| Fault::new(Code::BadName, why))
 }
@@ -353,13 +386,13 @@ impl Service for Setup {
             if !contract::METHODS.iter().any(|m| m.name == method) {
                 return Err(AppError::NoSuchMethod(method));
             }
-            let answered = if method == contract::APPS {
-                self.apps(&caller).await.map(Reply::Apps)
-            } else {
-                match owner(&caller) {
+            let answered = match method.as_str() {
+                contract::APPS => self.apps(&caller).await.map(Reply::Apps),
+                contract::LOOK_TICKET => self.look(&caller).await.map(Reply::Issued),
+                _ => match owner(&caller) {
                     Ok(by) => self.answer(Some(&by), &method, args).await,
                     Err(e) => Err(e),
-                }
+                },
             };
             let reply = answered.map_err(|f| AppError::Failed(f.to_string()))?;
             Value::serialized(&reply).map_err(|e| AppError::Failed(format!("storage: {e}")))

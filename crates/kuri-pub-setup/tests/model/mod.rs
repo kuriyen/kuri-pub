@@ -12,12 +12,14 @@ use tokio::time::Instant;
 
 /// Where the setup page of the model home is opened.
 pub const ORIGIN: &str = "https://setup.example";
+/// Where the previews are.
+pub const PREVIEW: &str = "https://preview.example";
 
 /// Where the page of a device paired as `role` is.
 fn origin(role: Role) -> &'static str {
     match role {
         Role::Page => "https://pub.example",
-        Role::Preview => "https://preview.example",
+        Role::Preview => PREVIEW,
         _ => ORIGIN,
     }
 }

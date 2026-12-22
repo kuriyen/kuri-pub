@@ -131,9 +131,24 @@ fn owners(person: &str, role: &str) -> Caller {
     )
 }
 
+/// Where a home with the builder shows what it made.
+const PREVIEW: &str = "https://preview.example";
+
+/// `device`, which the gateway claims to be `person`'s with the role `role`.
+fn from(device: &str, person: &str, role: &str) -> Caller {
+    let mut caller = claims(json!({"person": person, "household": true, "role": role}));
+    caller.origin = Origin::Peer(device.parse().unwrap());
+    caller
+}
+
 impl Home {
     /// A home with an owner, ana.
     async fn new() -> Home {
+        Home::with(Vec::new()).await
+    }
+
+    /// The same, which shows previews at `preview`.
+    async fn with(preview: Vec<String>) -> Home {
         let world = World::default();
         let dir = tempfile::tempdir().unwrap();
         let catalog = Catalog::new(["pub-build:app:kuri-pub".to_owned()]);
@@ -153,7 +168,7 @@ impl Home {
                 "https://pub.example".into(),
                 "https://pub.home.example".into(),
             ],
-            preview: Vec::new(),
+            preview,
         };
         let setup = Setup::new(handle, catalog, pages);
         let home = Home { world, setup, dir };
@@ -217,10 +232,51 @@ impl Home {
         person: &str,
         role: &str,
     ) -> Result<serde_json::Value, String> {
-        let says = json!({"person": person, "household": true, "role": role});
-        let mut caller = claims(says);
-        caller.origin = Origin::Peer(device.parse().unwrap());
+        let caller = from(device, person, role);
         self.call(caller, contract::APPS, json!({})).await
+    }
+
+    /// The ticket to look at what was made for them that `device` is given,
+    /// asking in the same way.
+    async fn look(&self, device: &str, person: &str, role: &str) -> Result<Issued, String> {
+        let caller = from(device, person, role);
+        self.call(caller, contract::LOOK_TICKET, json!({})).await
+    }
+
+    /// A device of `person`'s with `role`, paired; its key.
+    async fn paired(&self, person: &str, role: &str, seed: u8) -> String {
+        let args = json!({"person": person, "role": role});
+        let issued: Issued = self.ana(contract::PAIR, args).await.unwrap();
+        let device = self.redeem(&issued.ticket, seed);
+        self.settled().await;
+        device
+    }
+
+    /// Waits until no ticket is out that was redeemed.
+    async fn settled(&self) {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    /// The tickets withdrawn before anyone redeemed them, oldest first.
+    fn withdrawn(&self) -> Vec<String> {
+        let world = self.world.lock();
+        let changes = (1..=world.dot.newest()).filter_map(|n| world.dot.change(n));
+        let tickets = changes.filter_map(|change| match change {
+            Change::WithdrawTicket { ticket } => Some(ticket.clone()),
+            _ => None,
+        });
+        tickets.collect()
+    }
+
+    /// The roles of `person`'s devices, and how many tickets are out for them.
+    async fn devices(&self, person: &str) -> (Vec<String>, usize) {
+        let household = self.household().await;
+        let person = household.persons.iter().find(|p| p.person == person);
+        let person = person.unwrap();
+        let roles = person.devices.iter().map(|d| d.role.to_string());
+        let mut roles: Vec<String> = roles.collect();
+        roles.sort();
+        (roles, person.tickets.len())
     }
 
     async fn household(&self) -> Household {
@@ -288,7 +344,7 @@ async fn only_an_owner_at_their_app_or_setup_page_is_answered() {
             let answer = home.call::<Value>(claims(says.clone()), method.name, args);
             let refused = answer.await.unwrap_err();
             let code = match method.name {
-                contract::APPS => "no_person: ",
+                contract::APPS | contract::LOOK_TICKET => "no_person: ",
                 _ => "not_owner: ",
             };
             assert!(refused.starts_with(code), "{who}: {refused}");
@@ -351,8 +407,10 @@ async fn a_device_is_told_which_apps_it_may_use() {
         assert!(why.starts_with("no_person: "), "{person} {role}: {why}");
     }
     // Nor is whoever runs this machine, who is no device.
-    let answer = home.setup.answer(None, contract::APPS, json!({})).await;
-    assert_eq!(answer.unwrap_err().code.as_str(), "no_person");
+    for method in [contract::APPS, contract::LOOK_TICKET] {
+        let answer = home.setup.answer(None, method, json!({})).await;
+        assert_eq!(answer.unwrap_err().code.as_str(), "no_person");
+    }
 
     home.make(
         contract::TAKE_BACK,
@@ -363,7 +421,8 @@ async fn a_device_is_told_which_apps_it_may_use() {
     assert_eq!(home.told(bo, "bo", "app").await, Ok(none));
     // It may still ask, and no more.
     let may_use = home.world.lock().gateway.may_use(bo).clone();
-    assert_eq!(may_use, ["pub-setup/apps".to_owned()].into());
+    let asks = ["pub-setup/apps", "pub-setup/look_ticket"].map(str::to_owned);
+    assert_eq!(may_use, asks.into());
 
     home.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
         .await;
@@ -371,6 +430,160 @@ async fn a_device_is_told_which_apps_it_may_use() {
     assert!(!home.world.lock().gateway.devices().contains_key(bo));
     let cys = json!({"apps": ["pub-library"]});
     assert_eq!(home.told(&devices[5], "cy", "app").await, Ok(cys));
+}
+
+/// A home that shows what its builder made at [`PREVIEW`], and where bo
+/// lives, who is no owner and was given the drive.
+async fn a_home_with_previews() -> Home {
+    let home = Home::with(vec![PREVIEW.into()]).await;
+    for service in ["builder", "previewer", "drive"] {
+        home.make(contract::ADD_SERVICE, json!({"service": service}))
+            .await;
+    }
+    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
+        .await;
+    let given = json!({"person": "bo", "service": "drive"});
+    home.make(contract::GIVE, given).await;
+    home
+}
+
+/// Whoever lives here pairs a preview of their own from their phone, an owner
+/// from their setup page too, and it only reads.
+#[tokio::test(start_paused = true)]
+async fn anyone_may_look_at_what_was_made_for_them() {
+    let home = a_home_with_previews().await;
+    for (seed, person, role) in [(1, "bo", "app"), (2, "ana", "app"), (3, "ana", "setup")] {
+        let device = home.paired(person, role, seed).await;
+        let may_use = home.world.lock().gateway.may_use(&device).clone();
+        assert!(may_use.contains("pub-setup/look_ticket"), "{person} {role}");
+
+        let issued = home.look(&device, person, role).await.unwrap();
+        let link = format!("{PREVIEW}/#{}", issued.ticket);
+        assert_eq!(issued.link.as_deref(), Some(link.as_str()));
+        let asked = home.asked("pair ").pop().unwrap();
+        for says in [
+            format!("--person {person} "),
+            "--role preview ".into(),
+            format!("--origin {PREVIEW} "),
+        ] {
+            assert!(format!("{asked} ").contains(&says), "{asked}");
+        }
+
+        let page = home.redeem(&issued.ticket, 10 + seed);
+        home.settled().await;
+        let may_use = home.world.lock().gateway.may_use(&page).clone();
+        assert!(may_use.contains("pub-drive/places"), "{may_use:?}");
+        let writes = ["pub-drive/put", "pub-setup/look_ticket", "pub-setup/pair"];
+        assert!(!writes.iter().any(|m| may_use.contains(*m)), "{may_use:?}");
+        // From it, no one pairs another.
+        let refused = home.look(&page, person, "preview").await.unwrap_err();
+        assert!(refused.starts_with("no_person: "), "{refused}");
+    }
+    assert_eq!(home.devices("bo").await.0, ["app", "preview"]);
+}
+
+/// Whoever is not at their app or setup page is refused, by setup itself
+/// too, and so is a device the household has as someone else's or not at all.
+#[tokio::test(start_paused = true)]
+async fn no_other_device_pairs_a_preview() {
+    let home = a_home_with_previews().await;
+    let app = home.paired("bo", "app", 1).await;
+    let page = home.paired("bo", "page", 2).await;
+    let stranger = NodeKey::from_bytes(&[9; 32]).public().to_string();
+    let newest = home.newest();
+    let refused = [
+        (&page, "bo", "page"),
+        (&page, "bo", "app"),
+        (&app, "ana", "app"),
+        (&app, "bo", "setup"),
+        (&app, "bo", "agent"),
+        (&stranger, "bo", "app"),
+    ];
+    for (device, person, role) in refused {
+        let why = home.look(device, person, role).await.unwrap_err();
+        assert!(why.starts_with("no_person: "), "{person} {role}: {why}");
+    }
+    let may_use = home.world.lock().gateway.may_use(&page).clone();
+    assert!(!may_use.contains("pub-setup/look_ticket"), "{may_use:?}");
+    assert_eq!(home.newest(), newest);
+
+    home.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
+        .await;
+    let why = home.look(&app, "bo", "app").await.unwrap_err();
+    assert!(why.starts_with("no_person: "), "{why}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_without_a_preview_page_says_so() {
+    let at = vec![PREVIEW.to_owned()];
+    for (preview, runs) in [
+        (at.clone(), vec![]),
+        // Nothing answers at the page's address, though something is built.
+        (at, vec!["builder"]),
+        // Nor is there one to send anyone to.
+        (Vec::new(), vec!["builder", "previewer"]),
+    ] {
+        let home = Home::with(preview).await;
+        for service in runs {
+            home.make(contract::ADD_SERVICE, json!({"service": service}))
+                .await;
+        }
+        let app = home.paired("ana", "app", 1).await;
+        let asked = home.asked("pair ");
+        let why = home.look(&app, "ana", "app").await.unwrap_err();
+        assert!(why.starts_with("not_found: "), "{why}");
+        assert_eq!(home.asked("pair "), asked);
+    }
+}
+
+/// However often someone looks, one ticket of theirs is out, and their
+/// browser is one device.
+#[tokio::test(start_paused = true)]
+async fn previews_do_not_pile_up() {
+    let home = a_home_with_previews().await;
+    let bo = home.paired("bo", "app", 1).await;
+    let ana = home.paired("ana", "app", 2).await;
+    let anas = home.look(&ana, "ana", "app").await.unwrap();
+
+    let first = home.look(&bo, "bo", "app").await.unwrap();
+    let second = home.look(&bo, "bo", "app").await.unwrap();
+    assert_eq!(home.withdrawn(), [first.name.as_str()]);
+    let told = format!("withdraw {}", first.name);
+    assert!(home.asked("withdraw ").contains(&told));
+    assert_eq!(home.devices("bo").await, (vec!["app".into()], 1));
+    // No one else's is touched.
+    assert_eq!(home.devices("ana").await, (vec!["app".into()], 1));
+    home.redeem(&anas.ticket, 12);
+
+    // One redeemed a moment ago, which setup has not heard of, is a device.
+    let page = home.redeem(&second.ticket, 11);
+    let third = home.look(&bo, "bo", "app").await.unwrap();
+    let both = (vec!["app".into(), "preview".into()], 1);
+    assert_eq!(home.devices("bo").await, both);
+    assert_eq!(home.withdrawn(), [first.name.as_str()]);
+
+    // The browser kept its key, and pairs with it once more.
+    assert_eq!(home.redeem(&third.ticket, 11), page);
+    home.settled().await;
+    let one = (vec!["app".into(), "preview".into()], 0);
+    assert_eq!(home.devices("bo").await, one);
+    let may_use = home.world.lock().gateway.may_use(&page).clone();
+    assert!(may_use.contains("pub-drive/places"), "{may_use:?}");
+}
+
+/// A phone that was lost leaves no ticket it asked for behind it.
+#[tokio::test(start_paused = true)]
+async fn a_removed_phone_leaves_no_ticket_to_look() {
+    let home = a_home_with_previews().await;
+    let bo = home.paired("bo", "app", 1).await;
+    let page = home.paired("bo", "page", 2).await;
+    let issued = home.look(&bo, "bo", "app").await.unwrap();
+    // A page asks for none, so nothing goes with it.
+    home.make(contract::UNPAIR, json!({"device": page})).await;
+    assert_eq!(home.devices("bo").await, (vec!["app".into()], 1));
+    home.make(contract::UNPAIR, json!({"device": bo})).await;
+    assert_eq!(home.devices("bo").await, (Vec::new(), 0));
+    assert_eq!(home.withdrawn(), [issued.name.as_str()]);
 }
 
 /// What the gateway holds as something else than the household does has

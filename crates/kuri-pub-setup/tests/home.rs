@@ -27,6 +27,7 @@ use kuri_link::{
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub_setup::contract::{self, Apps, FORGET, ForgetArgs, Household, Issued, Made};
 use kuri_pub_setup::gateway::{Control, Socket};
+use kuri_pub_setup::household::Role;
 use kuri_pub_setup::log::{ReadArgs, WriteArgs, Written};
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -172,7 +173,8 @@ impl Phone {
         for (app, methods) in apps() {
             let client = self.app(app).await.unwrap();
             for method in methods.iter().map(|m| m.name).chain([FORGET]) {
-                // With no arguments, a method of setup's own changes nothing.
+                // With no arguments, a method of setup's own changes nothing,
+                // unless it is a ticket to look that is asked for.
                 match client.call(method, Value::Null).await {
                     Err(CallError::Fault(f)) if f.code == FaultCode::Denied => {}
                     Ok(_) => drop(can.insert(format!("{app}/{method}"))),
@@ -245,6 +247,7 @@ fn apps() -> BTreeMap<&'static str, &'static [Method]> {
         ("pub-drive", access::DRIVE),
         ("pub", access::PUB),
         (BUILD, access::BUILD),
+        ("pub-preview", access::PREVIEW),
     ])
 }
 
@@ -260,10 +263,10 @@ fn of(apps: &[&str], kinds: &[MethodKind]) -> BTreeSet<String> {
 }
 
 /// The apps of which a device that can use `can` can use anything, besides
-/// asking setup for this.
+/// what anyone may ask setup.
 fn names(can: &BTreeSet<String>) -> BTreeSet<String> {
-    let asks = format!("{}/{}", contract::APP, contract::APPS);
-    let methods = can.iter().filter(|method| **method != asks);
+    let asks = of(&[contract::APP], &[MethodKind::Read, MethodKind::Member]);
+    let methods = can.difference(&asks);
     let apps = methods.map(|method| method.split_once('/').unwrap().0.to_owned());
     apps.collect()
 }
@@ -337,7 +340,8 @@ fn write_config(dir: &Path, gateway: &Path) -> PathBuf {
     let config = dir.join("setup.toml");
     let text = format!(
         "state = \"setup\"\ngateway = {:?}\napps = [\"app/kuri-pub\"]\n\
-         [pages]\nsetup = [\"https://setup.example\"]\npage = [\"https://pub.example\"]\n",
+         [pages]\nsetup = [\"https://setup.example\"]\npage = [\"https://pub.example\"]\n\
+         preview = [\"https://preview.example\"]\n",
         gateway.to_str().unwrap()
     );
     std::fs::write(&config, text).unwrap();
@@ -364,6 +368,7 @@ async fn a_household() {
         behind(&control, "pub-drive", drive.clone()).await,
         behind(&control, "pub", Stand::default()).await,
         behind(&control, BUILD, Stand::default()).await,
+        behind(&control, "pub-preview", Stand::default()).await,
     ];
     let mut setup = Setup {
         config: write_config(scratch.path(), &dir),
@@ -397,7 +402,7 @@ async fn a_household() {
     let mut ana = Phone::new().await;
     ana.redeem(&issued).await;
     let mut all = of(&["pub-drive"], &[Read, Member, Owner]);
-    all.extend(of(&[contract::APP], &[Read, Owner]));
+    all.extend(of(&[contract::APP], &[Read, Member, Owner]));
     soon("ana's phone can use what an owner may", async || {
         ana.can().await == all
     })
@@ -405,8 +410,8 @@ async fn a_household() {
     assert_eq!(ana.told().await, names(&all));
 
     // Bo is added, and pairs a phone: it can ask what it may use, which is
-    // nothing yet.
-    let asks = of(&[contract::APP], &[Read]);
+    // nothing yet, and for a ticket to look.
+    let asks = of(&[contract::APP], &[Read, Member]);
     ana.make(contract::ADD_PERSON, json!({"person": "bo"}))
         .await;
     let mut bo = Phone::new().await;
@@ -485,6 +490,10 @@ async fn a_household() {
     )
     .await;
     assert_eq!(agent.can().await, of(&[BUILD], &[Agent]));
+    let previewer = json!({"service": "previewer"});
+    ana.make(contract::ADD_SERVICE, previewer).await;
+    let previewer_is = json!({"person": "bo", "service": "previewer"});
+    ana.make(contract::GIVE, previewer_is).await;
 
     // Pages: the setup page is an owner's alone, and the app's page has no
     // owner's method, its person an owner or not.
@@ -494,17 +503,39 @@ async fn a_household() {
         .await;
     let link = issued.link.unwrap();
     assert!(link.starts_with("https://pub.example/#"));
-    let run = ["pub-drive", BUILD];
+    let run = ["pub-drive", BUILD, "pub-preview"];
     let mut pages = of(&run, &[Read, Member]);
-    pages.extend(asks);
+    pages.extend(of(&[contract::APP], &[Read]));
     assert_eq!(page.can().await, pages);
     assert_eq!(page.told().await, names(&pages));
     let mut page = Phone::new().await;
     ana.pair(&mut page, json!({"person": "ana", "role": "setup"}))
         .await;
     let mut steps = of(&run, &[Read, Owner]);
-    steps.extend(of(&[contract::APP], &[Read, Owner]));
+    steps.extend(of(&[contract::APP], &[Read, Member, Owner]));
     assert_eq!(page.can().await, steps);
+
+    // Bo asks from their phone to look at what was made for them, twice, and
+    // opens both in one browser. It is one device, and only reads.
+    let mut preview = Phone::new().await;
+    let mut reads = of(&run, &[Read]);
+    reads.extend(of(&[contract::APP], &[Read]));
+    for _ in 0..2 {
+        let issued: Issued = bo.ask(contract::LOOK_TICKET, json!({})).await;
+        let link = issued.link.as_deref().unwrap();
+        assert!(link.starts_with("https://preview.example/#"));
+        preview.redeem(&issued).await;
+        soon("the household holds bo's preview", async || {
+            let household = ana.household().await;
+            let bo = household.persons.iter().find(|p| p.person == "bo").unwrap();
+            let previews = bo.devices.iter().filter(|d| d.role == Role::Preview);
+            let keys: Vec<&str> = previews.map(|d| d.device.as_str()).collect();
+            let settled = bo.tickets.is_empty() && household.done == household.number;
+            settled && keys == [preview.key()]
+        })
+        .await;
+        assert_eq!(preview.can().await, reads);
+    }
 
     // Bo's phone reaches no owner's method of setup's. Were it let to one by
     // hand, setup would refuse it.
@@ -519,10 +550,11 @@ async fn a_household() {
     ana.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
         .await;
     let status = control.ask("status").await.unwrap();
-    assert!(!status.contains(&bo.key()) && !status.contains(&agent.key()));
+    let theirs = [&bo, &agent, &preview];
+    assert!(theirs.iter().all(|device| !status.contains(&device.key())));
     assert!(!drive.knows("bo"));
     assert!(bo.asks::<Apps>(contract::APPS, json!({})).await.is_err());
-    for device in [&bo, &agent] {
+    for device in theirs {
         if let Ok(drive) = device.app("pub-drive").await {
             assert!(drive.call("places", Value::Null).await.is_err());
         }

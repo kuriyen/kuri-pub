@@ -46,7 +46,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use dot::Dot;
-use model::{Files, Gateway, Loss, ORIGIN};
+use model::{Files, Gateway, Loss, ORIGIN, PREVIEW};
 
 /// What goes wrong at a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -900,11 +900,43 @@ impl Owner {
         }
     }
 
+    /// A ticket for a preview of whoever has the device `by`, for as long as
+    /// it takes to get one; its name.
+    async fn look(&mut self, by: &str) -> String {
+        loop {
+            let setup = self.setup().await;
+            match setup.preview(by, PREVIEW).await {
+                Ok(paired) => return paired.ticket.id(),
+                Err(fault) => {
+                    let unsure = ["unanswered", "storage", "gateway"];
+                    if !unsure.contains(&fault.code.as_str()) {
+                        self.shared.wrong(format!("a preview for {by}: {fault}"));
+                    }
+                }
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
     /// Pairs the device `key` as `device`, with as many tickets as it takes,
     /// and waits until that is done.
     async fn pair(&mut self, by: Option<&str>, device: Device, key: &str) {
+        self.pair_from(by, None, device, key).await;
+    }
+
+    /// The same, with tickets that `phone` asks for if it is named.
+    async fn pair_from(
+        &mut self,
+        by: Option<&str>,
+        phone: Option<&str>,
+        device: Device,
+        key: &str,
+    ) {
         loop {
-            let name = self.ticket(by, &device).await;
+            let name = match phone {
+                Some(phone) => self.look(phone).await,
+                None => self.ticket(by, &device).await,
+            };
             let wait = {
                 let world = self.shared.lock();
                 world.steps.len() + world.plan.phone_waits
@@ -1056,6 +1088,29 @@ fn a_phone_is_passed_on(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '
         home.make(ana, Change::WithdrawTicket { ticket }).await;
         let device = key(2);
         home.make(ana, Change::RemoveDevice { device }).await;
+    })
+}
+
+/// Someone who is no owner looks at what was made for them, more than once
+/// and from one browser. Then their phone is lost.
+fn someone_looks(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        home.ask(None, add("ana", false, true)).await;
+        home.ask(None, service("builder")).await;
+        home.ask(None, service("drive")).await;
+        home.ask(ana, add("bo", true, false)).await;
+        home.make(ana, give("bo", "drive")).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        // One never opened, and then one that is.
+        home.look(&key(2)).await;
+        let preview = device("bo", Role::Preview);
+        let phone = key(2);
+        home.pair_from(None, Some(&phone), preview.clone(), &key(5))
+            .await;
+        home.pair_from(None, Some(&phone), preview, &key(5)).await;
+        home.look(&phone).await;
+        home.make(ana, Change::RemoveDevice { device: phone }).await;
     })
 }
 
@@ -1220,6 +1275,11 @@ fn one_thing_goes_wrong_as_a_phone_is_passed_on() {
 }
 
 #[test]
+fn one_thing_goes_wrong_as_someone_looks() {
+    within(LIMIT, || one_thing_goes_wrong(someone_looks));
+}
+
+#[test]
 fn setup_dies_as_it_keeps_something_and_then_the_machine_does() {
     within(LIMIT, || {
         setup_dies_and_then_the_machine(someone_comes_and_goes);
@@ -1233,6 +1293,7 @@ fn several_things_go_wrong_in_each_story() {
             someone_comes_and_goes as Story,
             an_owner_for_a_while,
             a_phone_is_passed_on,
+            someone_looks,
         ] {
             several_things_go_wrong(story);
         }

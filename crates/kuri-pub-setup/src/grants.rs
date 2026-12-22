@@ -44,8 +44,8 @@ pub struct Holder {
 
 impl Holder {
     /// Whether the household gives them `service`: every one, to an owner.
-    /// Setup is no one's to give, and everyone has it: they may ask it what
-    /// they have ([`contract::APPS`]), and the rest of it is an owner's.
+    /// Setup is no one's to give, and everyone has it: two of its methods are
+    /// for anyone ([`contract::METHODS`]), and the rest of it is an owner's.
     pub fn was_given(&self, service: &str) -> bool {
         self.owner || self.given.contains(service) || service == access::SETUP
     }
@@ -64,13 +64,23 @@ pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope
     };
     scope(
         services.iter().filter(|(name, _)| holder.has(name)),
-        |method| may(role, holder.owner, method.kind),
+        |served, method| match (served.app.as_str(), method.name) {
+            (contract::APP, contract::LOOK_TICKET) => asks_for_previews(role),
+            _ => may(role, holder.owner, method.kind),
+        },
     )
 }
 
+/// Whether a device with `role` may ask for a ticket to pair a preview for its
+/// person ([`contract::LOOK_TICKET`]). The two that ship with a release may,
+/// and never a page, as code a change can reach is to pair nothing.
+pub fn asks_for_previews(role: Role) -> bool {
+    matches!(role, Role::App | Role::Setup)
+}
+
 /// The apps of `services` that a device with `role`, paired for `holder`, may
-/// use anything of, besides asking setup for this; `None` for one that may
-/// not ask.
+/// use anything of; `None` for one that may not ask. Setup is one of them for
+/// whoever sets the home up, and not for what anyone may ask it.
 pub fn apps(role: Role, holder: Option<&Holder>, services: &Services) -> Option<BTreeSet<String>> {
     let scope = device(role, holder, services);
     if !scope.allows(contract::APP, contract::APPS) {
@@ -78,8 +88,8 @@ pub fn apps(role: Role, holder: Option<&Holder>, services: &Services) -> Option<
     }
     let of_use = |served: &&Served| {
         served.methods.iter().any(|m| {
-            let asks = served.app == contract::APP && m.name == contract::APPS;
-            !asks && scope.allows(&served.app, m.name)
+            let for_anyone = served.app == contract::APP && m.kind != MethodKind::Owner;
+            !for_anyone && scope.allows(&served.app, m.name)
         })
     };
     let apps = services.values().flatten().filter(of_use);
@@ -89,7 +99,7 @@ pub fn apps(role: Role, holder: Option<&Holder>, services: &Services) -> Option<
 /// What the client a service calls others with may use: every method that
 /// names it, of whatever kind.
 pub fn service(name: &str, services: &Services) -> Scope {
-    scope(services.iter(), |method| method.serves(name))
+    scope(services.iter(), |_, method| method.serves(name))
 }
 
 /// Whether a device with `role`, of an owner or not, may call a method of
@@ -116,12 +126,12 @@ fn may(role: Role, owner: bool, kind: MethodKind) -> bool {
 /// service adds later is in no scope until this is worked out again.
 fn scope<'a>(
     services: impl Iterator<Item = (&'a String, &'a Vec<Served>)>,
-    allowed: impl Fn(&Method) -> bool,
+    allowed: impl Fn(&Served, &Method) -> bool,
 ) -> Scope {
     let rules: Vec<String> = services
         .flat_map(|(_, served)| served)
         .flat_map(|served| {
-            let methods = served.methods.iter().filter(|m| allowed(m));
+            let methods = served.methods.iter().filter(|m| allowed(served, m));
             methods.map(|m| format!("{}/{}", served.app, m.name))
         })
         // An app no rule can name is left out alone: refusing the whole
@@ -279,8 +289,8 @@ mod tests {
             assert_eq!(nothing.as_deref(), Some(""), "{role}");
             assert_eq!(apps(role, None, &services), None, "{role}");
         }
-        // A setup page of someone who is no owner may use nothing at all,
-        // and an agent only what is kept for agents.
+        // Neither a setup page of someone who is no owner, nor an agent, may
+        // ask.
         assert_eq!(told(Role::Setup, &bo), None);
         assert_eq!(told(Role::Agent, &bo), None);
         let mut kept = bo.clone();
