@@ -37,10 +37,12 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 | `remark` | `turn`, `text` | something it wrote on the way |
 | `doing` | `turn`, `tool`, `detail` | a tool it uses, and what for |
 | `question` | `question`, `turn`, `tool`, `detail` | it may not do this until the person allows it, and waits |
-| `answered` | `question`, `answer` | the question waits no longer: `allow`, `deny`, or `gone` when its turn ended first |
+| `refused` | `turn`, `tool`, `detail`, `why` | it was refused this without the person being asked, by its own checks or a rule, and goes on without it |
+| `answered` | `question`, `answer` | the question waits no longer: `allow`, `deny`, or `gone` when its turn ended first or the assistant took it back |
 | `ended` | `turn`, `how`, `text`, `why?` | the turn is over: `done`, `stopped` or `failed` |
 | `down` | `error`, `why` | the conversation stopped running |
 | `up` | | it runs again |
+| `notice` | `text` | something the person should know, from the assistant's program and not from the assistant |
 
 An event with `cut: true` holds only the beginning of a text. **When a question is cut, tell the person that they do not see all of it before they answer.** A reader passes over an item, a `kind` and a field it does not know: the bridge hands on what a newer assistant says as it is.
 
@@ -61,7 +63,7 @@ As in contract.md §4:
 kuri-pub-tinker CONFIG
 ```
 
-It runs on the machine the assistant runs on, as the same user, since the assistant's program answers only that user, on a socket. CONFIG is a TOML file:
+It runs on the machine the assistant runs on, as the same user, since the assistant's program answers only that user, on a socket in a directory nobody else may enter (mode 700). CONFIG is a TOML file:
 
 ```toml
 state = "/var/lib/kuri-pub-tinker"            # its key, and where the gateway is
@@ -70,7 +72,7 @@ state = "/var/lib/kuri-pub-tinker"            # its key, and where the gateway i
 person = "ana"                                # as the household names them
 account = "ana"                               # whose assistant it is
 app = "pub"                                   # what the assistant knows this app as
-at = "/run/user/1000/tinker/pub.sock"   # where its program answers
+at = "/run/user/1000/tinker/pub.sock"         # where its program answers
 ```
 
 One conversation is one person's, and one socket one conversation's. The program at the socket says whose assistant it is; unless that is `account`, the bridge shows its conversation to no one.
