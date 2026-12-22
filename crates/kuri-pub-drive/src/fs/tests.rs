@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use super::*;
 
@@ -873,27 +875,46 @@ fn of_many_devices_at_one_name_one_changes_it() {
 }
 
 /// Between a replaced file's move into the trash and the new one's into its
-/// place, no file has the name: no device is told so.
+/// place, no file has the name: no device is told so, whatever it asks just
+/// then.
 #[test]
 fn a_file_is_there_all_the_while_it_is_replaced() {
-    let (_dir, place) = place();
-    let place = &slow(place);
-    put(place, "a", b"0").unwrap();
-    std::thread::scope(|s| {
-        let replaced = s.spawn(|| {
-            for _ in 0..10 {
-                let seen = place.stat("a").unwrap();
-                place.put("a", 1, Some(&seen.tag), &mut &b"1"[..]).unwrap();
+    type Look = fn(&Place) -> bool;
+    let looks: [(&str, Look); 4] = [
+        ("stat", |place| place.stat("a").is_ok()),
+        ("open", |place| place.open_file("a", None).is_ok()),
+        ("list", |place| {
+            names_of(&place.list("", None, 10).unwrap()) == ["a"]
+        }),
+        // Told that it is there, and never that the name is free.
+        ("put", |place| {
+            place.begin_put("a", 1, None).err() == Some(taken())
+        }),
+    ];
+    for (what, look) in looks {
+        let (_dir, place) = place();
+        let seen = put(&place, "a", b"0").unwrap();
+        let (middle, in_the_middle) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        let answered = Mutex::new(answered);
+        // Until the look is answered, which it is not before the change is
+        // over: only so long, then.
+        let place = place.hooked(move |moment| {
+            if moment == Moment::Taken {
+                let _ = middle.send(());
+                let answered = answered.lock().unwrap();
+                let _ = answered.recv_timeout(Duration::from_millis(300));
             }
         });
-        while !replaced.is_finished() {
-            place.stat("a").unwrap();
-            place.open_file("a", None).unwrap();
-            assert_eq!(names_of(&place.list("", None, 10).unwrap()), ["a"]);
-            // Told that it is there, and never that it is not.
-            assert_eq!(place.begin_put("a", 1, None).err(), Some(taken()));
-        }
-    });
+        std::thread::scope(|s| {
+            let replaced = s.spawn(|| place.put("a", 1, Some(&seen.tag), &mut &b"1"[..]));
+            in_the_middle.recv().unwrap();
+            let there = look(&place);
+            let _ = answer.send(());
+            replaced.join().unwrap().unwrap();
+            assert!(there, "{what}");
+        });
+    }
 }
 
 #[test]

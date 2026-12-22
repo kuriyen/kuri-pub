@@ -842,6 +842,51 @@ async fn a_put_of_more_than_it_said_keeps_nothing() {
     assert!(!s.root.path().join("family/long.bin").exists());
 }
 
+/// One who goes on sending past what they said is refused there and then, and
+/// not once the disk is full.
+#[tokio::test]
+async fn a_put_that_does_not_end_is_refused_at_the_size_it_said() {
+    let s = setup();
+    let args = PutArgs {
+        place: "Family".into(),
+        path: "endless.bin".into(),
+        size: 2,
+        replace: None,
+    };
+    let run = s
+        .drive
+        .clone()
+        .accept_open(
+            caller(Some("bo")),
+            drive::PUT.into(),
+            kuri_link::to_value(&args).unwrap(),
+        )
+        .await
+        .unwrap();
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let (recv, send) = tokio::io::split(ours);
+    let (mut from, mut to) = tokio::io::split(theirs);
+    let server = tokio::spawn(run(Duplex {
+        send: Box::new(send),
+        recv: Box::new(recv),
+    }));
+    to.write_all(b"abc").await.unwrap();
+    // Answered, though the bytes have not ended.
+    let mut got = Vec::new();
+    let answer = from.read_to_end(&mut got);
+    tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+        .await
+        .expect("an answer before the end of the bytes")
+        .unwrap();
+    let result: PutResult = ciborium::from_reader(got.as_slice()).unwrap();
+    assert_eq!(
+        result.into_result().unwrap_err().code,
+        kuri_pub::Code::SizeMismatch
+    );
+    server.await.unwrap();
+    assert!(!s.root.path().join("family/endless.bin").exists());
+}
+
 #[tokio::test]
 async fn a_put_dropped_midway_leaves_nothing() {
     let s = setup();
