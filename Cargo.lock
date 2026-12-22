@@ -2174,6 +2174,7 @@ dependencies = [
  "kuri-link",
  "kuri-pub",
  "kuri-pub-client",
+ "libc",
  "rustix",
  "serde",
  "tempfile",

@@ -18,10 +18,19 @@ fn opened(path: &std::path::Path) -> OwnedFd {
     rustix::fs::open(path, how, Mode::empty()).unwrap()
 }
 
+/// Whether this machine can only link, as the drive finds it at its start.
+fn only_links() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        Place::of(opened(dir.path())).ready().unwrap().linking
+    })
+}
+
 fn place() -> (tempfile::TempDir, Place) {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::of(opened(dir.path()));
-    let place = if LINKING.get() {
+    let place = if LINKING.get() || only_links() {
         place.linking()
     } else {
         place
@@ -374,7 +383,7 @@ fn a_persons_folder_is_made_the_first_time() {
         Place::own_of(&all, "ana", false).err(),
         Some(Error::NotFound)
     );
-    let ana = Place::own_of(&all, "ana", true).unwrap();
+    let ana = Place::own_of(&all, "ana", true).unwrap().ready().unwrap();
     put(&ana, "a", b"a").unwrap();
     for make in [true, false] {
         let again = Place::own_of(&all, "ana", make).unwrap();
@@ -900,8 +909,10 @@ fn a_folder_swapped_for_a_link_leads_nowhere() {
     std::thread::scope(|s| {
         let place = &place;
         let asked = s.spawn(move || {
-            let mut ours = 0;
-            for i in 0..150 {
+            let (mut ours, mut i) = (0, 0);
+            // Until it was the folder at least once, however the two take
+            // turns.
+            while i < 150 || (ours == 0 && i < 100_000) {
                 if let Ok((mut file, _)) = place.open_file("d/file", None) {
                     let mut bytes = Vec::new();
                     file.read_to_end(&mut bytes).unwrap();
@@ -912,12 +923,16 @@ fn a_folder_swapped_for_a_link_leads_nowhere() {
                 if let Ok(page) = place.list("d", None, 10) {
                     assert!(!names_of(&page).contains(&"only theirs"), "{page:?}");
                 }
-                let _ = place.mkdir(&format!("d/made {i}"));
-                let _ = put(place, &format!("d/put {i}"), b"x");
-                if let Ok(seen) = place.stat("d/file") {
-                    let _ = place.rename("d/file", "d/moved", &seen.tag);
-                    let _ = place.rename("d/moved", "d/file", &seen.tag);
+                if i < 150 {
+                    let _ = place.mkdir(&format!("d/made {i}"));
+                    let _ = put(place, &format!("d/put {i}"), b"x");
                 }
+                for (from, to) in [("d/file", "d/moved"), ("d/moved", "d/file")] {
+                    if let Ok(seen) = place.stat(from) {
+                        let _ = place.rename(from, to, &seen.tag);
+                    }
+                }
+                i += 1;
             }
             ours
         });

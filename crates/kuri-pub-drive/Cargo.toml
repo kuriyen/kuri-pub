@@ -22,5 +22,8 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
+# Refuses the tests the system calls an old kernel has not; in the tree
+# already.
+libc = "0.2"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
