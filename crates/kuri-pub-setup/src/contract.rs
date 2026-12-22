@@ -8,7 +8,7 @@
 //! done, or a few seconds after the household's log holds it. One not done by
 //! then is `done: false`, and [`HOUSEHOLD`] says what it waits for.
 //!
-//! A refusal is a [`Fault`](kuri_pub::Fault), `<code>: <detail>`, as every service of pub's
+//! A refusal is a [`Fault`], `<code>: <detail>`, as every service of pub's
 //! answers. kuri-dot's own refusals are passed on with their codes:
 //! `bad_name`, `not_found`, `name_used`, `conflict`, `no_change`,
 //! `last_owner`, `minor_owner`.
@@ -17,6 +17,7 @@
 //! tables of the other services.
 
 use kuri_pub::access::{self, Method, MethodKind};
+use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 
 pub use crate::household::Role;
@@ -344,6 +345,11 @@ pub const NOT_OWNER: &str = "not_owner";
 pub const UNANSWERED: &str = "unanswered";
 /// The home's gateway refused, or could not be asked. Nothing was changed.
 pub const GATEWAY: &str = "gateway";
+
+/// A fault with `code`, one of pub's or one of this module's.
+pub(crate) fn fault(code: &str, detail: impl Into<String>) -> Fault {
+    Fault::new(Code::parse(code), detail)
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,1240 @@
+//! Setup stopped at every step it takes, and every answer to it lost.
+//!
+//! The runner and what it keeps on disk run as they are. Everything outside
+//! them is a model in one [`World`]: the household's log, the gateway, the
+//! services and the disk. Each thing asked of any of them is one step, and at
+//! a step something can go wrong ([`Fate`]). A short story of a household
+//! ([`Story`]) runs once with nothing wrong, and then once for each step and
+//! each thing that can go wrong there. More runs draw several at once.
+//!
+//! After every step, the model is held against the log ([`World::check`]):
+//!
+//! - what a device can use is what a household since the last change that was
+//!   shown as done gives it, and never less than what all of those give it;
+//! - a service knows no one it was to forget in a change shown as done;
+//! - what was shown as done stays done, whoever dies.
+//!
+//! At the end of each run everything asked for is done, and setup, started
+//! once more, says so at once.
+//!
+//! The model's gateway answers as Kuri Link's own does. `tests/gateway.rs`
+//! asks both the same and compares.
+
+mod dot;
+mod model;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use kuri_link::NodeKey;
+use kuri_pub::Fault;
+use kuri_pub::access::{Method, MethodKind};
+use kuri_pub_setup::catalog::Catalog;
+use kuri_pub_setup::forgets::{Forget, Forgets};
+use kuri_pub_setup::gateway::{Control, ControlError};
+use kuri_pub_setup::grants::{self, Served, Services};
+use kuri_pub_setup::household::{Change, Device, Home, Role};
+use kuri_pub_setup::log::{Log, LogError, Page};
+use kuri_pub_setup::runner::{Forgetful, Handle, Runner, View};
+use kuri_pub_setup::state::{Disk, ReadError, Store};
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
+
+use dot::Dot;
+use model::{Files, Gateway, Loss, ORIGIN};
+
+/// What goes wrong at a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// Setup dies before the step is taken, or once it is.
+    SetupDies { taken: bool },
+    /// The machine does, and with it the gateway. Of what was not brought to
+    /// the disk, some is lost.
+    MachineDies { taken: bool, loss: Loss },
+    /// The step is not taken, and setup hears nothing of it.
+    NotTaken,
+    /// It is taken, and setup hears nothing of it.
+    NotHeard,
+    /// Setup hears nothing of it, and it is taken so many steps later.
+    Late(usize),
+    /// The gateway starts again just before it.
+    GatewayStarts,
+    /// Nothing outside the machine's disk answers for a while.
+    Outage,
+}
+
+/// Whom a step is asked of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    /// The log, to read it.
+    Log,
+    /// The log, or a service, to change something.
+    Remote,
+    Gateway,
+    Disk,
+}
+
+impl Of {
+    /// What can go wrong with it.
+    fn fates(self) -> Vec<Fate> {
+        let mut fates = vec![Fate::NotTaken, Fate::NotHeard];
+        for taken in [false, true] {
+            fates.push(Fate::SetupDies { taken });
+            fates.push(Fate::MachineDies {
+                taken,
+                loss: Loss::All,
+            });
+            if self == Of::Disk {
+                let loss = Loss::Contents;
+                fates.push(Fate::MachineDies { taken, loss });
+                let loss = Loss::Names;
+                fates.push(Fate::MachineDies { taken, loss });
+            }
+        }
+        if self != Of::Disk {
+            fates.extend([Fate::GatewayStarts, Fate::Outage]);
+        }
+        if self == Of::Remote {
+            fates.extend([Fate::Late(1), Fate::Late(4), Fate::Late(12)]);
+        }
+        fates
+    }
+}
+
+/// What goes wrong in a run.
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    /// By the number of the step.
+    fates: BTreeMap<usize, Fate>,
+    /// How many of setup's steps a phone waits before it redeems a ticket.
+    phone_waits: usize,
+}
+
+/// A service of the home, which knows whoever uses it until it is asked to
+/// forget them.
+#[derive(Debug, Default)]
+struct Service {
+    knows: BTreeSet<String>,
+    /// The last number it was asked to forget each person for.
+    forgot: BTreeMap<String, u64>,
+}
+
+type Taken = Box<dyn FnOnce(&mut World) + Send>;
+
+/// Everything outside setup, and what is to hold in it.
+struct World {
+    dot: Dot,
+    gateway: Gateway,
+    services: BTreeMap<String, Service>,
+    files: Files,
+
+    plan: Plan,
+    /// The steps taken so far, each with whom it was asked of.
+    steps: Vec<Of>,
+    /// Those to be taken yet, each with the step it waits for.
+    late: Vec<(usize, Taken)>,
+    /// Until when nothing answers.
+    outage: Option<Instant>,
+    /// Which life of setup this is, and whether it goes on.
+    life: u32,
+    alive: bool,
+
+    /// The last change an owner was shown as done.
+    told: u64,
+    /// The newest change setup could know when the gateway last started: it
+    /// serves no device by an older household from then on.
+    floor: u64,
+    /// The first change that was written late, if setup cannot know of it.
+    unknown: Option<u64>,
+    /// By number, what each device is and may use.
+    entitled: Vec<BTreeMap<String, (Device, BTreeSet<String>)>>,
+    /// Devices that redeemed a ticket, by key, with its name. The gateway
+    /// allows such a device nothing until setup has seen to it.
+    redeemed: BTreeMap<String, String>,
+    /// As whose the gateway had each device when setup last asked, and those
+    /// given something as whose they no longer were.
+    seen: BTreeMap<String, Device>,
+    raced: BTreeSet<String>,
+
+    trace: Vec<String>,
+    wrong: Option<String>,
+}
+
+/// What came of a step.
+enum Came<T> {
+    Answer(T),
+    /// No answer.
+    Nothing,
+    /// Setup died, and waits for none.
+    Dead,
+}
+
+impl World {
+    /// One step of setup in its life `life`.
+    fn step<T: 'static>(
+        &mut self,
+        life: u32,
+        of: Of,
+        what: &str,
+        take: impl FnOnce(&mut World) -> T + Send + 'static,
+    ) -> Came<T> {
+        if !self.lives(life) {
+            return Came::Dead;
+        }
+        self.steps.push(of);
+        let step = self.steps.len();
+        while let Some(i) = self.late.iter().position(|(due, _)| *due <= step) {
+            let (_, take) = self.late.remove(i);
+            self.trace.push("      one that was late is taken".into());
+            take(self);
+            self.check();
+        }
+        let outage = self.outage.is_some_and(|until| Instant::now() < until);
+        let fate = match self.plan.fates.get(&step) {
+            None if outage && of != Of::Disk => Some(Fate::NotTaken),
+            // The gateway takes its commands one after another, and a disk
+            // does nothing after the next thing asked of it.
+            Some(Fate::Late(_)) if of != Of::Remote => Some(Fate::NotHeard),
+            fate => fate.copied(),
+        };
+        let but = fate.map(|fate| format!("   <- {fate:?}"));
+        let but = but.unwrap_or_default();
+        self.trace.push(format!("{step:>4}  {what}{but}"));
+        match fate {
+            None => {}
+            Some(Fate::SetupDies { taken }) => {
+                if taken {
+                    take(self);
+                }
+                self.check();
+                self.alive = false;
+                return Came::Dead;
+            }
+            Some(Fate::MachineDies { taken, loss }) => {
+                if taken {
+                    take(self);
+                }
+                self.files.lose(loss);
+                self.gateway_starts();
+                self.check();
+                self.alive = false;
+                return Came::Dead;
+            }
+            Some(Fate::NotTaken) => return Came::Nothing,
+            Some(Fate::NotHeard) => {
+                take(self);
+                self.check();
+                return Came::Nothing;
+            }
+            Some(Fate::Late(by)) => {
+                let late: Taken = Box::new(move |world| {
+                    let newest = world.dot.newest();
+                    take(world);
+                    if world.dot.newest() > newest {
+                        world.unknown = Some(newest + 1);
+                    }
+                });
+                self.late.push((step + by, late));
+                return Came::Nothing;
+            }
+            Some(Fate::GatewayStarts) => self.gateway_starts(),
+            Some(Fate::Outage) => {
+                self.outage = Some(Instant::now() + Duration::from_secs(25));
+                return Came::Nothing;
+            }
+        }
+        let answer = take(self);
+        self.check();
+        Came::Answer(answer)
+    }
+
+    fn lives(&self, life: u32) -> bool {
+        self.alive && self.life == life
+    }
+
+    fn gateway_starts(&mut self) {
+        self.gateway.start_again();
+        let known = self.unknown.map(|number| number - 1);
+        self.floor = known.unwrap_or(self.dot.newest());
+    }
+
+    /// Setup has heard of every change up to `number`.
+    fn knows(&mut self, number: u64) {
+        if self.unknown.is_some_and(|unknown| unknown <= number) {
+            self.unknown = None;
+        }
+    }
+
+    fn read(&mut self, after: u64) -> Page {
+        let page = self.dot.read(after);
+        if let Some(entry) = page.entries.last() {
+            self.knows(entry.number);
+        }
+        page
+    }
+
+    fn write(&mut self, after: u64, change: &Change) -> Result<u64, Fault> {
+        let written = self.dot.write(after, change);
+        if let Ok(number) = written {
+            self.knows(number);
+        }
+        written
+    }
+
+    fn ask(&mut self, line: &str) -> Result<String, String> {
+        let answer = self.gateway.answer(line);
+        let words: Vec<&str> = line.split(' ').collect();
+        match (words.as_slice(), &answer) {
+            (["status"], Ok(_)) => self.seen = self.gateway.devices(),
+            (["scope", key, rest @ ..], Ok(_)) => {
+                let now = self.gateway.devices();
+                if rest != ["--nothing"] && now.get(*key) != self.seen.get(*key) {
+                    self.raced.insert((*key).to_owned());
+                } else {
+                    self.raced.remove(*key);
+                }
+            }
+            (["unpair", key], Ok(_)) => drop(self.raced.remove(*key)),
+            (["household", "set", ..], Ok(_)) => {
+                if let Some(key) = self.raced.first() {
+                    self.wrong(format!("{key} became someone else's and was left as it is"));
+                }
+            }
+            _ => {}
+        }
+        answer
+    }
+
+    /// `forget`, asked of a service.
+    fn forget(&mut self, forget: &Forget) {
+        let Forget {
+            service,
+            person,
+            number,
+        } = forget;
+        let at = self.services.entry(service.clone()).or_default();
+        if at.forgot.get(person).is_some_and(|last| last >= number) {
+            return;
+        }
+        at.forgot.insert(person.clone(), *number);
+        at.knows.remove(person);
+        // Whoever can use it now would lose what they just put there, or be
+        // known again at once.
+        if self.gateway.scopes().any(|(device, rules)| {
+            device.person == *person && rules.iter().any(|rule| of_service(rule) == Some(service))
+        }) {
+            self.wrong(format!(
+                "{service} was asked to forget {person}, who can use it"
+            ));
+        }
+    }
+
+    /// The device `key` redeems the ticket `name`; whether it could.
+    fn redeem(&mut self, name: &str, key: &str) -> bool {
+        let paired = self.gateway.redeem(name, key, Instant::now());
+        self.trace
+            .push(format!("      {} redeems a ticket: {paired}", short(key)));
+        if paired {
+            self.redeemed.insert(key.to_owned(), name.to_owned());
+        }
+        self.check();
+        paired
+    }
+
+    /// An owner is shown `view`.
+    fn shown(&mut self, life: u32, view: &View) {
+        if !self.lives(life) {
+            return;
+        }
+        if view.done < self.told {
+            self.wrong(format!(
+                "change {} was shown as done, and now only {} is",
+                self.told, view.done
+            ));
+        }
+        if view.done > self.told {
+            self.trace.push(format!("      shown: {} done", view.done));
+        }
+        if view.number > self.dot.newest() || view.home != *self.dot.home(view.number) {
+            self.wrong(format!("shown a household that never was: {view:?}"));
+        }
+        self.told = self.told.max(view.done);
+        self.check();
+    }
+
+    /// The number of the change that settled the ticket `name`, if one has.
+    fn settled(&self, name: &str) -> Option<u64> {
+        let newest = self.dot.newest();
+        let issued = (1..=newest).find(|n| self.dot.home(*n).tickets.contains_key(name))?;
+        (issued..=newest).find(|n| !self.dot.home(*n).tickets.contains_key(name))
+    }
+
+    /// What is to hold after every step.
+    fn check(&mut self) {
+        while self.entitled.len() as u64 <= self.dot.newest() {
+            let home = self.dot.home(self.entitled.len() as u64);
+            self.entitled.push(entitled(home));
+        }
+        if let Err(wrong) = self.holds() {
+            self.wrong(wrong);
+        }
+        // Every device uses all it can, all the time. What one could in the
+        // moment it became someone else's, only the gateway could prevent.
+        for (key, device) in self.gateway.devices() {
+            if self.raced.contains(&key) {
+                continue;
+            }
+            for rule in self.gateway.may_use(&key) {
+                if let Some(service) = of_service(rule) {
+                    let service = self.services.entry(service.clone()).or_default();
+                    service.knows.insert(device.person.clone());
+                }
+            }
+        }
+    }
+
+    fn holds(&self) -> Result<(), String> {
+        let newest = self.dot.newest();
+        let at = |number: u64| &self.entitled[usize::try_from(number).unwrap()];
+        let low = self.told.max(self.floor).min(newest);
+        // No device can use what no household since then gives it, nor say
+        // of its person what none says.
+        for (key, device) in self.gateway.devices() {
+            let may_use = self.gateway.may_use(&key);
+            if may_use.is_empty() || self.raced.contains(&key) {
+                continue;
+            }
+            for rule in may_use {
+                let given = (low..=newest).any(|n| {
+                    let entitled = at(n).get(&key);
+                    entitled.is_some_and(|(is, rules)| *is == device && rules.contains(rule))
+                });
+                if !given {
+                    return Err(format!(
+                        "{} of {} can use {rule}, which no household from {low} to {newest} gives it",
+                        short(&key),
+                        device.person
+                    ));
+                }
+            }
+            let claims = self.gateway.claims(&device.person);
+            let said = (low..=newest).any(|n| claims == claims_by(self.dot.home(n), &device));
+            if !said {
+                return Err(format!("the gateway says {claims:?} of {device:?}"));
+            }
+        }
+        // What every household since the last one shown as done gives, a
+        // device has.
+        let serves = !self.gateway.held();
+        for (key, (device, rules)) in at(self.told).iter().filter(|_| serves) {
+            let name = self.redeemed.get(key);
+            if name.is_some_and(|name| self.settled(name).is_none_or(|n| n > self.told)) {
+                continue;
+            }
+            let devices = self.gateway.devices();
+            let Some(is) = devices.get(key) else {
+                let still = (self.told..=newest).all(|n| at(n).contains_key(key));
+                match still {
+                    true => return Err(format!("{} was unpaired", short(key))),
+                    false => continue,
+                }
+            };
+            if is != device {
+                continue;
+            }
+            let may_use = self.gateway.may_use(key);
+            for rule in rules {
+                let still = (self.told..=newest).all(|n| {
+                    let entitled = at(n).get(key);
+                    entitled.is_some_and(|(is, rules)| is == device && rules.contains(rule))
+                });
+                if still && !may_use.contains(rule) {
+                    return Err(format!(
+                        "{} of {} cannot use {rule}, though {} was shown as done",
+                        short(key),
+                        device.person,
+                        self.told
+                    ));
+                }
+            }
+        }
+        // Who was to be forgotten in a change shown as done is.
+        for (name, service) in &self.services {
+            if !self.dot.home(self.told).services.contains(name) {
+                continue;
+            }
+            for person in &service.knows {
+                let given = (self.told..=newest).any(|n| {
+                    let holder = self.dot.home(n).holder(person, &Forgets::default());
+                    holder.is_some_and(|holder| holder.was_given(name))
+                });
+                if !given {
+                    return Err(format!(
+                        "{name} still knows {person}, though {} was shown as done",
+                        self.told
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What is to hold once setup has nothing left to do.
+    fn at_rest(&mut self) {
+        let newest = self.dot.newest();
+        if self.told != newest {
+            self.wrong(format!("of {newest} changes, {} are done", self.told));
+        }
+        if self.gateway.held() || self.gateway.number() != Some(newest) {
+            self.wrong("the gateway does not stand at the newest change".into());
+        }
+        if !self.dot.home(newest).tickets.is_empty() {
+            self.wrong("tickets that no one can redeem were left".into());
+        }
+        let entitled = entitled(self.dot.home(newest));
+        for (key, device) in self.gateway.devices() {
+            let has = self.gateway.may_use(&key);
+            let should = match entitled.get(&key) {
+                Some((is, rules)) if *is == device => rules.clone(),
+                _ => BTreeSet::new(),
+            };
+            if *has != should {
+                self.wrong(format!(
+                    "{} of {device:?} can use {has:?} and should {should:?}",
+                    short(&key)
+                ));
+            }
+        }
+        for key in entitled.keys() {
+            if !self.gateway.devices().contains_key(key) {
+                self.wrong(format!("{} is not paired", short(key)));
+            }
+        }
+    }
+
+    fn wrong(&mut self, what: String) {
+        if self.wrong.is_none() {
+            self.trace.push(format!("WRONG {what}"));
+            self.wrong = Some(what);
+        }
+    }
+}
+
+/// The start of a key, for a trace.
+fn short(key: &str) -> &str {
+    &key[..6]
+}
+
+/// What the claims of `device`'s requests say of its person by `home`.
+fn claims_by(home: &Home, device: &Device) -> (bool, bool, bool) {
+    match home.persons.get(&device.person) {
+        Some(resident) => (true, resident.minor, resident.owner),
+        None => (false, true, false),
+    }
+}
+
+/// Each device of `home`, and what it may use.
+fn entitled(home: &Home) -> BTreeMap<String, (Device, BTreeSet<String>)> {
+    let serving = catalog().serving(&home.services);
+    let entitled = home.devices.iter().map(|(key, device)| {
+        let holder = home.holder(&device.person, &Forgets::default());
+        let scope = grants::device(device.role, holder.as_ref(), &serving);
+        let rules = scope.rules().map(|rule| rule.to_string()).collect();
+        (key.clone(), (device.clone(), rules))
+    });
+    entitled.collect()
+}
+
+/// The services of the model home. Each serves one app of the same name.
+const NAMES: [&str; 3] = ["drive", "library", "builder"];
+
+const fn method(name: &'static str, kind: MethodKind) -> Method {
+    let services = &[];
+    Method {
+        name,
+        kind,
+        services,
+    }
+}
+
+fn catalog() -> Catalog {
+    const METHODS: &[Method] = &[
+        method("look", MethodKind::Read),
+        method("use", MethodKind::Member),
+        method("share", MethodKind::Owner),
+        method("make", MethodKind::Agent),
+    ];
+    let services = NAMES.map(|name| {
+        let app = name.to_owned();
+        let methods = METHODS;
+        (name.to_owned(), vec![Served { app, methods }])
+    });
+    Catalog::from(Services::from(services))
+}
+
+/// The service whose app `rule` names; none for setup's own.
+fn of_service(rule: &str) -> Option<&String> {
+    static ALL: std::sync::LazyLock<Vec<String>> =
+        std::sync::LazyLock::new(|| NAMES.map(str::to_owned).to_vec());
+    let (app, _) = rule.split_once('/')?;
+    ALL.iter().find(|name| *name == app)
+}
+
+/// The world, as everyone in a run shares it.
+#[derive(Clone)]
+struct Shared {
+    world: Arc<Mutex<World>>,
+    /// Setup died, or something is wrong.
+    news: Arc<Notify>,
+}
+
+impl Shared {
+    fn new(plan: Plan) -> Shared {
+        let world = World {
+            dot: Dot::default(),
+            gateway: Gateway::default(),
+            services: BTreeMap::new(),
+            files: Files::default(),
+            plan,
+            steps: Vec::new(),
+            late: Vec::new(),
+            outage: None,
+            life: 0,
+            alive: false,
+            told: 0,
+            floor: 0,
+            unknown: None,
+            entitled: Vec::new(),
+            redeemed: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            raced: BTreeSet::new(),
+            trace: Vec::new(),
+            wrong: None,
+        };
+        Shared {
+            world: Arc::new(Mutex::new(world)),
+            news: Arc::new(Notify::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, World> {
+        self.world.lock().unwrap()
+    }
+
+    fn wrong(&self, what: String) {
+        self.lock().wrong(what);
+        self.news.notify_waiters();
+    }
+
+    /// Waits until `until` holds of the world.
+    async fn news(&self, until: impl Fn(&World) -> bool) {
+        loop {
+            let news = self.news.notified();
+            if until(&self.lock()) {
+                return;
+            }
+            news.await;
+        }
+    }
+}
+
+/// The world as setup reaches it in one of its lives.
+#[derive(Clone)]
+struct Reach {
+    shared: Shared,
+    life: u32,
+}
+
+impl Reach {
+    fn take<T: 'static>(
+        &self,
+        of: Of,
+        what: &str,
+        take: impl FnOnce(&mut World) -> T + Send + 'static,
+    ) -> Came<T> {
+        let mut world = self.shared.lock();
+        let came = world.step(self.life, of, what, take);
+        let news = !world.lives(self.life) || world.wrong.is_some();
+        drop(world);
+        if news {
+            self.shared.news.notify_waiters();
+        }
+        came
+    }
+
+    /// The answer to one that takes a moment; `None` if none comes.
+    async fn wait<T: 'static>(
+        &self,
+        of: Of,
+        what: String,
+        take: impl FnOnce(&mut World) -> T + Send + 'static,
+    ) -> Option<T> {
+        // Longer than nothing, so that what else is ready goes first, in the
+        // same order each time.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        match self.take(of, &what, take) {
+            Came::Answer(answer) => Some(answer),
+            Came::Nothing => None,
+            Came::Dead => std::future::pending().await,
+        }
+    }
+}
+
+impl Log for Reach {
+    async fn read(&self, after: u64) -> Result<Page, LogError> {
+        let what = format!("read the log after {after}");
+        let page = self.wait(Of::Log, what, move |w| w.read(after)).await;
+        page.ok_or_else(|| LogError::Unanswered("no answer".into()))
+    }
+
+    async fn write(&self, after: u64, change: &Change) -> Result<u64, LogError> {
+        let change = change.clone();
+        let what = format!("write after {after}: {change:?}");
+        let written = self.wait(Of::Remote, what, move |w| w.write(after, &change));
+        match written.await {
+            Some(written) => written.map_err(LogError::Refused),
+            None => Err(LogError::Unanswered("no answer".into())),
+        }
+    }
+}
+
+impl Control for Reach {
+    async fn ask(&self, line: &str) -> Result<String, ControlError> {
+        let line = line.to_owned();
+        let what = format!("gateway: {line}");
+        let answer = self.wait(Of::Gateway, what, move |w| w.ask(&line)).await;
+        match answer {
+            Some(answer) => answer.map_err(ControlError::Refused),
+            None => Err(ControlError::Unreachable(io::ErrorKind::TimedOut.into())),
+        }
+    }
+}
+
+impl Forgetful for Reach {
+    async fn forget(&self, forget: &Forget) -> Result<(), String> {
+        let forget = forget.clone();
+        let what = format!("{forget:?}");
+        let answer = self.wait(Of::Remote, what, move |w| w.forget(&forget));
+        answer.await.ok_or_else(|| "no answer".into())
+    }
+}
+
+impl Reach {
+    fn disk<T: 'static>(
+        &self,
+        what: &str,
+        take: impl FnOnce(&mut Files) -> T + Send + 'static,
+    ) -> io::Result<T> {
+        match self.take(Of::Disk, what, move |w| take(&mut w.files)) {
+            Came::Answer(answer) => Ok(answer),
+            Came::Nothing | Came::Dead => Err(io::Error::other("the disk failed")),
+        }
+    }
+}
+
+impl Disk for Reach {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let file = name.to_owned();
+        self.disk(&format!("read {name}"), move |f| f.read(&file))
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let (file, bytes) = (name.to_owned(), bytes.to_vec());
+        self.disk(&format!("write {name}"), move |f| f.write(&file, bytes))
+    }
+
+    fn sync(&self, name: &str) -> io::Result<()> {
+        let file = name.to_owned();
+        if !self.disk(&format!("sync {name}"), move |f| f.sync(&file))? {
+            self.shared.wrong(format!("there is no {name} to sync"));
+        }
+        Ok(())
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let names = (from.to_owned(), to.to_owned());
+        let what = format!("rename {from} to {to}");
+        self.disk(&what, move |f| f.rename(&names.0, &names.1))
+    }
+
+    fn sync_names(&self) -> io::Result<()> {
+        self.disk("sync the names", Files::sync_names)
+    }
+}
+
+/// Setup, started again each time it dies.
+async fn setup(shared: Shared, handles: watch::Sender<Option<Handle>>) {
+    loop {
+        let life = {
+            let mut world = shared.lock();
+            world.life += 1;
+            world.alive = true;
+            world.trace.push("      setup starts".into());
+            world.life
+        };
+        let reach = Reach {
+            shared: shared.clone(),
+            life,
+        };
+        let runner = Runner::new(
+            reach.clone(),
+            reach.clone(),
+            reach.clone(),
+            catalog(),
+            Store::new(reach),
+        );
+        match runner {
+            Ok((runner, handle)) => {
+                let mut views = handle.views();
+                shared.lock().shown(life, &handle.view());
+                handles.send_replace(Some(handle));
+                let show = async {
+                    while views.changed().await.is_ok() {
+                        let view = views.borrow_and_update().clone();
+                        shared.lock().shown(life, &view);
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = show => {}
+                    () = shared.news(|w| !w.lives(life)) => {}
+                    () = runner.run() => shared.wrong("setup stopped by itself".into()),
+                }
+                handles.send_replace(None);
+            }
+            Err(ReadError::Unreadable(why)) => {
+                shared.wrong(format!("what setup kept does not read: {why}"));
+            }
+            Err(ReadError::Disk(_)) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// An owner at their setup page, and everyone's devices.
+struct Owner {
+    shared: Shared,
+    handles: watch::Receiver<Option<Handle>>,
+}
+
+/// How long an owner waits before they try again.
+const AGAIN: Duration = Duration::from_secs(1);
+/// How often someone looks whether something has come about.
+const GLANCE: Duration = Duration::from_millis(40);
+
+impl Owner {
+    /// Setup, once it runs.
+    async fn setup(&mut self) -> Handle {
+        let handle = self.handles.wait_for(Option::is_some).await;
+        handle.unwrap().clone().unwrap()
+    }
+
+    /// Makes `change`, and asks again until it is made; its number.
+    async fn ask(&mut self, by: Option<&str>, change: Change) -> u64 {
+        let before = self.shared.lock().dot.newest();
+        // Whether setup has said that it may have been made.
+        let mut unsure = false;
+        loop {
+            let setup = self.setup().await;
+            let answer = setup.change(by, change.clone()).await;
+            let made = {
+                let world = self.shared.lock();
+                let mut since = before + 1..=world.dot.newest();
+                since.find(|n| world.dot.change(*n) == Some(&change))
+            };
+            match (answer, made) {
+                (Ok(number), Some(made)) if number == made => return made,
+                (Ok(number), made) => {
+                    let wrong = format!("said to be change {number}, it is {made:?}: {change:?}");
+                    self.shared.wrong(wrong);
+                }
+                // Refused as made already, if it was asked for before.
+                (Err(fault), Some(made)) => {
+                    if !unsure && fault.code.as_str() != "unanswered" {
+                        self.shared
+                            .wrong(format!("change {made} was made, and setup said: {fault}"));
+                    }
+                    return made;
+                }
+                (Err(fault), None) => match fault.code.as_str() {
+                    "unanswered" => unsure = true,
+                    "storage" => {}
+                    _ => self.shared.wrong(format!("{change:?}: {fault}")),
+                },
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
+    /// Makes `change` and waits until it is shown as done.
+    async fn make(&mut self, by: Option<&str>, change: Change) {
+        let number = self.ask(by, change).await;
+        self.until(|w| w.told >= number).await;
+    }
+
+    async fn until(&self, holds: impl Fn(&World) -> bool) {
+        while !holds(&self.shared.lock()) {
+            tokio::time::sleep(GLANCE).await;
+        }
+    }
+
+    /// A ticket for `device`, for as long as it takes to get one; its name.
+    async fn ticket(&mut self, by: Option<&str>, device: &Device) -> String {
+        loop {
+            let setup = self.setup().await;
+            match setup.pair(by, device.clone(), ORIGIN).await {
+                Ok(paired) => return paired.ticket.id(),
+                Err(fault) => {
+                    let unsure = ["unanswered", "storage", "gateway"];
+                    if !unsure.contains(&fault.code.as_str()) {
+                        self.shared.wrong(format!("pairing {device:?}: {fault}"));
+                    }
+                }
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
+    /// Pairs the device `key` as `device`, with as many tickets as it takes,
+    /// and waits until that is done.
+    async fn pair(&mut self, by: Option<&str>, device: Device, key: &str) {
+        loop {
+            let name = self.ticket(by, &device).await;
+            let wait = {
+                let world = self.shared.lock();
+                world.steps.len() + world.plan.phone_waits
+            };
+            self.until(|w| w.steps.len() >= wait).await;
+            tokio::time::sleep(Duration::from_micros(1500)).await;
+            if self.shared.lock().redeem(&name, key) {
+                // Until the household holds it, or no longer waits for it.
+                self.until(|w| {
+                    let newest = w.dot.home(w.dot.newest());
+                    w.dot.newest() == w.told && !newest.tickets.contains_key(&name)
+                })
+                .await;
+                let world = self.shared.lock();
+                if world.dot.home(world.dot.newest()).devices.get(key) == Some(&device) {
+                    return;
+                }
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
+    /// Waits until setup has nothing left to do.
+    async fn rest(&mut self) {
+        self.until(|w| {
+            let newest = w.dot.newest();
+            w.told == newest && w.dot.home(newest).tickets.is_empty() && w.late.is_empty()
+        })
+        .await;
+        {
+            // Nothing goes wrong from here on.
+            let mut world = self.shared.lock();
+            world.plan.fates.clear();
+            world.outage = None;
+        }
+        // Long enough for setup to notice that a gateway started again, with
+        // the longest wait of its own before that.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        self.shared.lock().at_rest();
+    }
+}
+
+fn add(person: &str, minor: bool, owner: bool) -> Change {
+    let person = person.into();
+    Change::AddPerson {
+        person,
+        minor,
+        owner,
+    }
+}
+
+fn service(service: &str) -> Change {
+    let service = service.into();
+    Change::AddService { service }
+}
+
+fn give(person: &str, service: &str) -> Change {
+    let (person, service) = (person.into(), service.into());
+    Change::Grant { person, service }
+}
+
+fn take_back(person: &str, service: &str) -> Change {
+    let (person, service) = (person.into(), service.into());
+    Change::Revoke { person, service }
+}
+
+fn owns(person: &str, owner: bool) -> Change {
+    let person = person.into();
+    Change::SetOwner { person, owner }
+}
+
+fn device(person: &str, role: Role) -> Device {
+    Device {
+        person: person.into(),
+        role,
+        agent: None,
+    }
+}
+
+fn key(seed: u8) -> String {
+    NodeKey::from_bytes(&[seed; 32]).public().to_string()
+}
+
+/// What a household goes through in a run.
+type Story = for<'a> fn(&'a mut Owner) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
+
+/// Someone is added, pairs their phone, is given a service, loses it, has it
+/// back before it was forgotten, and is removed.
+fn someone_comes_and_goes(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        home.make(None, add("ana", false, true)).await;
+        home.make(None, service("drive")).await;
+        home.make(ana, add("bo", true, false)).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        home.make(ana, give("bo", "drive")).await;
+        home.ask(ana, take_back("bo", "drive")).await;
+        home.ask(ana, give("bo", "drive")).await;
+        home.make(ana, take_back("bo", "drive")).await;
+        let (person, minor) = ("bo".into(), false);
+        home.make(ana, Change::SetMinor { person, minor }).await;
+        home.make(ana, give("bo", "drive")).await;
+        let person = "bo".into();
+        home.make(ana, Change::RemovePerson { person }).await;
+    })
+}
+
+/// Someone becomes an owner, with a setup page, and stops being one. Their
+/// assistant keeps to its own methods.
+fn an_owner_for_a_while(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let (ana, bo) = (Some("ana"), Some("bo"));
+        home.make(None, add("ana", false, true)).await;
+        home.ask(None, service("drive")).await;
+        home.ask(None, service("builder")).await;
+        home.ask(ana, add("bo", false, false)).await;
+        home.make(ana, give("bo", "drive")).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        let mut helper = device("bo", Role::Agent);
+        helper.agent = Some("helper".into());
+        home.make(ana, owns("bo", true)).await;
+        home.pair(bo, helper, &key(3)).await;
+        home.pair(bo, device("bo", Role::Setup), &key(4)).await;
+        // A page of theirs that no one has opened yet.
+        home.ticket(bo, &device("bo", Role::Setup)).await;
+        home.make(ana, owns("bo", false)).await;
+    })
+}
+
+/// A phone is passed on, paired once more as what it is, and unpaired; a
+/// ticket is withdrawn; a service is removed, and run again.
+fn a_phone_is_passed_on(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        home.ask(None, add("ana", false, true)).await;
+        home.ask(None, service("drive")).await;
+        home.ask(ana, add("bo", false, false)).await;
+        home.ask(ana, add("cy", true, false)).await;
+        home.make(ana, give("bo", "drive")).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        home.pair(ana, device("cy", Role::App), &key(2)).await;
+        home.make(ana, give("cy", "drive")).await;
+        home.pair(ana, device("cy", Role::App), &key(2)).await;
+        let service = "drive".to_owned();
+        home.make(ana, Change::RemoveService { service }).await;
+        let service = "drive".to_owned();
+        home.make(ana, Change::AddService { service }).await;
+        let ticket = home.ticket(ana, &device("cy", Role::App)).await;
+        home.make(ana, Change::WithdrawTicket { ticket }).await;
+        let device = key(2);
+        home.make(ana, Change::RemoveDevice { device }).await;
+    })
+}
+
+/// Runs `story` with what goes wrong in `plan`; whom each step of it was
+/// asked of.
+fn run(story: Story, plan: &Plan) -> Vec<Of> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let shared = Shared::new(plan.clone());
+        let (handles_in, handles) = watch::channel(None);
+        let mut home = Owner {
+            shared: shared.clone(),
+            handles,
+        };
+        let mut steps = 0;
+        let whole = async {
+            story(&mut home).await;
+            steps = shared.lock().steps.len();
+            home.rest().await;
+            // Started once more, setup says at once what it had said.
+            let told = shared.lock().told;
+            shared.lock().alive = false;
+            shared.news.notify_waiters();
+            home.handles.wait_for(Option::is_none).await.unwrap();
+            let done = home.setup().await.view().done;
+            if done != told {
+                shared.wrong(format!("{told} was done, and after a start {done} is"));
+            }
+            home.rest().await;
+        };
+        // Hours of the household's time, which take none of ours.
+        let whole = tokio::time::timeout(Duration::from_secs(3 * 60 * 60), whole);
+        tokio::select! {
+            biased;
+            () = shared.news(|w| w.wrong.is_some()) => {}
+            ended = whole => if ended.is_err() {
+                shared.wrong("what was asked for is not done after three hours".into());
+            },
+            () = setup(shared.clone(), handles_in) => {}
+        }
+        let mut world = shared.lock();
+        if let Some(wrong) = &world.wrong {
+            let from = world.trace.len().saturating_sub(70);
+            let trace = world.trace[from..].join("\n");
+            panic!("{plan:?}\n{trace}\n{wrong}");
+        }
+        world.steps.truncate(steps);
+        std::mem::take(&mut world.steps)
+    })
+}
+
+/// Runs `story` once for each step and each thing that can go wrong there.
+fn one_thing_goes_wrong(story: Story) {
+    let steps = run(story, &Plan::default());
+    let mut runs = 0;
+    for (step, of) in (1..).zip(&steps) {
+        for fate in of.fates() {
+            let fates = [(step, fate)].into();
+            // Up to that step it is the run above, so that each step meets
+            // all that can go wrong with it.
+            let phone_waits = 0;
+            run(story, &Plan { fates, phone_waits });
+            runs += 1;
+        }
+    }
+    println!("{} steps, {runs} runs", steps.len());
+    assert!(runs > 500, "{runs}");
+}
+
+/// Runs `story` with setup stopped at each step it keeps something in, and
+/// the machine soon after: what a setup left half kept, the next one has
+/// read and shown.
+fn setup_dies_and_then_the_machine(story: Story) {
+    let steps = run(story, &Plan::default());
+    let kept = (1..)
+        .zip(&steps)
+        .filter(|(_, of)| **of == Of::Disk)
+        .map(|(step, _)| step);
+    let mut runs = 0;
+    for step in kept {
+        for later in 2..=11 {
+            let setup = Fate::SetupDies { taken: true };
+            let loss = Loss::All;
+            let machine = Fate::MachineDies { taken: true, loss };
+            let fates = [(step, setup), (step + later, machine)].into();
+            let phone_waits = 0;
+            run(story, &Plan { fates, phone_waits });
+            runs += 1;
+        }
+    }
+    assert!(runs > 300, "{runs}");
+}
+
+/// How many ways of several things going wrong each story is run with. More
+/// are for whoever changed what setup does: set `KURI_SETUP_RUNS`.
+fn runs() -> u64 {
+    let asked = std::env::var("KURI_SETUP_RUNS").ok();
+    asked.map_or(100, |runs| runs.parse().expect("a number"))
+}
+
+/// Runs `story` many times, with several things going wrong in each.
+fn several_things_go_wrong(story: Story) {
+    let of_all = [Of::Log, Of::Remote, Of::Gateway, Of::Disk];
+    let fates: Vec<Fate> = of_all.into_iter().flat_map(Of::fates).collect();
+    for seed in 1..=runs() {
+        // xorshift64*, for runs that can be run again.
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut draw = |below: usize| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let drawn = state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33;
+            usize::try_from(drawn).unwrap() % below
+        };
+        let apart = [3, 8, 20, 60][draw(4)];
+        let mut plan = Plan {
+            phone_waits: draw(12),
+            ..Plan::default()
+        };
+        let mut step = 0;
+        while step < 400 {
+            step += 1 + draw(2 * apart);
+            plan.fates.insert(step, fates[draw(fates.len())]);
+        }
+        run(story, &plan);
+    }
+}
+
+/// Runs `test`, and fails if it takes longer than it may.
+fn within(limit: Duration, test: impl FnOnce() + Send + 'static) {
+    let (done_in, done) = std::sync::mpsc::channel();
+    let test = std::thread::spawn(move || {
+        test();
+        let _ = done_in.send(());
+    });
+    match done.recv_timeout(limit) {
+        Err(RecvTimeoutError::Timeout) => panic!("not finished within {limit:?}"),
+        // Finished, or it panicked.
+        _ => test.join().unwrap(),
+    }
+}
+
+const LIMIT: Duration = Duration::from_secs(15 * 60);
+
+#[test]
+fn one_thing_goes_wrong_as_someone_comes_and_goes() {
+    within(LIMIT, || one_thing_goes_wrong(someone_comes_and_goes));
+}
+
+#[test]
+fn one_thing_goes_wrong_while_someone_is_an_owner() {
+    within(LIMIT, || one_thing_goes_wrong(an_owner_for_a_while));
+}
+
+#[test]
+fn one_thing_goes_wrong_as_a_phone_is_passed_on() {
+    within(LIMIT, || one_thing_goes_wrong(a_phone_is_passed_on));
+}
+
+#[test]
+fn setup_dies_as_it_keeps_something_and_then_the_machine_does() {
+    within(LIMIT, || {
+        setup_dies_and_then_the_machine(someone_comes_and_goes);
+    });
+}
+
+#[test]
+fn several_things_go_wrong_in_each_story() {
+    within(LIMIT.max(Duration::from_secs(2 * runs())), || {
+        for story in [
+            someone_comes_and_goes as Story,
+            an_owner_for_a_while,
+            a_phone_is_passed_on,
+        ] {
+            several_things_go_wrong(story);
+        }
+    });
+}

@@ -1,0 +1,364 @@
+//! Models of the home's gateway and of a disk.
+
+// Each test uses a part of it.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use kuri_link::{NodeKey, Pairing, PeerAddr, PeerSet};
+use kuri_pub_setup::household::{Device, Role};
+use tokio::time::Instant;
+
+/// The origin every page of the model home is opened at.
+pub const ORIGIN: &str = "https://setup.example";
+
+/// How long a ticket can be redeemed.
+const LIFE: Duration = Duration::from_secs(10 * 60);
+
+/// The gateway, as Kuri Link's own answers setup's commands.
+#[derive(Debug, Default)]
+pub struct Gateway {
+    /// The number of the household setup gave it.
+    number: Option<u64>,
+    held: bool,
+    members: BTreeMap<String, String>,
+    removed: BTreeSet<String>,
+    phones: BTreeMap<String, Phone>,
+    tickets: BTreeMap<String, Ticket>,
+}
+
+#[derive(Debug)]
+struct Phone {
+    device: Device,
+    scope: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct Ticket {
+    pairs: Device,
+    until: Instant,
+    by: Option<String>,
+}
+
+impl Gateway {
+    /// It forgets its tickets, and serves no person's device until setup has
+    /// given it the household.
+    pub fn start_again(&mut self) {
+        self.tickets.clear();
+        self.held = self.number.is_some();
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    pub fn number(&self) -> Option<u64> {
+        self.number
+    }
+
+    /// Everything paired with it, by key.
+    pub fn devices(&self) -> BTreeMap<String, Device> {
+        let phones = self.phones.iter();
+        phones
+            .map(|(key, phone)| (key.clone(), phone.device.clone()))
+            .collect()
+    }
+
+    /// What each device was given.
+    pub fn scopes(&self) -> impl Iterator<Item = (&Device, &BTreeSet<String>)> {
+        self.phones.values().map(|p| (&p.device, &p.scope))
+    }
+
+    /// What the device `key` can use now.
+    pub fn may_use(&self, key: &str) -> &BTreeSet<String> {
+        const NOTHING: &BTreeSet<String> = &BTreeSet::new();
+        match self.phones.get(key) {
+            Some(phone) if !self.held && !self.removed.contains(&phone.device.person) => {
+                &phone.scope
+            }
+            _ => NOTHING,
+        }
+    }
+
+    /// Whether requests of `person`'s devices say that they are in the
+    /// household, under age, and an owner.
+    pub fn claims(&self, person: &str) -> (bool, bool, bool) {
+        match self.members.get(person) {
+            Some(what) => (true, what == "minor", what == "owner"),
+            None => (false, true, false),
+        }
+    }
+
+    /// The device `key` redeems the ticket `name`; whether it could. One
+    /// paired already becomes the ticket's person's, and stays the kind of
+    /// device it is. A ticket is spent once it is presented, whatever comes
+    /// of it.
+    pub fn redeem(&mut self, name: &str, key: &str, now: Instant) -> bool {
+        let live = |ticket: &&mut Ticket| ticket.by.is_none() && now < ticket.until;
+        let Some(ticket) = self.tickets.get_mut(name).filter(live) else {
+            return false;
+        };
+        let device = ticket.pairs.clone();
+        let another_kind = self.phones.get(key).is_some_and(|phone| {
+            let was = &phone.device;
+            was.role != device.role || (was.role == Role::Agent && *was != device)
+        });
+        if self.held || self.removed.contains(&device.person) || another_kind {
+            self.tickets.remove(name);
+            return false;
+        }
+        ticket.by = Some(key.to_owned());
+        let scope = BTreeSet::new();
+        self.phones.insert(key.to_owned(), Phone { device, scope });
+        true
+    }
+
+    /// Its answer to a command.
+    pub fn answer(&mut self, line: &str) -> Result<String, String> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let ok = || Ok("ok\n".to_owned());
+        match words.as_slice() {
+            ["household"] => {
+                let count = self.members.len();
+                Ok(match (self.number, self.held) {
+                    (None, _) => format!("household by hand ({count}):\n"),
+                    (Some(n), false) => format!("household from setup at {n} ({count}):\n"),
+                    (Some(n), true) => format!(
+                        "household from setup at {n}, held until setup gives it again ({count}):\n"
+                    ),
+                })
+            }
+            ["household", "set", number, given @ ..] => {
+                self.set(number.parse().map_err(|_| "not a number")?, given)?;
+                ok()
+            }
+            ["status"] => {
+                let mut status = format!("gateway model\nphones ({}):\n", self.phones.len());
+                for (key, phone) in &self.phones {
+                    let scope: Vec<&str> = phone.scope.iter().map(String::as_str).collect();
+                    let may = match scope.as_slice() {
+                        [] => "nothing".to_owned(),
+                        some => format!("only {}", some.join(" ")),
+                    };
+                    status += &format!("  {key} {}, may use {may}\n", what(&phone.device));
+                }
+                Ok(status + "back ends (0):\n")
+            }
+            [
+                "pair",
+                "phone",
+                "--role",
+                "app",
+                "--person",
+                person,
+                "--nothing",
+            ] => self.issue(person, Role::App, None),
+            [
+                "pair",
+                "browser",
+                "--role",
+                role,
+                "--origin",
+                ORIGIN,
+                "--person",
+                person,
+                "--nothing",
+            ] => {
+                let roles = [Role::Setup, Role::Page, Role::Preview];
+                let role = roles.into_iter().find(|r| r.as_str() == *role);
+                self.issue(person, role.ok_or("no such role")?, None)
+            }
+            ["pair", "agent", name, "--person", person, "--nothing"] => {
+                if !self.members.contains_key(*person) {
+                    return Err(format!("no {person} in the household"));
+                }
+                self.issue(person, Role::Agent, Some((*name).to_owned()))
+            }
+            ["ticket", name] => {
+                let ticket = self.tickets.get(*name);
+                Ok(match ticket {
+                    Some(Ticket { by: Some(by), .. }) => format!("redeemed {by}\n"),
+                    Some(ticket) if Instant::now() < ticket.until => "live\n".into(),
+                    _ => "gone\n".into(),
+                })
+            }
+            ["withdraw", name] => {
+                let live = |t: &Ticket| t.by.is_none() && Instant::now() < t.until;
+                if !self.tickets.get(*name).is_some_and(live) {
+                    return Err(format!("no ticket named {name} can still be redeemed"));
+                }
+                self.tickets.remove(*name);
+                ok()
+            }
+            ["unpair", key] => match self.phones.remove(*key) {
+                Some(_) => ok(),
+                None => Err(format!("no phone or back end is paired with the key {key}")),
+            },
+            ["scope", key, rest @ ..] => {
+                let Some(phone) = self.phones.get_mut(*key) else {
+                    return Err(format!("no phone is paired with the key {key}"));
+                };
+                if self.removed.contains(&phone.device.person) {
+                    return Err(format!("{} was removed", phone.device.person));
+                }
+                let rules = rest.chunks(2).map(|rule| match rule {
+                    ["--app", rule] => Ok(Some((*rule).to_owned())),
+                    ["--nothing"] if rest.len() == 1 => Ok(None),
+                    _ => Err(format!("not a scope: {rest:?}")),
+                });
+                let scope: Result<Option<BTreeSet<String>>, String> = rules.collect();
+                phone.scope = scope?.unwrap_or_default();
+                ok()
+            }
+            _ => Err(format!("no such command: {line}")),
+        }
+    }
+
+    fn issue(&mut self, person: &str, role: Role, agent: Option<String>) -> Result<String, String> {
+        if self.removed.contains(person) {
+            return Err(format!("{person} was removed"));
+        }
+        if self.held {
+            return Err("held until setup has brought the household up to date".into());
+        }
+        let id = NodeKey::from_bytes(&[200; 32]).public();
+        let ticket = Pairing::new(PeerSet::new()).issue(PeerAddr::new(id), LIFE);
+        let pairs = Device {
+            person: person.to_owned(),
+            role,
+            agent,
+        };
+        let until = Instant::now() + LIFE;
+        let by = None;
+        self.tickets
+            .insert(ticket.id(), Ticket { pairs, until, by });
+        Ok(format!("{ticket}\n"))
+    }
+
+    fn set(&mut self, number: u64, words: &[&str]) -> Result<(), String> {
+        let mut members = BTreeMap::new();
+        let mut removed = BTreeSet::new();
+        for word in words {
+            let (name, what) = word.split_once('=').ok_or("not NAME=WHAT")?;
+            match what {
+                "owner" | "adult" | "minor" => {
+                    members.insert(name.to_owned(), what.to_owned());
+                }
+                "removed" => drop(removed.insert(name.to_owned())),
+                _ => return Err(format!("{what} is not known")),
+            }
+        }
+        if let Some(at) = self.number {
+            if number < at {
+                return Err(format!("the household is at {at}, past {number}"));
+            }
+            if number == at && (members != self.members || removed != self.removed) {
+                return Err(format!("the household at {at} says otherwise"));
+            }
+            if members.keys().any(|name| self.removed.contains(name)) {
+                return Err("a name is never given again".into());
+            }
+            if !self.removed.is_subset(&removed) {
+                return Err("the household must go on saying who was removed".into());
+            }
+        }
+        (self.number, self.held) = (Some(number), false);
+        (self.members, self.removed) = (members, removed);
+        Ok(())
+    }
+}
+
+/// `device` in the gateway's words.
+fn what(device: &Device) -> String {
+    let person = &device.person;
+    match (device.role, &device.agent) {
+        (_, Some(name)) => format!("{person}'s agent {name}"),
+        (Role::App, None) => format!("{person}'s app"),
+        (role, None) => format!("{person}'s {role} at {ORIGIN}"),
+    }
+}
+
+/// What a machine that dies loses of what was not brought to its disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loss {
+    /// All of it.
+    All,
+    /// What files hold, though they have their new names.
+    Contents,
+    /// Which names they have, though what they hold is there.
+    Names,
+}
+
+/// A directory, with what of it is on the disk.
+#[derive(Debug, Default)]
+pub struct Files {
+    files: Vec<File>,
+    names: BTreeMap<String, usize>,
+    names_on_disk: BTreeMap<String, usize>,
+}
+
+#[derive(Debug)]
+struct File {
+    holds: Vec<u8>,
+    on_disk: Option<Vec<u8>>,
+}
+
+impl Files {
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        let file = self.names.get(name)?;
+        Some(self.files[*file].holds.clone())
+    }
+
+    pub fn write(&mut self, name: &str, bytes: Vec<u8>) {
+        match self.names.get(name) {
+            Some(file) => self.files[*file].holds = bytes,
+            None => {
+                self.names.insert(name.to_owned(), self.files.len());
+                self.files.push(File {
+                    holds: bytes,
+                    on_disk: None,
+                });
+            }
+        }
+    }
+
+    /// Whether there is such a file.
+    pub fn sync(&mut self, name: &str) -> bool {
+        let Some(file) = self.names.get(name) else {
+            return false;
+        };
+        let file = &mut self.files[*file];
+        file.on_disk = Some(file.holds.clone());
+        true
+    }
+
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(file) = self.names.remove(from) {
+            self.names.insert(to.to_owned(), file);
+        }
+    }
+
+    pub fn sync_names(&mut self) {
+        self.names_on_disk = self.names.clone();
+    }
+
+    /// The machine dies.
+    pub fn lose(&mut self, loss: Loss) {
+        if loss != Loss::Names {
+            for file in &mut self.files {
+                if file.on_disk.as_ref() != Some(&file.holds) {
+                    // Of what was being written, a part may be there.
+                    file.holds.truncate(file.holds.len() / 2);
+                }
+            }
+        }
+        if loss != Loss::Contents {
+            self.names = self.names_on_disk.clone();
+        }
+        for file in &mut self.files {
+            file.on_disk = Some(file.holds.clone());
+        }
+        self.names_on_disk = self.names.clone();
+    }
+}

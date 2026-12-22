@@ -7,12 +7,14 @@
 //! KURI_LINK_GATEWAY=…/kuri-link-gateway cargo test -p kuri-pub-setup -- --ignored
 //! ```
 
+mod model;
 mod programs;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use kuri_link::{Node, Relays, TicketState};
+use kuri_link::{Node, NodeKey, Relays, TicketState};
 use kuri_pub::access;
 use kuri_pub_setup::forgets::Forgets;
 use kuri_pub_setup::gateway::{
@@ -20,6 +22,8 @@ use kuri_pub_setup::gateway::{
 };
 use kuri_pub_setup::grants::{Served, Services};
 use kuri_pub_setup::household::{Device, Home, Resident, Role, Ticket};
+
+use programs::Program;
 
 fn device(person: &str, role: Role) -> Device {
     Device {
@@ -212,4 +216,208 @@ async fn the_gateway_does() {
     assert_eq!(setup.at.number(), setup.number);
     let again = issue(&setup.socket, &bos, "").await;
     assert!(again.is_err(), "a removed name is not given again");
+}
+
+/// The gateway, and the model of it that `tests/crashes.rs` runs setup with.
+struct Both {
+    dir: PathBuf,
+    program: Option<Program>,
+    model: model::Gateway,
+    /// The tickets issued so far, and what the model named each.
+    tickets: Vec<(kuri_link::Ticket, String)>,
+}
+
+impl Both {
+    /// Asks both `line`, in which `T0` is the first ticket issued, `T1` the
+    /// next. Both are to answer the same.
+    async fn ask(&mut self, line: &str) -> String {
+        let named = |name: &dyn Fn(usize) -> String| {
+            let words = line.split(' ').map(|word| {
+                let ticket = word.strip_prefix('T').and_then(|n| n.parse().ok());
+                ticket.map_or(word.to_owned(), name)
+            });
+            words.collect::<Vec<String>>().join(" ")
+        };
+        let real = Socket::of(&self.dir)
+            .ask(&named(&|n| self.tickets[n].0.id()))
+            .await;
+        let real = real.map_err(|e| match e {
+            ControlError::Refused(why) => why,
+            e => panic!("{line}: {e}"),
+        });
+        let model = self.model.answer(&named(&|n| self.tickets[n].1.clone()));
+        if let (Ok(real), Ok(model)) = (&real, &model)
+            && line.starts_with("pair ")
+        {
+            let ticket = |text: &String| text.trim().parse::<kuri_link::Ticket>().unwrap();
+            self.tickets.push((ticket(real), ticket(model).id()));
+            return "a ticket".into();
+        }
+        let (real, model) = (what_counts(line, real), what_counts(line, model));
+        assert_eq!(real, model, "{line}: the gateway, and the model of it");
+        real
+    }
+
+    /// `node` redeems the ticket `n`; whether it could.
+    async fn redeem(&mut self, n: usize, node: &Node) -> bool {
+        let (ticket, name) = self.tickets[n].clone();
+        // A device paired already is answered that it is, with a ticket that
+        // is good or with one that is not. What came of it counts.
+        let _ = node.pair(&ticket).await;
+        let now = tokio::time::Instant::now();
+        let redeemed = self.model.redeem(&name, &node.id().to_string(), now);
+        self.ask(&format!("ticket T{n}")).await;
+        self.ask("status").await;
+        redeemed
+    }
+
+    fn start_again(&mut self) {
+        drop(self.program.take());
+        self.program = Some(programs::gateway(&self.dir));
+        self.model.start_again();
+    }
+}
+
+/// What setup reads of an answer to `line`.
+fn what_counts(line: &str, answer: Result<String, String>) -> String {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(why) => {
+            let known = [
+                "no phone is paired with the key",
+                "no phone or back end is paired with the key",
+                "no ticket named",
+            ];
+            let known = known.into_iter().find(|start| why.starts_with(start));
+            return format!("refused: {}", known.unwrap_or("for another reason"));
+        }
+    };
+    match line.split(' ').next().unwrap() {
+        "household" if line == "household" => answer.lines().next().unwrap().to_owned(),
+        "ticket" => answer,
+        "status" => {
+            let phones = answer.lines().skip_while(|l| !l.starts_with("phones ("));
+            let phones = phones.take_while(|l| !l.starts_with("back ends ("));
+            let mut phones: Vec<&str> = phones.collect();
+            phones.sort_unstable();
+            phones.join("\n")
+        }
+        _ => "done".into(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Kuri Link's gateway program, named by KURI_LINK_GATEWAY"]
+async fn the_model_of_the_gateway_answers_as_it_does() {
+    let whole = tokio::time::timeout(Duration::from_secs(120), the_model_answers());
+    whole.await.expect("within two minutes");
+}
+
+async fn the_model_answers() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("gateway");
+    let mut both = Both {
+        program: Some(programs::gateway(&dir)),
+        dir,
+        model: model::Gateway::default(),
+        tickets: Vec::new(),
+    };
+    let (phone, agent, other) = (node().await, node().await, node().await);
+    let (key, agents) = (phone.id().to_string(), agent.id().to_string());
+
+    both.ask("household").await;
+    let pair = |person: &str| format!("pair phone --role app --person {person} --nothing");
+    let page = format!("--origin {} --person ana --nothing", model::ORIGIN);
+    let mut asks = vec![
+        "household set 3 ana=owner bo=minor".to_owned(),
+        "household".into(),
+        "household set 3 bo=minor ana=owner".into(),
+        "household set 2 ana=owner bo=minor".into(),
+        "household set 3 ana=owner bo=adult".into(),
+        pair("bo"),
+        "ticket T0".into(),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
+    assert!(both.redeem(0, &phone).await);
+    asks = vec![
+        "ticket T0".into(),
+        "withdraw T0".into(),
+        "status".into(),
+        format!("scope {key} --app drive/use --app drive/look"),
+        "status".into(),
+        pair("ana"),
+        "withdraw T1".into(),
+        "ticket T1".into(),
+        "withdraw T1".into(),
+        pair("ana"),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
+    assert!(!both.redeem(1, &phone).await, "it was withdrawn");
+    assert!(!both.redeem(0, &phone).await, "it was redeemed already");
+    assert!(!both.redeem(0, &agent).await, "by another device");
+    // Passed on to ana, the phone may use nothing.
+    assert!(both.redeem(2, &phone).await);
+    assert!(
+        both.ask("status")
+            .await
+            .contains("ana's app, may use nothing")
+    );
+    // It stays an app, whatever ticket it redeems.
+    both.ask(&format!("pair browser --role setup {page}")).await;
+    assert!(!both.redeem(3, &phone).await);
+    both.ask("pair agent helper --person bo --nothing").await;
+    assert!(both.redeem(4, &agent).await);
+    // And an agent stays the one it is.
+    both.ask("pair agent other --person bo --nothing").await;
+    assert!(!both.redeem(5, &agent).await);
+    both.ask(&pair("bo")).await;
+    asks = vec![
+        "pair agent helper --person dee --nothing".into(),
+        format!("scope {agents} --app builder/make"),
+        "status".into(),
+        format!("unpair {}", NodeKey::from_bytes(&[7; 32]).public()),
+        format!("scope {} --nothing", NodeKey::from_bytes(&[7; 32]).public()),
+        "household set 5 ana=owner bo=removed".into(),
+        "ticket T6".into(),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
+    assert!(!both.redeem(6, &other).await, "bo was removed");
+    asks = vec![
+        format!("scope {agents} --nothing"),
+        pair("bo"),
+        "status".into(),
+        format!("unpair {agents}"),
+        format!("unpair {agents}"),
+        "household set 6 ana=owner".into(),
+        "household set 6 ana=owner bo=adult".into(),
+        "household".into(),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
+
+    both.start_again();
+    assert!(both.ask("household").await.contains("held"));
+    asks = vec![
+        "ticket T3".into(),
+        "withdraw T3".into(),
+        format!("scope {key} --app drive/look"),
+        "status".into(),
+        pair("ana"),
+        "household set 4 ana=owner bo=removed".into(),
+        "household".into(),
+        "household set 5 ana=owner bo=removed".into(),
+        "household".into(),
+        pair("ana"),
+        "ticket T7".into(),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
 }
