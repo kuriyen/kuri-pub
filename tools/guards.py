@@ -5,6 +5,10 @@ some test to fail. A guard whose removal leaves every test green is untested.
 Run from the repository root: `python3 tools/guards.py [NAME...]`. When a guard
 is added, add its mutation here; the last field says which crate it is in.
 
+What only a real browser shows needs CHROME, the path of a
+chrome-headless-shell, and Node 22 or later. Without CHROME those mutations
+are not run, and the last line says how many.
+
 Not here, because no test can see them without crashing the machine: the
 depot's `fsync`s (of a blob before its rename, of the directory after it, of
 the log on each append, of the snapshot before it replaces the old one).
@@ -58,7 +62,9 @@ CRATES = {
     5: (pathlib.Path("app/lib"), (["flutter", "test"], "app")),
     6: (pathlib.Path("crates/kuri-pub-preview/src"), cargo("-p", "kuri-pub-preview")),
     7: (pathlib.Path("crates/kuri-pub-tinker/src"), cargo("-p", "kuri-pub-tinker")),
+    8: (pathlib.Path("crates/kuri-pub-preview/src/page"), cargo("-p", "kuri-pub-preview", "--", "--ignored")),
 }
+IN_A_BROWSER = {8}
 M = [
  ("segment: empty", "names.rs", "    if s.is_empty() {\n        return Err(\"is empty\"", "    if false {\n        return Err(\"is empty\"", 0),
  ("segment: NFC", "names.rs", "if !is_nfc(s) {", "if false {", 0),
@@ -249,6 +255,9 @@ M = [
  ("previewer: a file is fetched once at a time", "files.rs", "            let _turn = turn.lock().await;\n", "", 6),
  ("previewer: a file in use stays", "files.rs", " && !keep.contains(&*name)", "", 6),
  ("previewer: what an earlier run left goes", "files.rs", "        match std::fs::remove_dir_all(dir) {", "        match std::fs::metadata(dir).map(|_| ()) {", 6),
+ ("opener: the ticket goes on to the candidate", "open.js", "location.replace(ticket ? `/#${ticket}` : '/');", "location.replace('/');", 8),
+ ("opener: the ticket is not the server's", "open.js", "body: link }", "body: location.hash.slice(1) || `${link}.${ticket}` }", 8),
+ ("opener: the link leaves the address bar", "open.js", "history.replaceState(null, '', location.pathname);\n", "", 8),
  ("previewer: https", "config.rs", "        \"http\" if here => Ok(text),", "        \"http\" => Ok(text),", 6),
  ("previewer: nothing that ends a word of the policy", "config.rs", " || !host.chars().all(plain)", "", 6),
  ("bridge: never a page", "service.rs", "if !access::decides(&caller.claims) {", "if !access::is_owner(&caller.claims) {", 7),
@@ -379,6 +388,11 @@ bad = []
 # A name that matches nothing would leave "all killed" true of nothing.
 for name in sorted(set(only) - {m[0] for m in M}):
     bad.append(f"{name}: no such mutation"); print("NONAME", name)
+skipped = 0
+if not os.environ.get("CHROME"):
+    left = [m for m in M if m[4] not in IN_A_BROWSER]
+    skipped = len([m for m in M if not only or m[0] in only]) - len([m for m in left if not only or m[0] in only])
+    M = left
 # Every crate's tests must pass as they are: a test that is already red
 # would "kill" every mutation.
 for crate in sorted({m[4] for m in M if not only or m[0] in only}):
@@ -403,4 +417,6 @@ for name, f, old, new, crate in M:
         else: print("killed  ", name)
     finally:
         p.write_text(src)
-print("\n".join(bad) or "all killed", f"({ran} of {len(M)} mutations run)")
+print("\n".join(bad) or "all killed", f"({ran} of {len(M) + skipped} mutations run)")
+if skipped:
+    print(f"{skipped} not run: they need a browser, and CHROME is not set")
