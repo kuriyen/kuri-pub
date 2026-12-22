@@ -159,6 +159,13 @@ It asks what only a person can answer:
      - the preview page and the setup page each have their own address
        under it.
    - At home the setup page has its own address as well.
+   - **Three host names.** The everyday page, the preview and the setup
+     page each have a host name of their own, and no two of the three are
+     the same, at home or from outside. Another port of one name is not
+     enough: a browser sends a name's cookies to every port of it.
+     Whatever serves or installs the pages checks this, and refuses
+     otherwise. The installer does before it shows its plan, and setup
+     does not start with a configuration that names two alike.
 
 Applying it, in this order:
 1. The gateway starts, and so do kuri-dot and setup. The installer drives
@@ -880,6 +887,8 @@ to nothing else.
   - a second manifest;
   - a program put on another machine over SSH, after the owner confirms
     its host key, paired there, and started there at every boot;
+  - a host name for each of the three pages, checked before the plan is
+    shown;
   - the share's mark;
   - the page published before it is served;
   - the setup page shipped in the release, served on its own address with

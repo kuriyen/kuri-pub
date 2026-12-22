@@ -179,7 +179,8 @@ was interrupted is finished after a restart. Owners reach it from their own
 devices, behind the gateway, as `pub-setup`. It runs beside the gateway, as
 the same user, and needs one newer than Kuri Link 0.7.0. CONFIG, a TOML
 file, names its own directory, the gateway's, and the addresses of the
-pages; the crate's `config` module describes every key.
+pages, each page at a host name of its own; the crate's `config` module
+describes every key.
 
 The second form asks the setup that is running, from its own machine. In a
 new home no one has a device to ask from yet, so its first owner and their

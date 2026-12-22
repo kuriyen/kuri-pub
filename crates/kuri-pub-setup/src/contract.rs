@@ -309,7 +309,7 @@ pub struct ServiceItem {
 }
 
 /// The addresses of a home's pages, each page's first the one a link opens
-/// unless another is asked for.
+/// unless another is asked for. No two pages have a host name in common.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pages {

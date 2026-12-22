@@ -14,8 +14,13 @@
 //! Setup runs on the gateway's machine and as its user: `gateway` holds the
 //! socket it brings the gateway up to date through, and pairs itself with.
 //! Each page is its own list of addresses, the first the one a ticket's link
-//! opens; a role whose list is empty pairs nothing. No two pages share an
-//! address, or a ticket for one would open the other.
+//! opens; a role whose list is empty pairs nothing.
+//!
+//! Each page has a host name of its own: setup does not start with two at
+//! one. The browser and the gateway tell pages apart by their addresses, but
+//! a browser sends the cookies of a host name to each of its ports, so
+//! another port is not enough. To try the pages on one machine, each can
+//! have a name under `localhost`, such as `http://setup.localhost:8093`.
 //!
 //! Who lives in the home and what each may use is not here. The owner says
 //! that, and it is in the household's log.
@@ -23,7 +28,7 @@
 //! A relative path is taken from the file's own directory; a key the file
 //! does not know is refused.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kuri_link::WebOrigin;
@@ -65,15 +70,25 @@ pub struct Config {
 fn origin(text: &str) -> Result<String, String> {
     let origin = WebOrigin::new(text).map_err(|e| e.to_string())?;
     let origin = origin.as_str();
-    let here = ["http://localhost", "http://127.0.0.1"].iter().any(|own| {
-        let rest = origin.strip_prefix(own);
-        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
-    });
+    let host = host(origin);
+    let here = host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1";
     if here || origin.starts_with("https://") {
         Ok(origin.to_owned())
     } else {
         Err(format!("{origin} is not https"))
     }
+}
+
+/// The host of `origin`, whatever its scheme and port. A final dot makes no
+/// other host of it.
+fn host(origin: &str) -> &str {
+    let (_, rest) = origin.split_once("://").unwrap_or(("", origin));
+    // An IPv6 address has colons of its own, in brackets.
+    let end = match rest.find(']') {
+        Some(bracket) => bracket + 1,
+        None => rest.find(':').unwrap_or(rest.len()),
+    };
+    rest[..end].trim_end_matches('.')
 }
 
 /// An app the builder may change, `KIND/NAME`, by the Kuri Link app it is
@@ -98,12 +113,20 @@ impl Config {
         let written: Written = toml::from_str(&text).map_err(|e| at(&e))?;
         let apps: Result<Vec<String>, String> = written.apps.iter().map(|a| app(a)).collect();
         let mut pages = written.pages;
-        let mut seen = BTreeSet::new();
-        for page in [&mut pages.setup, &mut pages.page, &mut pages.preview] {
-            for address in page {
+        let mut hosts = BTreeMap::new();
+        for (page, addresses) in [
+            ("setup", &mut pages.setup),
+            ("page", &mut pages.page),
+            ("preview", &mut pages.preview),
+        ] {
+            for address in addresses {
                 *address = origin(address).map_err(|e| at(&format!("pages: {e}")))?;
-                if !seen.insert(address.clone()) {
-                    return Err(at(&format!("pages: {address} is there twice")));
+                let host = host(address).to_owned();
+                let other = *hosts.entry(host.clone()).or_insert(page);
+                if other != page {
+                    return Err(at(&format!(
+                        "pages: {other} and {page} are both at {host}, and each needs a host name of its own"
+                    )));
                 }
             }
         }
@@ -154,10 +177,36 @@ mod tests {
         assert!(least.apps.is_empty() && least.pages == Pages::default());
     }
 
+    /// Another port of a name is the same host to a browser's cookies.
+    #[test]
+    fn each_page_has_a_host_name_of_its_own() {
+        let page = "https://pub.example";
+        for same in [
+            "https://setup.example:8443",
+            "https://setup.example.",
+            "http://localhost:8094",
+        ] {
+            let why = read(&WHOLE.replacen(page, same, 1)).unwrap_err();
+            assert!(why.contains("setup and page are both at "), "{why}");
+        }
+        let preview = format!("{WHOLE}\npreview = [\"https://pub.example:8443\"]");
+        let why = read(&preview).unwrap_err();
+        assert!(why.contains("page and preview are both at pub.example"));
+        for own in ["http://pub.localhost:8093", "https://[::1]:8093"] {
+            let config = read(&WHOLE.replacen(page, own, 1)).unwrap();
+            assert_eq!(config.pages.page, [own]);
+        }
+        // One page may be at more than one port of its name.
+        let twice = "https://pub.example\", \"https://pub.example:8443";
+        assert!(read(&WHOLE.replacen(page, twice, 1)).is_ok());
+        assert_eq!(host("https://[fe80::1]:8443"), "[fe80::1]");
+    }
+
     #[test]
     fn what_would_pair_the_wrong_page_is_refused() {
         for (from, to) in [
             ("https://pub.example", "http://pub.example"),
+            ("https://pub.example", "http://localhost.example"),
             ("https://pub.example", "https://pub.example/page"),
             ("https://pub.example", "https://pub.example --all-apps"),
             // The setup page's own address.
