@@ -546,6 +546,13 @@ M = [
  ("library: an admin of Kavita is no minor's user", "kavita.rs", "                    Err(GiveError::Admin)", "                    Ok(false)", 11),
  ("library: a user with no email said is not one made by hand", "kavita.rs", "            #[serde(deserialize_with = \"Option::deserialize\")]\n", "", 11),
  ("library: a change keeps the user's roles", "kavita.rs", "                \"roles\": roles,\n                \"identityProvider\"", "                \"roles\": [\"Login\"],\n                \"identityProvider\"", 11),
+ ("drive: a device to look changes nothing", "service.rs", "        if changes && !asker.changes() {", "        if false {", 10),
+ ("drive: a setup page is an owner's", "asker.rs", "            Some(Role::Setup) if access::is_owner(&caller.claims) => false,", "            Some(Role::Setup) => false,", 10),
+ ("drive: a setup page changes nothing", "asker.rs", "            Some(Role::Setup) if access::is_owner(&caller.claims) => false,", "            Some(Role::Setup) if access::is_owner(&caller.claims) => true,", 10),
+ ("drive: a role not said gets nothing", "asker.rs", "            Some(Role::Preview) => false,", "            Some(Role::Preview) | None => false,", 10),
+ ("drive: a method not sorted is a change", "asker.rs", "is_none_or(|m| m.kind != MethodKind::Read)", "is_some_and(|m| m.kind != MethodKind::Read)", 10),
+ ("drive: places say what the device may do", "service.rs", "                write: asker.changes() && p.may_write(&asker),", "                write: p.may_write(&asker),", 10),
+ ("drive: the trash is for those who may change", "service.rs", "        if (changes || method == drive::TRASH) && !rule.may_write(&asker) {", "        if changes && !rule.may_write(&asker) {", 10),
 ]
 only = sys.argv[1:]
 bad = []

@@ -100,6 +100,17 @@ the household, and under age.
   answers them with an empty list, and a place they name is `not_found`.
 - `everyone` is every person of the household. `adults` are those of them it
   says are not minors.
+- What a device may do for its person goes by the role it was paired with
+  ([setup.md](setup.md), "What a device may use"). An `app` or `page` device
+  may do all its person may. A `preview` device only looks: every change is
+  `read_only`, and its `places` say `write: false`. A `setup` page only
+  looks too, and only for an owner; for anyone else, and for a device whose
+  role is not said, it is `no_person`. The gateway holds each device to the
+  methods it was paired for already; the drive checks again, by the table
+  every service of pub's sorts its methods in.
+- A device paired before there were roles is a `preview`, and a role never
+  changes: to add files from it, unpair it and pair it anew with
+  `--role app`.
 - By hand, a pairing says it: `kuri-link-gateway pair phone --person NAME`,
   with `--adult` or `--owner`; with neither, a new NAME is a minor. With
   `--nothing` in place of the apps it only says it, for a person whose

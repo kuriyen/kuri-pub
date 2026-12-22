@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Service, Value};
+use kuri_pub::access::{self, MethodKind};
 use kuri_pub::drive::{
     self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place, PlaceKind, PutArgs,
     PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
@@ -311,6 +312,66 @@ async fn a_person_removed_from_the_household_gets_nothing() {
     assert!(!s.root.path().join("home/eve").exists());
     // The files stay.
     assert!(s.root.path().join("family/plan.txt").exists());
+}
+
+/// What each role may do is the table every service of pub's follows. The
+/// gateway holds a device to it first; this is the drive looking again, for
+/// one paired for every method by hand.
+#[tokio::test]
+async fn a_device_does_only_what_its_role_is_for() {
+    let s = setup();
+    put(&s, "bo", "Family", "plan.txt", b"plan").await.unwrap();
+    let text = |t: &str| Value::Text(t.into());
+    // Bo may change Family, and is an owner or not.
+    let bo = |roles: &[&str], owner: bool| {
+        let mut claims = vec![
+            ("person", text("bo")),
+            ("household", Value::Bool(true)),
+            ("minor", Value::Bool(false)),
+            ("owner", Value::Bool(owner)),
+        ];
+        claims.extend(roles.iter().map(|role| ("role", text(role))));
+        claiming(&claims)
+    };
+    let all = |_: MethodKind| None;
+    let look = |kind: MethodKind| (kind != MethodKind::Read).then_some("read_only");
+    let nothing = |_: MethodKind| Some("no_person");
+    type Expected<'a> = &'a dyn Fn(MethodKind) -> Option<&'static str>;
+    let cases: [(&[&str], bool, Expected); 10] = [
+        (&["app"], false, &all),
+        (&["app"], true, &all),
+        (&["page"], false, &all),
+        (&["preview"], false, &look),
+        (&["preview"], true, &look),
+        (&["setup"], true, &look),
+        (&["setup"], false, &nothing),
+        (&[], true, &nothing),
+        (&["service"], true, &nothing),
+        (&["app", "app"], true, &nothing),
+    ];
+    for (roles, owner, expected) in cases {
+        for method in access::DRIVE {
+            let what = format!("{roles:?} {owner} {}", method.name);
+            let e = refusal(&s, bo(roles, owner), method.name, "Family").await;
+            let e = e.as_deref().map(code);
+            match expected(method.kind) {
+                Some(refused) => assert_eq!(e, Some(refused), "{what}"),
+                // Whatever the disk then says of the arguments.
+                None => assert!(
+                    !matches!(e, Some("read_only" | "no_person")),
+                    "{what}: {e:?}"
+                ),
+            }
+        }
+    }
+    // And the front is told, so that it offers no change.
+    for (role, write) in [("app", true), ("preview", false), ("setup", false)] {
+        let places: Vec<Place> = call_as(&s, bo(&[role], true), drive::PLACES, ())
+            .await
+            .unwrap();
+        let family = places.iter().find(|p| p.place == "Family").unwrap();
+        assert_eq!(family.write, write, "{role}");
+    }
 }
 
 #[tokio::test]

@@ -1,4 +1,5 @@
-//! Who a request is for, as the gateway's claims say (docs/drive.md, "Who").
+//! Who a request is for, and what the device it comes from may do, as the
+//! gateway's claims say (docs/drive.md, "Who").
 //!
 //! Who lives in the home, and who among them is an adult, is said once, to
 //! the home's gateway, which puts it on every request a person's device
@@ -6,20 +7,27 @@
 //! none to fall behind. What the claims leave out, say twice, or say as
 //! anything but true or false is read as the narrowest it could be: not of
 //! the household, and under age.
+//!
+//! A device's role says what it may do for its person (docs/setup.md, "What
+//! a device may use"). The gateway holds a device to that already, by the
+//! methods it was paired for; the drive looks again, so that one paired for
+//! too much by hand can still change nothing it should not.
 
-use kuri_link::{Caller, Value};
+use kuri_link::{Caller, Role, Value};
+use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::{Code, Fault};
 
-/// A person of the household, asking.
+/// A person of the household, asking through one of their devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asker {
     person: String,
     adult: bool,
+    changes: bool,
 }
 
 impl Asker {
-    /// Who `caller` is: refused unless the claims name a person and say they
-    /// are of the household.
+    /// Who `caller` is: refused unless the claims name a person, say they are
+    /// of the household, and give the device a role that may use the drive.
     pub fn of(caller: &Caller) -> Result<Asker, Fault> {
         let Some(person) = caller.person() else {
             return Err(Fault::new(
@@ -33,9 +41,22 @@ impl Asker {
                 format!("the home's gateway does not say {person} is of the household"),
             ));
         }
+        let changes = match caller.role() {
+            Some(Role::App | Role::Page) => true,
+            Some(Role::Preview) => false,
+            // A setup page shows an owner what every service holds.
+            Some(Role::Setup) if access::is_owner(&caller.claims) => false,
+            Some(Role::Setup) | None => {
+                return Err(Fault::new(
+                    Code::NoPerson,
+                    "this device was not paired as one that may use the drive",
+                ));
+            }
+        };
         Ok(Asker {
             person: person.as_str().to_owned(),
             adult: says(&caller.claims, "minor") == Some(false),
+            changes,
         })
     }
 
@@ -45,6 +66,7 @@ impl Asker {
         Asker {
             person: person.into(),
             adult,
+            changes: true,
         }
     }
 
@@ -57,6 +79,17 @@ impl Asker {
     pub fn adult(&self) -> bool {
         self.adult
     }
+
+    /// Whether the device may change what its person may, and not only look.
+    pub fn changes(&self) -> bool {
+        self.changes
+    }
+}
+
+/// Whether `method` changes something, by the table all of pub's services
+/// sort their methods in; one the table has not is taken to.
+pub(crate) fn is_change(method: &str) -> bool {
+    Method::of(access::DRIVE, method).is_none_or(|m| m.kind != MethodKind::Read)
 }
 
 /// What `claims` say under `key`, if they say it once, as true or false.
@@ -95,10 +128,11 @@ mod tests {
     fn what_the_claims_leave_out_is_the_narrowest() {
         let (yes, no) = (Value::Bool(true), Value::Bool(false));
         let ana = ("person", Value::Text("ana".into()));
+        let app = ("role", Value::Text("app".into()));
         let home = ("household", yes.clone());
         let grown = ("minor", no.clone());
 
-        let adult = of(&[ana.clone(), home.clone(), grown.clone()]).unwrap();
+        let adult = of(&[ana.clone(), app.clone(), home.clone(), grown.clone()]).unwrap();
         assert_eq!((adult.person(), adult.adult()), ("ana", true));
 
         // Of the household, and not said to be an adult: under age.
@@ -114,7 +148,7 @@ mod tests {
             // Being an owner is not being an adult.
             vec![("owner", yes.clone())],
         ] {
-            let claims = [vec![ana.clone(), home.clone()], age].concat();
+            let claims = [vec![ana.clone(), app.clone(), home.clone()], age].concat();
             assert!(!of(&claims).unwrap().adult(), "{claims:?}");
         }
 
@@ -127,7 +161,12 @@ mod tests {
             vec![home.clone(), home.clone()],
         ] {
             let claims = [
-                vec![ana.clone(), grown.clone(), ("owner", yes.clone())],
+                vec![
+                    ana.clone(),
+                    app.clone(),
+                    grown.clone(),
+                    ("owner", yes.clone()),
+                ],
                 house,
             ]
             .concat();
@@ -135,7 +174,7 @@ mod tests {
         }
         // Nor is a device that is no one's, or a service.
         assert_eq!(of(&[]), Err(Code::NoPerson));
-        assert_eq!(of(&[home.clone(), grown.clone()]), Err(Code::NoPerson));
+        assert_eq!(of(&[app, home.clone(), grown.clone()]), Err(Code::NoPerson));
         assert_eq!(
             of(&[
                 ("service", Value::Text("setup".into())),
@@ -145,5 +184,12 @@ mod tests {
             ]),
             Err(Code::NoPerson)
         );
+    }
+
+    #[test]
+    fn a_method_no_one_has_sorted_is_taken_to_change_something() {
+        assert!(!is_change("list"));
+        assert!(is_change("move"));
+        assert!(is_change("a method of tomorrow"));
     }
 }

@@ -6,7 +6,7 @@
 //! someone who is not of the household, is refused with [`Code::NoPerson`].
 //! A place the person may not read is [`Code::NotFound`], as one that does
 //! not exist is; one they may read and not change refuses a change with
-//! [`Code::ReadOnly`].
+//! [`Code::ReadOnly`], and so does a device that is only for looking.
 //!
 //! Every call on the disk runs off the async threads.
 
@@ -26,7 +26,7 @@ use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
-use crate::asker::Asker;
+use crate::asker::{self, Asker};
 use crate::config::{Config, Folder, PlaceRule};
 use crate::fs::{self, Place};
 
@@ -62,13 +62,6 @@ pub struct Drive {
     own: Mutex<BTreeMap<(usize, String), Own>>,
 }
 
-/// What a request may do in a place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Need {
-    Read,
-    Write,
-}
-
 impl Drive {
     /// The drive for `config`, its shared places' folders opened and
     /// checked.
@@ -94,9 +87,8 @@ impl Drive {
         })
     }
 
-    /// The place `name`, for the caller, if they may do what `need` says
-    /// in it.
-    async fn place(&self, caller: &Caller, name: &str, need: Need) -> Result<Arc<Place>, Fault> {
+    /// The place `name`, for the caller, if they may use `method` in it.
+    async fn place(&self, caller: &Caller, name: &str, method: &str) -> Result<Arc<Place>, Fault> {
         let asker = Asker::of(caller)?;
         let not_found = || Fault::new(Code::NotFound, format!("no place {name:?} here"));
         let (i, rule) = self
@@ -110,10 +102,18 @@ impl Drive {
             return Err(not_found());
         }
         let person = asker.person().to_owned();
-        if need == Need::Write && !rule.may_write(&asker) {
+        let changes = asker::is_change(method);
+        // Only those who may change a place see what was taken from it.
+        if (changes || method == drive::TRASH) && !rule.may_write(&asker) {
             return Err(Fault::new(
                 Code::ReadOnly,
                 format!("{person} may read {name:?} and not change it"),
+            ));
+        }
+        if changes && !asker.changes() {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                "this device was paired to look and not to change anything",
             ));
         }
         match (&self.shared[i], &rule.folder) {
@@ -167,61 +167,60 @@ impl Drive {
                 place: p.name.clone(),
                 name: p.name.clone(),
                 kind: p.kind,
-                write: p.may_write(&asker),
+                write: asker.changes() && p.may_write(&asker),
             })
             .collect())
     }
 
     /// One page of a folder's entries.
     pub async fn list(&self, caller: &Caller, args: ListArgs) -> Result<EntryPage, Fault> {
-        let place = self.place(caller, &args.place, Need::Read).await?;
+        let place = self.place(caller, &args.place, drive::LIST).await?;
         let limit = drive::limit(args.limit);
         blocking(move || place.list(&args.dir, args.after.as_deref(), limit)).await
     }
 
     /// One entry.
     pub async fn stat(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
-        let place = self.place(caller, &args.place, Need::Read).await?;
+        let place = self.place(caller, &args.place, drive::STAT).await?;
         blocking(move || place.stat(&args.path)).await
     }
 
     /// Makes a folder.
     pub async fn mkdir(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::MKDIR).await?;
         blocking(move || place.mkdir(&args.path)).await
     }
 
     /// Moves or renames, within a place.
     pub async fn rename(&self, caller: &Caller, args: MoveArgs) -> Result<Entry, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::MOVE).await?;
         blocking(move || place.rename(&args.from, &args.to, &args.tag)).await
     }
 
     /// Moves to the trash.
     pub async fn remove(&self, caller: &Caller, args: RemoveArgs) -> Result<Removed, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::REMOVE).await?;
         blocking(move || place.remove(&args.path, &args.tag))
             .await
             .map(|trashed| Removed { trashed })
     }
 
-    /// One page of a place's trash. Only those who may change the place
-    /// see what was taken from it.
+    /// One page of a place's trash.
     pub async fn trash(&self, caller: &Caller, args: TrashArgs) -> Result<TrashPage, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::TRASH).await?;
         let limit = drive::limit(args.limit);
         blocking(move || place.trash(args.after.as_deref(), limit)).await
     }
 
     /// Puts back what was removed.
     pub async fn restore(&self, caller: &Caller, args: RestoreArgs) -> Result<Entry, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::RESTORE).await?;
         blocking(move || place.restore(&args.trashed)).await
     }
 
     /// Opens a file for [`drive::GET`], from `offset`.
     pub async fn get(&self, caller: &Caller, args: GetArgs) -> Result<Get, Fault> {
-        let place = self.place(caller, &args.place, Need::Read).await?;
+        let place = self.place(caller, &args.place, drive::GET).await?;
         let (file, entry) =
             blocking(move || place.open_file(&args.path, args.tag.as_deref())).await?;
         let offset = args.offset.unwrap_or(0);
@@ -242,7 +241,7 @@ impl Drive {
     /// Starts a [`drive::PUT`]: refused now, before any byte, if it could
     /// never be kept.
     pub async fn put(&self, caller: &Caller, args: PutArgs) -> Result<Put, Fault> {
-        let place = self.place(caller, &args.place, Need::Write).await?;
+        let place = self.place(caller, &args.place, drive::PUT).await?;
         if args.size > self.config.max_file {
             return Err(Fault::new(
                 Code::TooLarge,
@@ -512,6 +511,7 @@ mod tests {
             origin: Origin::Peer(NodeKey::generate().public()),
             claims: Value::Map(vec![
                 (Value::Text("person".into()), Value::Text(person.into())),
+                (Value::Text("role".into()), Value::Text("app".into())),
                 (Value::Text("household".into()), Value::Bool(true)),
             ]),
         }
