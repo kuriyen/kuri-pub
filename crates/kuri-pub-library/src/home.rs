@@ -9,8 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_link::{AppError, Caller};
+use kuri_link::{AppError, Caller, Person};
 use kuri_pub::access::{self, Method, MethodKind};
+use kuri_pub::forget::ForgetArgs;
 use kuri_pub::library::{
     AddLibraryArgs, AgeRating, Checked, LibraryFolders, LibraryRule, MAX_FOLDER, MAX_LIBRARY_NAME,
     Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage, SetRulesArgs,
@@ -370,6 +371,14 @@ impl Bridge {
             };
             Fault::new(Code::NotFound, format!("{folder:?} {why}"))
         })
+    }
+
+    /// Drops all the bridge has of someone who no longer has the library, and
+    /// their user in Kavita.
+    pub async fn forget(&self, args: ForgetArgs) -> Result<(), Fault> {
+        let person =
+            Person::new(args.person).map_err(|e| Fault::new(Code::BadName, e.to_string()))?;
+        self.people.forget(person, args.number).await
     }
 
     /// Finds the admin to act as, and makes them if Kavita has none, however

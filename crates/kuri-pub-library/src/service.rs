@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::args::Args;
+use kuri_pub::forget::FORGET;
 use kuri_pub::library::{
     self, Chapter, ChapterArgs, Collection, ContinueArgs, Format, Found, Library, ListItem,
     PageArgs, Paging, Progress, ReadingList, ReadingListArgs, ReadingListPage, SearchArgs, Series,
@@ -1025,6 +1026,7 @@ impl Service for Bridge {
                     reply(self.folders().await)
                 }
                 library::ADD_LIBRARY => reply(self.add_library(args(value)?).await),
+                FORGET => reply(self.forget(args(value)?).await),
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })

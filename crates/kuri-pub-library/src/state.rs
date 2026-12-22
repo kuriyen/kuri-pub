@@ -28,6 +28,9 @@ pub struct Files {
     pub given: PathBuf,
     /// Who reads what ([`crate::rules::Rules`]).
     pub rules: PathBuf,
+    /// By person, the number of the newest change that took the library from
+    /// them.
+    pub forgotten: PathBuf,
 }
 
 impl Files {
@@ -39,6 +42,7 @@ impl Files {
             password: state.join("admin-password"),
             given: state.join("given"),
             rules: state.join("rules"),
+            forgotten: state.join("forgotten"),
         }
     }
 
@@ -51,6 +55,7 @@ impl Files {
             &self.password,
             &self.given,
             &self.rules,
+            &self.forgotten,
         ] {
             config::clear_unfinished(file)?;
         }

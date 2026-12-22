@@ -113,6 +113,8 @@ pub struct Fake {
     pub busy_scanning: bool,
     /// Whether it takes an age rating and does not keep it.
     pub drop_rating: bool,
+    /// Whether it deletes no one, and says it did.
+    pub drop_delete: bool,
     /// The next request at this path is held back.
     pub hold: Option<(&'static str, Arc<Hold>)>,
     /// The `Pagination` header of the answer it is giving.
@@ -137,7 +139,7 @@ pub struct Fake {
     pub breaks_after: Option<&'static str>,
     broken: bool,
     /// Whether it leaves the email out of what it tells a user of
-    /// themselves.
+    /// themselves, and an admin of all of them.
     pub hide_email: bool,
     /// Libraries it no longer has.
     pub gone: Vec<i64>,
@@ -508,12 +510,16 @@ fn answer(
                         .filter(|shelf| u.libraries.contains(&shelf.id))
                         .map(shelf_said)
                         .collect();
-                    serde_json::json!({
+                    let mut said = serde_json::json!({
                         "id": u.id, "username": n, "email": email,
                         "isPending": !u.confirmed, "roles": u.roles,
                         "libraries": libraries, "identityProvider": 0,
                         "ageRestriction": { "ageRating": u.age.0, "includeUnknowns": u.age.1 },
-                    })
+                    });
+                    if fake.hide_email {
+                        said.as_object_mut().unwrap().remove("email");
+                    }
+                    said
                 })
                 .collect();
             ok(serde_json::Value::Array(list))
@@ -637,6 +643,9 @@ fn answer(
         }
         ("DELETE", "/api/Users/delete-user") if who == "admin" => {
             let named = q.get("username");
+            if fake.drop_delete {
+                return ("200 OK", Vec::new());
+            }
             match named.and_then(|n| fake.users.remove(n)) {
                 Some(_) => ("200 OK", Vec::new()),
                 None => bad,

@@ -1,5 +1,5 @@
-//! The bridge making persons in a real Kavita, not the tests' own, and
-//! keeping them in step; and what is asked of it for the home.
+//! The bridge making persons in a real Kavita, not the tests' own, keeping
+//! them in step and forgetting them; and what owners and setup ask of it.
 //!
 //! Runs only when `KURI_PUB_REAL_KAVITA` names a Kavita made for the test
 //! and `KURI_PUB_REAL_KAVITA_ADMIN` a file holding one of its admins' keys;
@@ -17,6 +17,7 @@ use std::path::Path;
 
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
+use kuri_pub::forget::ForgetArgs;
 use kuri_pub::library::{
     AddLibraryArgs, Needed, Paging, RateArgs, Readers, SeriesArgs, SetReaders, SetRulesArgs,
     WantArgs, WantedArgs,
@@ -166,6 +167,7 @@ async fn a_real_kavita() {
     a_name_kavita_has_is_refused(&r).await;
     an_adult_and_a_minor_are_given_what_the_rules_say(&r).await;
     a_reader_follows_the_household_and_the_rules(&r).await;
+    whoever_is_forgotten_is_gone(&r).await;
     a_series_is_rated_for_good(&r).await;
     a_folder_is_made_a_library(&r).await;
 }
@@ -326,6 +328,34 @@ async fn a_key_that_cannot_be_kept_takes_the_user_away(r: &Real) {
             .any(|(u, e)| *u == name || *e == kavita::marker(&name)),
         "{name} confirmed, then deleted"
     );
+}
+
+async fn whoever_is_forgotten_is_gone(r: &Real) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = files(r, dir.path());
+    let name = fresh("fay");
+    let forget = |number| ForgetArgs {
+        person: name.clone(),
+        number,
+    };
+    let there = async || {
+        let mark = kavita::marker(&name);
+        users(r).await.iter().any(|(_, email)| *email == mark)
+    };
+    let b = start(&r.at, dir.path(), &files);
+    b.libraries(&caller(&name)).await.unwrap();
+    assert!(there().await);
+    b.forget(forget(1)).await.unwrap();
+    assert!(!there().await);
+    // Given it back, they are made again, and the change from before drops
+    // no one, also after a restart.
+    b.libraries(&caller(&name)).await.unwrap();
+    let b = start(&r.at, dir.path(), &files);
+    b.forget(forget(1)).await.unwrap();
+    assert!(there().await);
+    assert_eq!(b.libraries(&caller(&name)).await.unwrap().len(), 1);
+    b.forget(forget(2)).await.unwrap();
+    assert!(!there().await);
 }
 
 async fn a_series_is_rated_for_good(r: &Real) {

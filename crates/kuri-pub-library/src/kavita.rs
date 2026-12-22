@@ -164,6 +164,11 @@ pub enum MakeError {
     /// bridge never takes over a user it did not make: it may be someone
     /// else's, or an admin.
     Taken,
+    /// Kavita has the user the bridge made for this person before, confirmed,
+    /// and the bridge has no key of theirs: it stopped just then, or its state
+    /// was lost. They may have been read as since, by another bridge, so they
+    /// are not taken over either.
+    Left,
     /// A library the person is to be given is not in Kavita by that name.
     /// Nothing was made: a person is never given less than they are meant
     /// to without anyone being told.
@@ -177,6 +182,9 @@ impl fmt::Display for MakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MakeError::Taken => f.write_str("the library's server already has a user by this name"),
+            MakeError::Left => {
+                f.write_str("the library's server has the user made for this person before")
+            }
             MakeError::NoLibrary(name) => {
                 write!(f, "the library's server has no library named {name:?}")
             }
@@ -218,6 +226,9 @@ pub const UNRATED: [i32; 2] = [0, 1];
 #[serde(rename_all = "camelCase")]
 struct Member {
     username: Option<String>,
+    // By it the bridge knows its own, so a list that leaves it out is an error,
+    // and not one of users who are all someone else's.
+    #[serde(deserialize_with = "Option::deserialize")]
     email: Option<String>,
     // The rest is needed only to change a user.
     id: Option<i64>,
@@ -662,6 +673,35 @@ impl Kavita {
         Err(Error::Unexpected("it did not keep an age rating".into()))
     }
 
+    /// Deletes the user the bridge made for `name`, confirmed or not and
+    /// whatever they are called now, with all Kavita keeps of them. Whether
+    /// there was one.
+    pub async fn remove_user(&self, admin: &Session, name: &str) -> Result<bool, Error> {
+        let mark = marker(name);
+        let mut failed = None;
+        for told in [false, true] {
+            let mut users: Vec<Member> = self
+                .get(admin, "Users", &[("includePending", "true".into())])
+                .await?;
+            users.retain(|u| {
+                let email = u.email.as_deref();
+                email.is_some_and(|e| e.eq_ignore_ascii_case(&mark))
+            });
+            if users.is_empty() {
+                return Ok(told);
+            }
+            if told {
+                break;
+            }
+            for user in users {
+                if let Err(e) = self.delete_member(admin, user).await {
+                    failed = Some(e);
+                }
+            }
+        }
+        Err(failed.unwrap_or_else(|| Error::Unexpected("it did not delete a user".into())))
+    }
+
     /// The ids of the libraries named, as `admin` (an admin's session)
     /// sees them, in the order named; or the first name Kavita has no
     /// library by.
@@ -697,8 +737,8 @@ impl Kavita {
     /// knows a user as one it made. It deletes no other user, and of its
     /// own only one still invited and never confirmed, or the one this
     /// call confirmed. One it made and confirmed before may hold a person's
-    /// progress, or be read through another bridge, so it is
-    /// [`MakeError::Taken`], as any other user is.
+    /// progress, or be read through another bridge, so it stays, and is
+    /// [`MakeError::Left`]; any other user is [`MakeError::Taken`].
     pub async fn make_user(
         &self,
         admin: &Session,
@@ -715,10 +755,9 @@ impl Kavita {
                 self.delete_member(admin, member)
                     .await
                     .map_err(MakeError::Failed)?;
-            } else if is(&member.username, name)
-                || is(&member.email, name)
-                || is(&member.email, &mark)
-            {
+            } else if is(&member.email, &mark) {
+                return Err(MakeError::Left);
+            } else if is(&member.username, name) || is(&member.email, name) {
                 return Err(MakeError::Taken);
             }
         }

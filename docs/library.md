@@ -92,7 +92,7 @@ show the home's whole library, not what the owner themselves may read:
 | `check` | none | `{ready, server?, needs?}`: whether the library answers and is set up |
 | `folders` | none | `[{id, name, folders, elsewhere?}]`: every library there is, with its folders |
 | `add_library` | `{name, folder}` | `{id, name, folders, elsewhere?}`: the library it made of that folder, for adults to read until an owner says otherwise |
-| `forget` | `{person, number}` | nothing: the person no longer has the library |
+| `forget` | `{person, number}` | nothing: the person no longer has the library ([below](#someone-who-no-longer-has-it)) |
 
 - `ready` says that the library answers its readers; `server` is Kavita's
   version, there when Kavita answers and says it. `needs` is what is in the
@@ -186,7 +186,13 @@ their device, as above.
   deletes no user it did not make, and to make one it deletes none it
   confirmed: that one may hold
   the person's progress, or be read through another bridge, so it is taken
-  as any other name Kavita has, and so is one an admin renamed. An
+  as any other name Kavita has, and so is one an admin renamed. (It deletes
+  that one too when the person [no longer has the
+  library](#someone-who-no-longer-has-it).) So if the bridge was stopped after
+  it confirmed someone and before it kept their key, or its state was lost,
+  they are refused with `no_person` until an owner takes the library from them
+  and gives it back, which makes them anew, or until their key is put into
+  `persons` by hand, which keeps their progress. An
   invitation Kavita refuses takes nothing away. One person is made at a
   time, and to the end, even if the device that asked has gone. Give one
   bridge per Kavita the admin key: two making persons at once could still
@@ -310,6 +316,35 @@ bridge closes its state to everyone else (0700), and starts only if each of
 them is its own user's and no one else may open it (0600). It never
 writes one to a log, an error or a reply, and no device ever holds a Kavita
 key, token or password.
+
+### Someone who no longer has it
+
+`forget` drops a person: setup asks for it when they leave the household, or
+when the library is taken back from them (setup.md, "The household").
+
+- Their key goes from `persons`, and what the bridge knows of them from
+  `given`. Then their user is deleted in Kavita, with their progress, their
+  lists and their bookmarks, and Kavita is asked whether they are gone. It is
+  the user with the bridge's email for that person, whatever they are called
+  now, and confirmed or not: here a user someone confirmed goes too, since an
+  owner asked.
+- **`number`** is the household's change that took the library from them. The
+  bridge keeps the newest it has done for each person, in `forgotten`, for
+  good, and answers that number or an earlier one without doing anything. So
+  setup may ask again when it did not hear the answer, and a person who was
+  given the library back since is not dropped by a change from before that.
+- It answers when all of it is done and written down. Whatever stops it in
+  between, the person's key is gone first, so no one is answered as them; and
+  asked again, it goes on.
+- A request of theirs that is under way at that moment is refused with
+  `no_person`, and makes no user after it, wherever it is. One that comes
+  later is the gateway's word that they have the library again, and is
+  answered as someone new's: so setup takes the library from their devices
+  first.
+- A user made by hand is an admin's to keep. The bridge drops the key it had,
+  and leaves the user in Kavita.
+- With no admin the bridge cannot delete a user it made. It drops nothing
+  then, and says `not_ready`.
 
 ### Moving over an installation from before
 
@@ -519,6 +554,7 @@ closes to everyone else:
 | `persons` | each person's Kavita key |
 | `rules` | who reads what, as an owner said |
 | `given` | what each user the bridge made was last given |
+| `forgotten` | the newest `forget` it has done for each person |
 | `cache` | PDFs and drawn pages: the only one that may go |
 
 The first time, leave a back-end ticket from the gateway there as

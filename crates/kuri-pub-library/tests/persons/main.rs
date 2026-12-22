@@ -4,6 +4,7 @@
 //! the rules say of them does.
 
 mod admin;
+mod forget;
 mod kavita;
 mod owners;
 mod setting_up;
@@ -11,9 +12,10 @@ mod setting_up;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kavita::{Fake, Setup, User, caller, claiming, device, rules, sees};
-use kuri_link::Value;
-use kuri_pub::Code;
+use kavita::{Fake, Setup, User, ask, caller, claiming, device, owner, rules, sees, service};
+use kuri_link::{Service, Value};
+use kuri_pub::access::{self, MethodKind};
+use kuri_pub::{Code, library};
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::{self, Given, Persons};
 use kuri_pub_library::kavita::Kavita;
@@ -294,6 +296,8 @@ async fn a_user_the_bridge_left_invited_is_made_again_and_a_confirmed_one_is_not
     bridge.libraries(&caller("cy")).await.unwrap();
     let e = bridge.libraries(&caller("di")).await.unwrap_err();
     assert_eq!(e.code, Code::NoPerson, "{e}");
+    // What can be done about it, by who can.
+    assert!(e.detail.contains("gives it back"), "{e}");
     assert_eq!(s.users(), ["cy", "di", "kim"]);
     assert_eq!(s.invites().len(), 1);
     assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 1);
@@ -782,4 +786,36 @@ async fn a_record_that_cannot_be_written_does_not_stop_a_reader() {
     let bridge = s.started(gone).unwrap();
     assert_eq!(sees(&bridge, &caller("di")).await.unwrap().len(), 1);
     assert_eq!(sees(&bridge, &caller("di")).await.unwrap().len(), 1);
+}
+
+/// Every method the contract has is answered, by whoever it is for, and
+/// refuses a field it does not know.
+#[tokio::test]
+async fn every_method_of_the_contract_is_answered() {
+    let s = Setup::new().await;
+    let bridge = Arc::new(s.making(Persons::new()));
+    let answered = bridge.method_names();
+    for method in access::LIBRARY {
+        assert!(answered.iter().any(|name| name == method.name));
+        let caller = match method.kind {
+            MethodKind::Owner => owner("ana", "app"),
+            MethodKind::Service => service("setup"),
+            _ => caller("cy"),
+        };
+        let more = Value::Map(vec![("unread".into(), true.into())]);
+        let e = if library::OPENS.contains(&method.name) {
+            let bridge = bridge.clone();
+            let opened = bridge.accept_open(caller, method.name.into(), more).await;
+            opened.err().unwrap().to_string()
+        } else {
+            ask::<Value>(&bridge, &caller, method.name, more)
+                .await
+                .unwrap_err()
+        };
+        assert!(e.starts_with("bad arguments: "), "{}: {e}", method.name);
+        assert!(e.contains("unread"), "{}: {e}", method.name);
+    }
+    assert_eq!(answered.len(), access::LIBRARY.len());
+    let none = ask::<Value>(&bridge, &owner("ana", "app"), "burn", true).await;
+    assert_eq!(none.unwrap_err(), "no such method: burn");
 }

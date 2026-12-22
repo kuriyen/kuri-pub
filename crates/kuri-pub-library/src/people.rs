@@ -14,10 +14,11 @@
 //! the newer word.
 //!
 //! **No answer is of two minds.** What a request is answered is several
-//! things asked of Kavita, one after another, and a user may be changed
-//! between two of them. So a request that is under way when its
+//! things asked of Kavita, one after another, and a user may be changed, or
+//! forgotten, between two of them. So a request that is under way when its
 //! person's user changes is not answered with what it has: it begins again,
-//! and is answered by what is so then ([`People::reading`]).
+//! and is answered by what is so then ([`People::reading`]). One that was
+//! under way when its person was forgotten is refused, and makes no one.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,13 +27,13 @@ use kuri_link::{Caller, Person};
 use kuri_pub::{Code, Fault};
 use tokio::sync::watch;
 
-use crate::admin::Admin;
+use crate::admin::{Admin, NoAdmin};
 use crate::asker::Asker;
 use crate::config::{self, Given, Persons};
 use crate::kavita::{self, Access, GiveError, Kavita, MakeError, Session};
 use crate::rules::Rulebook;
 use crate::service::{fault, storage};
-use crate::state::Files;
+use crate::state::{self, Files};
 
 /// How often a request begins again before it is refused instead.
 pub(crate) const TRIES: u32 = 5;
@@ -51,9 +52,11 @@ pub(crate) struct People {
     sessions: Arc<Mutex<BTreeMap<Person, Arc<Session>>>>,
     /// Whose each person's user is. No entry: not looked at yet.
     users: Arc<Mutex<BTreeMap<Person, User>>>,
+    /// By person, the newest change that took the library from them.
+    forgotten: Arc<Mutex<BTreeMap<Person, u64>>>,
     /// How each person's requests hear of what changes for them.
     places: Arc<Mutex<BTreeMap<Person, Arc<Place>>>>,
-    /// Held while a user is looked at, made or changed.
+    /// Held while a user is looked at, made, changed or forgotten.
     turn: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -74,6 +77,8 @@ struct Now {
     adult: bool,
     /// How often what they may read was about to change.
     changes: u64,
+    /// How often they were forgotten.
+    forgets: u64,
     /// Whether it changes at this moment.
     changing: bool,
 }
@@ -90,7 +95,10 @@ impl Place {
             now.changes += 1;
             now.changing = true;
         });
-        Changing(self)
+        Changing {
+            place: self,
+            forgets: 0,
+        }
     }
 
     /// Tells them that it may have changed.
@@ -101,19 +109,27 @@ impl Place {
 
 /// A change to a person's user under way; over when this goes, however it
 /// went.
-struct Changing<'a>(&'a Place);
+struct Changing<'a> {
+    place: &'a Place,
+    /// 1 if the person is being forgotten.
+    forgets: u64,
+}
 
 impl Drop for Changing<'_> {
     fn drop(&mut self) {
-        self.0.0.send_modify(|now| now.changing = false);
+        self.place.0.send_modify(|now| {
+            now.forgets += self.forgets;
+            now.changing = false;
+        });
     }
 }
 
-/// Someone who asks.
+/// Someone who asks, and how often they had been forgotten when they began to.
 #[derive(Clone)]
 pub(crate) struct Asked {
     person: Person,
     place: Arc<Place>,
+    forgets: u64,
 }
 
 /// A request that is answered as `session`'s user, for as long as what they
@@ -151,6 +167,12 @@ impl People {
             eprintln!("kuri-pub-library: {e}: asking Kavita again what each person was given");
             Given::new()
         });
+        let forgotten: BTreeMap<String, u64> = state::read(&files.forgotten)?.unwrap_or_default();
+        let forgotten = forgotten
+            .into_iter()
+            .map(|(name, number)| Ok((Person::new(name)?, number)))
+            .collect::<Result<_, kuri_link::PersonError>>()
+            .map_err(|e| format!("{}: {e}", files.forgotten.display()))?;
         let admin = Admin::open(kavita.clone(), Some(files.clone()))?;
         let rules = Rulebook::open(files.rules.clone())?;
         let mut people = People::with(kavita, persons, admin, rules);
@@ -159,6 +181,7 @@ impl People {
             .map(|(person, access)| (person, User::Ours(Some(access))))
             .collect();
         people.users = Arc::new(Mutex::new(users));
+        people.forgotten = Arc::new(Mutex::new(forgotten));
         people.files = Some(files);
         Ok(people)
     }
@@ -175,6 +198,7 @@ impl People {
             files: None,
             sessions: Arc::new(Mutex::new(sessions)),
             users: Arc::default(),
+            forgotten: Arc::default(),
             places: Arc::default(),
             turn: Arc::default(),
         }
@@ -222,10 +246,15 @@ impl People {
     pub(crate) fn asked(&self, caller: &Caller) -> Result<Asked, Fault> {
         let asker = Asker::of(caller)?;
         let place = self.place(asker.person());
-        place.0.send_modify(|now| now.adult = asker.adult());
+        let mut forgets = 0;
+        place.0.send_modify(|now| {
+            now.adult = asker.adult();
+            forgets = now.forgets;
+        });
         Ok(Asked {
             person: asker.person().clone(),
             place,
+            forgets,
         })
     }
 
@@ -239,6 +268,7 @@ impl People {
             let mut now = asked.place.0.subscribe();
             let begun = now.wait_for(|now| !now.changing).await;
             let begun = *begun.expect("the sender is in the person's place");
+            asked.still_there()?;
             if let Some(session) = self.in_step(&asked.person, begun.adult) {
                 return Ok(Reading {
                     session,
@@ -282,7 +312,7 @@ impl People {
     /// One at a time, so two first requests make one user.
     async fn step(&self, asked: &Asked) -> Result<(), Fault> {
         let _turn = self.turn.lock().await;
-        let adult = asked.place.0.borrow().adult;
+        let Now { adult, .. } = asked.still_there()?;
         let person = &asked.person;
         if self.in_step(person, adult).is_some() {
             return Ok(());
@@ -375,6 +405,92 @@ impl People {
         Ok(())
     }
 
+    /// Drops all there is of `person`, by the change `number`, unless that
+    /// change or a later one was answered before: they may have been given
+    /// the library back since.
+    pub(crate) async fn forget(&self, person: Person, number: u64) -> Result<(), Fault> {
+        if self.has_forgotten(&person, number) {
+            return Ok(());
+        }
+        // On a task of its own, as a user is made: it goes on to the end.
+        let people = self.clone();
+        tokio::spawn(async move { people.drop_person(&person, number).await })
+            .await
+            .map_err(|e| storage(format!("someone who no longer has the library: {e}")))?
+    }
+
+    fn has_forgotten(&self, person: &Person, number: u64) -> bool {
+        let forgotten = locked(&self.forgotten);
+        forgotten.get(person).is_some_and(|last| *last >= number)
+    }
+
+    /// What the bridge has of them goes first, their key before all, and
+    /// their user in Kavita after it. So wherever this stops, no one is
+    /// answered as them any more, and the number is not there yet: asked
+    /// again, it goes on.
+    async fn drop_person(&self, person: &Person, number: u64) -> Result<(), Fault> {
+        let place = self.place(person);
+        let _turn = self.turn.lock().await;
+        if self.has_forgotten(person, number) {
+            return Ok(());
+        }
+        let admin = self.admin.known();
+        if admin.is_none() && self.may_be_ours(person).await? {
+            return Err(Fault::new(
+                Code::NotReady,
+                format!(
+                    "{person} has a user on the library's server that the library made, and \
+                     it cannot delete them: it does not know an admin there"
+                ),
+            ));
+        }
+        let mut changing = place.changing();
+        changing.forgets = 1;
+        let kept = |e: String| {
+            eprintln!("kuri-pub-library: forgetting {person}: {e}");
+            storage("the library cannot write in its state")
+        };
+        if let Some(files) = &self.files {
+            config::remove_person(&files.persons, person).map_err(kept)?;
+        }
+        locked(&self.sessions).remove(person);
+        self.unsure(person)?;
+        locked(&self.users).remove(person);
+        if let Some(admin) = admin {
+            let removed = self.kavita.remove_user(&admin, person.as_str()).await;
+            if removed.map_err(NoAdmin::from)? {
+                eprintln!("kuri-pub-library: deleted {person}'s user in Kavita");
+            }
+        }
+        let mut forgotten = locked(&self.forgotten).clone();
+        forgotten.insert(person.clone(), number);
+        if let Some(files) = &self.files {
+            let by_name: BTreeMap<&str, u64> =
+                forgotten.iter().map(|(p, n)| (p.as_str(), *n)).collect();
+            state::write(&files.forgotten, &by_name).map_err(kept)?;
+        }
+        *locked(&self.forgotten) = forgotten;
+        Ok(())
+    }
+
+    /// Whether Kavita may have a user the bridge made for `person`, as far as
+    /// can be told without an admin.
+    async fn may_be_ours(&self, person: &Person) -> Result<bool, Fault> {
+        if matches!(locked(&self.users).get(person), Some(User::Ours(_))) {
+            return Ok(true);
+        }
+        let session = locked(&self.sessions).get(person).cloned();
+        let Some(session) = session else {
+            return Ok(false);
+        };
+        match self.kavita.email(&session).await {
+            Ok(email) => Ok(is_marker(&email, person)),
+            // Their key is no good, and says nothing of whose it was.
+            Err(kavita::Error::Refused) => Ok(true),
+            Err(e) => Err(fault(e)),
+        }
+    }
+
     /// Forgets what `person` was given, in the record first, before it is
     /// changed. So whatever comes of the change, and wherever the bridge
     /// stops in it, nothing says a user was given what they may no longer
@@ -427,6 +543,20 @@ impl People {
 }
 
 impl Asked {
+    /// What is so of the person now. Refuses a request that began before they
+    /// were forgotten: what it asked for was theirs then. One made since is
+    /// another's word, that they have the library again.
+    fn still_there(&self) -> Result<Now, Fault> {
+        let now = *self.place.0.borrow();
+        if now.forgets == self.forgets {
+            return Ok(now);
+        }
+        Err(Fault::new(
+            Code::NoPerson,
+            format!("{} no longer has the library", self.person),
+        ))
+    }
+
     /// What it is told if it began again too often.
     pub(crate) fn unsettled(&self) -> Fault {
         storage(format!(
@@ -474,6 +604,11 @@ fn not_made(person: &Person, e: MakeError) -> Fault {
         MakeError::Taken => {
             "its server already has a user by that name: that user's key goes into the \
              bridge's persons by hand"
+                .to_owned()
+        }
+        MakeError::Left => {
+            "its server has the user it made for them before, without a key to them: when an \
+             owner takes the library from them and gives it back, they are made anew"
                 .to_owned()
         }
         MakeError::NoLibrary(name) => format!(

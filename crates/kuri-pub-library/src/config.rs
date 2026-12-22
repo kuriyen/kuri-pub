@@ -301,6 +301,29 @@ pub fn check_state(path: &Path) -> Result<(), String> {
     check_private(path.parent().unwrap_or(Path::new(".")))
 }
 
+/// Takes `person` out of the persons file at `path`, for good once this
+/// returns, and leaves everyone else's line as it is. Whether they were in
+/// it.
+pub fn remove_person(path: &Path, person: &Person) -> Result<bool, String> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let text = read_private(path)?;
+    let theirs = |line: &&str| {
+        let line = line.split('#').next().unwrap_or("");
+        line.split_whitespace().next() == Some(person.as_str())
+    };
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|line| !theirs(line))
+        .collect();
+    if kept == text {
+        return Ok(false);
+    }
+    keep(path, &kept)?;
+    Ok(true)
+}
+
 /// Adds `person` with `key` to the persons file at `path`, made if it is
 /// not there. An error never shows the key.
 pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), String> {
@@ -694,6 +717,25 @@ mod tests {
         std::fs::write(&word, "SECRET").unwrap();
         let e = read_password(&word).unwrap_err();
         assert!(!e.contains("SECRET"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_person_taken_out_leaves_everyone_else_as_they_are() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("persons");
+        let person = |name: &str| Person::new(name).unwrap();
+        assert!(!remove_person(&path, &person("bo")).unwrap());
+        let text = "# who\nbob KEY-1\n  bo  KEY-2 # his\n# bo was here\nana KEY-3";
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(remove_person(&path, &person("bo")).unwrap());
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(left, "# who\nbob KEY-1\n# bo was here\nana KEY-3");
+        assert!(!remove_person(&path, &person("bo")).unwrap());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[cfg(unix)]
