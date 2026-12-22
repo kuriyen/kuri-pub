@@ -325,6 +325,7 @@ M = [
  ("follow: nothing moved, nothing done", "follow.rs", "        if previous.as_deref() == Some(hex.as_str()) {", "        if false {", 4),
  ("follow: not someone's directory", "follow.rs", "            Ok(m) if !m.file_type().is_symlink() => {", "            Ok(m) if false && !m.file_type().is_symlink() => {", 4),
  ("follow: a wrong part is fetched again", "follow.rs", "                Err(f) if f.code == Code::DigestMismatch => {", "                Err(f) if false && f.code == Code::DigestMismatch => {", 4),
+ ("follow: an unchanged file is not fetched", "follow.rs", "                && !to.exists()\n", "                && false\n", 4),
  ("follow: the one before is kept", "follow.rs", "            if name == keep || Some(&*name) == before {", "            if name == keep {", 4),
  ("follow: the others go", "follow.rs", "            let _ = fs::remove_dir_all(entry.path());", "            let _ = entry;", 4),
  ("follow: a list is refused", "follow.rs", "        if m.files().is_empty() {", "        if false {", 4),

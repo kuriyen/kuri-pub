@@ -133,8 +133,9 @@ impl Follow {
         let versions = self.versions();
         let dir = versions.join(&hex);
         if !dir.is_dir() {
-            self.fetch(client, &m, &versions.join(format!("{hex}.part")))
-                .await?;
+            let before = previous.as_ref().map(|hex| versions.join(hex));
+            let part = versions.join(format!("{hex}.part"));
+            self.fetch(client, &m, &part, before.as_deref()).await?;
             fs::rename(versions.join(format!("{hex}.part")), &dir).map_err(storage)?;
         }
         let next = with_suffix(&self.root, ".next");
@@ -151,13 +152,30 @@ impl Follow {
     /// Fetches every file of `m` into `part`. A part left by a fetch that
     /// stopped is carried on from what it holds; a file in it that turns
     /// out wrong is fetched again from its start.
-    async fn fetch(&self, client: &Pub, m: &Manifest, part: &Path) -> Result<(), Fault> {
+    ///
+    /// A new version leaves most files as they were, so one that `before`,
+    /// the version being served, seems to hold is copied from there, and
+    /// checked against its digest like any other.
+    async fn fetch(
+        &self,
+        client: &Pub,
+        m: &Manifest,
+        part: &Path,
+        before: Option<&Path>,
+    ) -> Result<(), Fault> {
         for file in m.files() {
             // The manifest's paths are checked: relative, `/`-separated,
             // no `.` or `..` (contract.md §2).
             let to = part.join(&file.path);
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent).map_err(storage)?;
+            }
+            if let Some(held) = before.map(|dir| dir.join(&file.path))
+                && fs::metadata(&held).is_ok_and(|now| now.len() == file.size)
+                && !to.exists()
+            {
+                // One copied in part is carried on like any other.
+                let _ = fs::copy(&held, &to);
             }
             match client.fetch(&file.digest, file.size, &to).await {
                 Err(f) if f.code == Code::DigestMismatch => {

@@ -225,6 +225,50 @@ async fn a_part_left_behind_is_carried_on_and_mended() {
     assert_eq!(f.kept(), [m.digest().hex()]);
 }
 
+/// A new version leaves most files as they were, and those come from the
+/// version being served: the depot does not even hold this one any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_left_as_it_was_is_not_fetched_again() {
+    let f = fixture();
+    f.release("1.0").await;
+    f.follow.once(&f.client).await.unwrap().unwrap();
+    let same = Digest::sha256(b"main(\"1.0\");\n");
+    let index = b"<p>1.1</p>\n";
+    let i = f.put(index).await;
+    let two = ManifestBuilder::new(
+        &f.follow.kind,
+        &f.follow.name,
+        &Version::new("1.1").unwrap(),
+    )
+    .file("index.html", &i, index.len() as u64)
+    .file("assets/main.js", &same, 13)
+    .origin(&Origin::Upload)
+    .build()
+    .unwrap();
+    f.client.publish(&two).await.unwrap();
+    f.client
+        .set_channel(&two, &f.follow.channel, None)
+        .await
+        .unwrap();
+    let gone = walk(&f.dir.path().join("depot"))
+        .into_iter()
+        .find(|path| path.to_string_lossy().ends_with(&same.hex()[2..]));
+    fs::remove_file(gone.expect("the depot keeps each blob by its digest")).unwrap();
+    f.follow.once(&f.client).await.unwrap().unwrap();
+    assert_eq!(f.served("index.html"), "<p>1.1</p>\n");
+    assert_eq!(f.served("assets/main.js"), "main(\"1.0\");\n");
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    entries
+        .flat_map(|path| match path.is_dir() {
+            true => walk(&path),
+            false => vec![path],
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_is_not_served() {
     let f = fixture();
