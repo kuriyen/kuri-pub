@@ -160,7 +160,8 @@ It asks what only a person can answer:
    - The page's address at home.
    - Whether it is reached from outside as well. If it is, the domain:
      - the installer gets its certificates itself;
-     - the relay answers there;
+     - the relay answers there, served by the gateway itself ("The
+       relay", below);
      - the preview page and the setup page each have their own address
        under it.
    - At home the setup page has its own address as well.
@@ -786,6 +787,28 @@ several paths (`drive.md`, "How folders are told apart"):
   place added while setup is adding a library folder cannot slip between
   `meets_place` and `library_folders`: `library_folders` checks again,
   and refuses a folder that a place now meets.
+
+## The relay
+
+**The gateway serves the relay itself**, with `--serve-relay`, behind a TLS
+proxy, which the pages need. The installer starts it so, and never beside a
+relay of another kind.
+
+Setup binds every page it pairs to that page's origin, and a relay carries
+such a key only if it sees each connection's `Origin`. The gateway's own
+does. A separate `iroh-relay` that asks the gateway with `--relay-access`
+does not pass the origin on, and the gateway has it carry no such key. In
+that home the native app works and no page ever connects.
+
+So the installer checks it before it says the home is ready, from where a
+browser would come. It asks for a ticket for the setup page, whose temporary
+key is bound to the page's origin as the page itself will be, and connects
+with that key to the relay's public address:
+- with the setup page's `Origin`, the relay must carry it;
+- with another, it must not.
+
+Then it withdraws the ticket. If the first is refused, it says that the
+relay is not the gateway's own, and stops.
 
 ## The page, the relay and the follower
 
