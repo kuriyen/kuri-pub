@@ -686,9 +686,17 @@ async fn a_caller_that_gives_up_does_not_leave_a_person_half_made() {
     )
     .await;
     assert!(gave_up.is_err());
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(s.users(), ["cy", "kim"], "made to the end");
-    assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 1);
+    // Made to the end all the same, which is when their key is kept: waited
+    // for, since a busy machine takes its time.
+    let kept = || s.persons().exists() && config::read_persons(&s.persons()).unwrap().len() == 1;
+    for _ in 0..3000 {
+        if kept() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(kept(), "not made to the end in 30 seconds");
+    assert_eq!(s.users(), ["cy", "kim"]);
     bridge.libraries(&caller("cy")).await.unwrap();
     assert_eq!(s.invites().len(), 1);
 }
