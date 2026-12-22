@@ -12,17 +12,37 @@ use kuri_pub_drive::config::Config;
 use kuri_pub_drive::service::Drive;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// A caller the gateway says is `person`'s, or no one's.
-fn caller(person: Option<&str>) -> Caller {
+/// A caller of whom the gateway says `claims`.
+fn claiming(claims: &[(&str, Value)]) -> Caller {
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
-        claims: match person {
-            Some(name) => Value::Map(vec![(
-                Value::Text("person".into()),
-                Value::Text(name.into()),
-            )]),
-            None => Value::Null,
-        },
+        claims: Value::Map(
+            claims
+                .iter()
+                .map(|(k, v)| (Value::Text((*k).into()), v.clone()))
+                .collect(),
+        ),
+    }
+}
+
+/// `person`'s device, as the gateway says it: whether they are of the
+/// household, and whether they are under age.
+fn device(person: &str, household: bool, minor: bool) -> Caller {
+    claiming(&[
+        ("person", Value::Text(person.into())),
+        ("role", Value::Text("app".into())),
+        ("household", Value::Bool(household)),
+        ("minor", Value::Bool(minor)),
+        ("owner", Value::Bool(false)),
+    ])
+}
+
+/// A caller the gateway says is `person`'s, or no one's. In this household
+/// ana is the adult; everyone else is under age.
+fn caller(person: Option<&str>) -> Caller {
+    match person {
+        Some(name) => device(name, true, name != "ana"),
+        None => claiming(&[("role", Value::Text("preview".into()))]),
     }
 }
 
@@ -32,7 +52,7 @@ struct Setup {
 }
 
 /// A drive with each person's own folder, a family folder everyone reads
-/// and ana and bo change, and films only adults read. Ana is the adult.
+/// and ana and bo change, and films only adults read.
 fn setup() -> Setup {
     let root = tempfile::tempdir().unwrap();
     for dir in ["home", "family", "films", "books"] {
@@ -43,7 +63,6 @@ fn setup() -> Setup {
     let config = Config::parse(&format!(
         r#"
         state = "{r}/state"
-        adults = ["ana"]
         library = ["{r}/books"]
         max_file_gib = 1
 
@@ -79,14 +98,19 @@ async fn call<T: serde::de::DeserializeOwned>(
     method: &str,
     args: impl serde::Serialize,
 ) -> Result<T, String> {
+    call_as(s, caller(who), method, args).await
+}
+
+async fn call_as<T: serde::de::DeserializeOwned>(
+    s: &Setup,
+    who: Caller,
+    method: &str,
+    args: impl serde::Serialize,
+) -> Result<T, String> {
     match s
         .drive
         .clone()
-        .call(
-            caller(who),
-            method.into(),
-            kuri_link::to_value(&args).unwrap(),
-        )
+        .call(who, method.into(), kuri_link::to_value(&args).unwrap())
         .await
     {
         Ok(value) => Ok(kuri_link::from_value(value).unwrap()),
@@ -153,6 +177,67 @@ fn path(place: &str, path: &str) -> PathArgs {
     }
 }
 
+/// Asks `method` of `place` as `who`, with arguments that would do for a
+/// file `plan.txt` there; the fault it is refused with, if it is.
+async fn refusal(s: &Setup, who: Caller, method: &str, place: &str) -> Option<String> {
+    let (place, tag) = (place.to_owned(), "a tag".to_owned());
+    let at = "plan.txt".to_owned();
+    let args = match method {
+        drive::PLACES => kuri_link::to_value(&()),
+        drive::LIST => kuri_link::to_value(&list(&place, "")),
+        drive::STAT | drive::MKDIR => kuri_link::to_value(&path(&place, &at)),
+        drive::GET => kuri_link::to_value(&GetArgs {
+            place,
+            path: at,
+            offset: None,
+            tag: None,
+        }),
+        drive::PUT => kuri_link::to_value(&PutArgs {
+            place,
+            path: at,
+            size: 1,
+            replace: None,
+        }),
+        drive::MOVE => kuri_link::to_value(&MoveArgs {
+            place,
+            from: at,
+            to: "other.txt".into(),
+            tag,
+        }),
+        drive::REMOVE => kuri_link::to_value(&RemoveArgs {
+            place,
+            path: at,
+            tag,
+        }),
+        drive::TRASH => kuri_link::to_value(&TrashArgs {
+            place,
+            after: None,
+            limit: None,
+        }),
+        drive::RESTORE => kuri_link::to_value(&RestoreArgs {
+            place,
+            trashed: "00000000000000000001-x".into(),
+        }),
+        other => panic!("{other} is not a method of the drive"),
+    }
+    .unwrap();
+    let answer = if drive::OPENS.contains(&method) {
+        let opened = s.drive.clone().accept_open(who, method.into(), args).await;
+        opened.map(drop)
+    } else {
+        s.drive
+            .clone()
+            .call(who, method.into(), args)
+            .await
+            .map(drop)
+    };
+    match answer {
+        Ok(()) => None,
+        Err(AppError::Failed(detail)) => Some(detail),
+        Err(e) => panic!("{method}: {e}"),
+    }
+}
+
 async fn put(s: &Setup, who: &str, place: &str, at: &str, bytes: &[u8]) -> Result<Entry, String> {
     let args = PutArgs {
         place: place.into(),
@@ -176,6 +261,56 @@ async fn a_device_paired_for_no_one_gets_nothing() {
         .await
         .unwrap_err();
     assert_eq!(code(&e), "no_person");
+}
+
+/// Who is an adult is one list, the household's, and the drive reads it anew
+/// on each request.
+#[tokio::test]
+async fn who_is_an_adult_is_what_the_household_says_now() {
+    let s = setup();
+    let films = |who: Caller| {
+        let s = &s;
+        async move {
+            let places: Vec<Place> = call_as(s, who, drive::PLACES, ()).await.unwrap();
+            places.iter().any(|p| p.place == "Films")
+        }
+    };
+    let bo = |minor| device("bo", true, minor);
+    assert!(!films(bo(true)).await);
+    assert!(films(bo(false)).await, "bo has come of age");
+    assert_eq!(refusal(&s, bo(false), drive::LIST, "Films").await, None);
+    assert!(!films(bo(true)).await, "the owner said otherwise again");
+    let e = refusal(&s, bo(true), drive::LIST, "Films").await.unwrap();
+    assert_eq!(code(&e), "not_found");
+    // Of the household, and nothing said of their age: under age.
+    let unsaid = claiming(&[
+        ("person", Value::Text("bo".into())),
+        ("role", Value::Text("app".into())),
+        ("household", Value::Bool(true)),
+    ]);
+    assert!(!films(unsaid).await);
+}
+
+/// A name in a place's list is no way in by itself: what counts is that the
+/// household has the person still.
+#[tokio::test]
+async fn a_person_removed_from_the_household_gets_nothing() {
+    let s = setup();
+    put(&s, "bo", "Family", "plan.txt", b"plan").await.unwrap();
+    // Bo is on Family's list, and was given a folder of his own.
+    let gone = || device("bo", false, false);
+    for method in drive::CALLS.iter().chain(&drive::OPENS) {
+        for place in ["Family", "Mine", "Films"] {
+            let e = refusal(&s, gone(), method, place).await;
+            assert_eq!(code(&e.expect(method)), "no_person", "{method} {place}");
+        }
+    }
+    // A stranger is not given a folder by asking.
+    let e = refusal(&s, device("eve", false, false), drive::LIST, "Mine").await;
+    assert_eq!(code(&e.unwrap()), "no_person");
+    assert!(!s.root.path().join("home/eve").exists());
+    // The files stay.
+    assert!(s.root.path().join("family/plan.txt").exists());
 }
 
 #[tokio::test]

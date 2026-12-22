@@ -1,10 +1,11 @@
 //! The drive as the Kuri Link app `pub-drive` (docs/drive.md).
 //!
-//! **Who.** The caller's person is what the gateway says in the claims of
-//! the request, and nothing else: a name in the arguments is never read. A
-//! device paired for no one is refused with [`Code::NoPerson`]. A place the
-//! person may not read is [`Code::NotFound`], as one that does not exist
-//! is; one they may read and not change refuses a change with
+//! **Who.** The caller's person, and whether they are an adult, is what the
+//! gateway says in the claims of the request, and nothing else ([`Asker`]):
+//! a name in the arguments is never read. A device paired for no one, or for
+//! someone who is not of the household, is refused with [`Code::NoPerson`].
+//! A place the person may not read is [`Code::NotFound`], as one that does
+//! not exist is; one they may read and not change refuses a change with
 //! [`Code::ReadOnly`].
 //!
 //! Every call on the disk runs off the async threads.
@@ -25,6 +26,7 @@ use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
+use crate::asker::Asker;
 use crate::config::{Config, Folder, PlaceRule};
 use crate::fs::{self, Place};
 
@@ -92,22 +94,10 @@ impl Drive {
         })
     }
 
-    fn person(caller: &Caller) -> Result<String, Fault> {
-        caller
-            .person()
-            .map(|p| p.as_str().to_owned())
-            .ok_or_else(|| {
-                Fault::new(
-                    Code::NoPerson,
-                    "this device is no one's: pair it for a person to use the drive",
-                )
-            })
-    }
-
     /// The place `name`, for the caller, if they may do what `need` says
     /// in it.
     async fn place(&self, caller: &Caller, name: &str, need: Need) -> Result<Arc<Place>, Fault> {
-        let person = Drive::person(caller)?;
+        let asker = Asker::of(caller)?;
         let not_found = || Fault::new(Code::NotFound, format!("no place {name:?} here"));
         let (i, rule) = self
             .config
@@ -116,10 +106,11 @@ impl Drive {
             .enumerate()
             .find(|(_, p)| p.name == name)
             .ok_or_else(not_found)?;
-        if !self.config.may_read(rule, &person) {
+        if !rule.may_read(&asker) {
             return Err(not_found());
         }
-        if need == Need::Write && !self.config.may_write(rule, &person) {
+        let person = asker.person().to_owned();
+        if need == Need::Write && !rule.may_write(&asker) {
             return Err(Fault::new(
                 Code::ReadOnly,
                 format!("{person} may read {name:?} and not change it"),
@@ -166,17 +157,17 @@ impl Drive {
 
     /// The places the caller may read.
     pub fn places(&self, caller: &Caller) -> Result<Vec<PlaceInfo>, Fault> {
-        let person = Drive::person(caller)?;
+        let asker = Asker::of(caller)?;
         Ok(self
             .config
             .places
             .iter()
-            .filter(|p| self.config.may_read(p, &person))
+            .filter(|p| p.may_read(&asker))
             .map(|p: &PlaceRule| PlaceInfo {
                 place: p.name.clone(),
                 name: p.name.clone(),
                 kind: p.kind,
-                write: self.config.may_write(p, &person),
+                write: p.may_write(&asker),
             })
             .collect())
     }
@@ -519,10 +510,10 @@ mod tests {
     fn caller(person: &str) -> Caller {
         Caller {
             origin: Origin::Peer(NodeKey::generate().public()),
-            claims: Value::Map(vec![(
-                Value::Text("person".into()),
-                Value::Text(person.into()),
-            )]),
+            claims: Value::Map(vec![
+                (Value::Text("person".into()), Value::Text(person.into())),
+                (Value::Text("household".into()), Value::Bool(true)),
+            ]),
         }
     }
 
@@ -532,7 +523,7 @@ mod tests {
         std::fs::create_dir(root.path().join("home")).unwrap();
         let r = root.path().display();
         let config = Config::parse(&format!(
-            "state = \"{r}/state\"\nadults = []\nlibrary = []\n\
+            "state = \"{r}/state\"\nlibrary = []\n\
              [[place]]\nname = \"Mine\"\npath = \"{r}/home/{{person}}\"\nwrite = \"self\"\n"
         ))
         .unwrap();

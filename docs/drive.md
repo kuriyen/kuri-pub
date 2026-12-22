@@ -31,11 +31,8 @@ folders.
 
 > **Changing:** [setup.md](setup.md#the-drive). Places move out of the config
 > file into the drive's state. An owner's device adds them one at a time,
-> through owner methods, and a fresh drive shares nothing. Who is under age,
-> and whether a device is an owner's, come from the gateway's claims, not
-> from an `adults` list, and a missing claim is the narrowest. No place may
-> meet the library's folders, whoever reads it. What follows describes the
-> config this replaces.
+> through owner methods, and a fresh drive shares nothing. What follows
+> describes the config this replaces.
 
 A home does not give the drive its disks. It names **places**: folders on
 the storage host, each with who may see it and who may change it.
@@ -59,10 +56,10 @@ read = "adults"
 kind = "video"                    # a hint for the front, below
 ```
 
-- `read` and `write` are a list of persons, `adults` (those the config's
-  `adults` names, as the library's `[readers] adults`: everyone else is a
-  minor), `everyone`, or `self` for a place with `{person}`. Write takes in
-  read. A place no one may read is refused at start.
+- `read` and `write` are a list of persons, `adults`, `everyone`, or `self`
+  for a place with `{person}`. Write takes in read. A place no one may read
+  is refused at start. Who is an adult, and that a person named is still of
+  the household, is said by the home's gateway on each request, below.
 - A place with `{person}`, which must be the last name of its path, is a
   different folder for each person, made the first time they ask, and no
   one else's: its `read` and `write` can only be `self`.
@@ -74,8 +71,8 @@ kind = "video"                    # a hint for the front, below
 - **Books stay with the library.** A minor's books are kept from them by
   their age rating, which only the library applies. A folder the library
   serves is therefore never in a place, whoever may read it: a place for
-  adults alone would still stand on the drive's own list of who is an
-  adult, one more list to get wrong. The config's `library` lists those
+  adults alone would be one word in this file away from giving every book to
+  a minor. The config's `library` lists those
   folders, `[]` if there is none, and the drive refuses to start with a
   place whose folder is, holds or is inside one of them, links resolved.
   Adults manage the library's files over the home's share. The paths are as
@@ -87,10 +84,30 @@ kind = "video"                    # a hint for the front, below
 
 As the library's: a person is a name the gateway pairs devices for, and
 the gateway tells the drive whose device is calling in each request's
-claims. The drive believes nothing else, never a name in the arguments. A
-device paired for no one is `no_person`. Someone no place names is someone
-all the same: `places` answers them with an empty list, and a place they name
-is `not_found`.
+claims. The drive believes nothing else, never a name in the arguments.
+
+Who lives in the home, and who among them is an adult, is one list, the
+household, kept at the gateway (Kuri Link 0.7.0 or later) and said on every
+request a person's device makes: `household`, and `minor`. The drive has no
+list of its own, so what the household says of a person holds from their
+next request. What a request does not say is read as the narrowest: not of
+the household, and under age.
+
+- A device paired for no one, or for someone who is not of the household,
+  is `no_person`, whatever place names them. A person removed loses the
+  drive at once; their folder and its files stay where they are.
+- Someone of the household no place names is someone all the same: `places`
+  answers them with an empty list, and a place they name is `not_found`.
+- `everyone` is every person of the household. `adults` are those of them it
+  says are not minors.
+- By hand, a pairing says it: `kuri-link-gateway pair phone --person NAME`,
+  with `--adult` or `--owner`; with neither, a new NAME is a minor. With
+  `--nothing` in place of the apps it only says it, for a person whose
+  devices are paired already. `kuri-link-gateway household` shows the list.
+
+A config from before that lists the `adults` itself is refused at start.
+Say each of them to the gateway, look at `household`, then take the line
+out.
 
 The drive runs as one user of the storage host, which owns the places'
 folders or may write them, and nothing else. Every person's rights are the
@@ -219,7 +236,6 @@ CONFIG is TOML, the places above and:
 
 ```toml
 state = "/var/lib/kuri-pub-drive"
-adults = ["ana"]              # who `adults` means; everyone else is a minor
 library = ["/volume1/books"]  # the folders pub's library serves
 max_file_gib = 64             # optional: the largest file put takes
 ```

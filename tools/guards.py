@@ -71,6 +71,7 @@ CRATES = {
     7: (pathlib.Path("crates/kuri-pub-tinker/src"), cargo("-p", "kuri-pub-tinker")),
     8: (pathlib.Path("crates/kuri-pub-preview/src/page"), cargo("-p", "kuri-pub-preview", "--", "--ignored")),
     9: (pathlib.Path("crates/kuri-pub-files/src"), cargo("-p", "kuri-pub-files")),
+    10: (pathlib.Path("crates/kuri-pub-drive/src"), cargo("-p", "kuri-pub-drive")),
 }
 IN_A_BROWSER = {8}
 M = [
@@ -526,6 +527,11 @@ M = [
  ("files config: not root", "config.rs", "if found.uid == 0 {", "if false {", 9),
  ("files config: the whole name of a user", "config.rs", "fields.next() == Some(&user);", "fields.next().is_some_and(|n| n.starts_with(&*user));", 9),
  ("tree: directory mode pinned", "tree.rs", "        executable: matches!(kind, EntryKind::Dir) || mode_field == \"0000755\",", "        executable: mode_field == \"0000755\",", 0),
+ ("drive: only the household is served", "asker.rs", "        if says(&caller.claims, \"household\") != Some(true) {", "        if false {", 10),
+ ("drive: an age not said is under age", "asker.rs", "says(&caller.claims, \"minor\") == Some(false)", "says(&caller.claims, \"minor\") != Some(true)", 10),
+ ("drive: a claim said twice says nothing", "asker.rs", "        (Some((_, Value::Bool(yes))), None) => Some(*yes),", "        (Some((_, Value::Bool(yes))), _) => Some(*yes),", 10),
+ ("drive: adults are the household's", "config.rs", "            Who::Adults => asker.adult(),", "            Who::Adults => true,", 10),
+ ("drive: a list of adults of its own is refused", "config.rs", "        if written.adults.is_some() {", "        if false {", 10),
 ]
 only = sys.argv[1:]
 bad = []

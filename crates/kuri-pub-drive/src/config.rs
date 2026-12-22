@@ -4,8 +4,6 @@
 //! ```toml
 //! # Where the drive keeps its key and the gateway's address.
 //! state = "/var/lib/kuri-pub-drive"
-//! # Who `adults` means. Everyone else is a minor.
-//! adults = ["ana"]
 //! # The folders pub's library serves, `[]` if none: required. No place is,
 //! # holds or is inside one of them: only the library keeps a book from a reader
 //! # by its age rating.
@@ -25,17 +23,19 @@
 //! write = ["ana", "bo"]
 //!
 //! [[place]]
-//! name = "Books"
-//! path = "/volume1/books"
+//! name = "Films"
+//! path = "/volume1/films"
 //! read = "adults"
-//! kind = "books"
+//! kind = "video"
 //! ```
 //!
 //! Who may read and who may write is a list of persons, or one of the words
 //! `everyone`, `adults` or `self`, `self` only for a place with `{person}`,
-//! which must be the last name of its path. Write takes in read. A place no
-//! one may read is refused, as is one whose folder is, holds or is inside
-//! another place's: each file is under one rule.
+//! which must be the last name of its path. Who is of the household, and who
+//! of them is an adult, the gateway says on each request ([`Asker`]); the
+//! config has no list of adults. Write takes in read. A place no one may read
+//! is refused, as is one whose folder is, holds or is inside another place's:
+//! each file is under one rule.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -43,6 +43,9 @@ use std::path::{Component, Path, PathBuf};
 use kuri_link::Person;
 use kuri_pub::drive::PlaceKind;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use crate::asker::Asker;
 
 /// The default of the largest file a put takes, in GiB.
 pub const DEFAULT_MAX_FILE_GIB: u64 = 64;
@@ -51,12 +54,13 @@ pub const DEFAULT_MAX_FILE_GIB: u64 = 64;
 pub const PERSON: &str = "{person}";
 
 /// The config as written.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
     state: PathBuf,
+    /// Only to say what to do instead: see [`ADULTS_MOVED`].
     #[serde(default)]
-    adults: Vec<String>,
+    adults: Option<IgnoredAny>,
     /// Required, `[]` if there is no library: left out, it would keep
     /// nothing from anyone without a word.
     library: Vec<PathBuf>,
@@ -65,6 +69,13 @@ struct Written {
     #[serde(default)]
     place: Vec<WrittenPlace>,
 }
+
+/// What a config that still lists the adults is told. It is refused, not
+/// passed over: whoever wrote the list would take it to be in force.
+const ADULTS_MOVED: &str = "adults is no longer read here: who is an adult is said once, for the \
+    whole home, to its gateway. Say it there for each person this lists \
+    (`kuri-link-gateway pair phone --nothing --person NAME --adult`), then take the line out \
+    (docs/drive.md, \"Who\")";
 
 fn default_max() -> u64 {
     DEFAULT_MAX_FILE_GIB
@@ -95,14 +106,34 @@ enum WrittenWho {
 pub enum Who {
     /// No one.
     Nobody,
-    /// Every person.
+    /// Every person of the household.
     Everyone,
-    /// The persons the config names adults.
+    /// The persons the household says are adults.
     Adults,
     /// In a place with `{person}`, the person whose folder it is.
     Owner,
-    /// These persons.
+    /// These persons, while they are of the household.
     Named(BTreeSet<String>),
+}
+
+impl Who {
+    fn takes_in(&self, asker: &Asker) -> bool {
+        match self {
+            Who::Nobody => false,
+            Who::Everyone | Who::Owner => true,
+            Who::Adults => asker.adult(),
+            Who::Named(names) => names.contains(asker.person()),
+        }
+    }
+
+    /// Whether it can be no one, whoever is in the household.
+    fn is_no_one(&self) -> bool {
+        match self {
+            Who::Nobody => true,
+            Who::Named(names) => names.is_empty(),
+            Who::Everyone | Who::Adults | Who::Owner => false,
+        }
+    }
 }
 
 /// Where a place's folder is.
@@ -129,13 +160,23 @@ pub struct PlaceRule {
     pub write: Who,
 }
 
+impl PlaceRule {
+    /// Whether `asker` may read it.
+    pub fn may_read(&self, asker: &Asker) -> bool {
+        self.read.takes_in(asker) || self.may_write(asker)
+    }
+
+    /// Whether `asker` may change it.
+    pub fn may_write(&self, asker: &Asker) -> bool {
+        self.write.takes_in(asker)
+    }
+}
+
 /// The drive's config, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Where the drive keeps what it keeps.
     pub state: PathBuf,
-    /// Who `adults` means.
-    pub adults: BTreeSet<String>,
     /// The folders the library serves.
     pub library: Vec<PathBuf>,
     /// The largest file a put takes, in bytes.
@@ -156,12 +197,8 @@ impl Config {
     /// Reads and checks a config's text, without looking at the disk.
     pub fn parse(text: &str) -> Result<Config, String> {
         let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
-        let mut adults = BTreeSet::new();
-        for name in &written.adults {
-            person(name, "adults")?;
-            if !adults.insert(name.clone()) {
-                return Err(format!("adults names {name:?} twice"));
-            }
+        if written.adults.is_some() {
+            return Err(ADULTS_MOVED.into());
         }
         for folder in &written.library {
             absolute(folder, "library")?;
@@ -172,7 +209,7 @@ impl Config {
         let mut places = Vec::new();
         let mut names = BTreeSet::new();
         for place in written.place {
-            let rule = place_rule(place, &adults)?;
+            let rule = place_rule(place)?;
             if !names.insert(rule.name.clone()) {
                 return Err(format!("two places are named {:?}", rule.name));
             }
@@ -183,35 +220,10 @@ impl Config {
         }
         Ok(Config {
             state: written.state,
-            adults,
             library: written.library,
             max_file: written.max_file_gib.saturating_mul(1 << 30),
             places,
         })
-    }
-
-    /// Whether `person` is a minor: anyone not named an adult.
-    pub fn minor(&self, person: &str) -> bool {
-        !self.adults.contains(person)
-    }
-
-    /// Whether `person` may read `place`.
-    pub fn may_read(&self, place: &PlaceRule, person: &str) -> bool {
-        self.has(&place.read, person) || self.may_write(place, person)
-    }
-
-    /// Whether `person` may change `place`.
-    pub fn may_write(&self, place: &PlaceRule, person: &str) -> bool {
-        self.has(&place.write, person)
-    }
-
-    fn has(&self, who: &Who, person: &str) -> bool {
-        match who {
-            Who::Nobody => false,
-            Who::Everyone | Who::Owner => true,
-            Who::Adults => !self.minor(person),
-            Who::Named(names) => names.contains(person),
-        }
     }
 
     /// Checks the folders on disk: each place's folder (for a place with
@@ -219,10 +231,9 @@ impl Config {
     /// and no place's is, holds or is inside another's, or the library's.
     ///
     /// No place meets the library's folders, whoever may read it: only the
-    /// library keeps a book from a minor, by its age rating, and a place
-    /// for adults alone would still stand on the drive's own list of who is
-    /// an adult, one more list to get wrong. Adults manage the library's
-    /// files at home, over the share.
+    /// library knows a book's age rating, and a place for adults alone would
+    /// be one word in this file away from giving every book to a minor.
+    /// Adults manage the library's files at home, over the share.
     pub fn check_disk(&self) -> Result<(), String> {
         let real = |path: &Path, what: &str| -> Result<PathBuf, String> {
             let real = std::fs::canonicalize(path)
@@ -290,7 +301,7 @@ fn absolute(path: &Path, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn place_rule(place: WrittenPlace, adults: &BTreeSet<String>) -> Result<PlaceRule, String> {
+fn place_rule(place: WrittenPlace) -> Result<PlaceRule, String> {
     let what = format!("place {:?}", place.name);
     if place.name.trim().is_empty() {
         return Err("a place has an empty name".into());
@@ -361,20 +372,8 @@ fn place_rule(place: WrittenPlace, adults: &BTreeSet<String>) -> Result<PlaceRul
         None if per_person => Who::Owner,
         None => Who::Nobody,
     };
-    let empty = |w: &Who| {
-        matches!(w, Who::Nobody)
-            || matches!(w, Who::Named(n) if n.is_empty())
-            || (matches!(w, Who::Adults) && adults.is_empty())
-    };
-    if empty(&read) && empty(&write) {
-        return Err(format!(
-            "{what}: no one may read it{}",
-            if matches!(read, Who::Adults) {
-                ": `adults` names no one"
-            } else {
-                ""
-            }
-        ));
+    if read.is_no_one() && write.is_no_one() {
+        return Err(format!("{what}: no one may read it"));
     }
     let kind = match place.kind.as_deref() {
         None | Some("files") => PlaceKind::Files,
@@ -403,7 +402,7 @@ mod tests {
 
     fn config(places: &str) -> Result<Config, String> {
         Config::parse(&format!(
-            "state = \"/var/lib/d\"\nadults = [\"ana\"]\nlibrary = [\"/books\"]\n{places}"
+            "state = \"/var/lib/d\"\nlibrary = [\"/books\"]\n{places}"
         ))
     }
 
@@ -434,30 +433,40 @@ mod tests {
             panic!()
         };
         assert_eq!(mine.folder, Folder::PerPerson("/home/".into()));
-        assert!(c.may_read(mine, "cy") && c.may_write(mine, "cy"));
-        assert!(c.may_read(family, "cy") && !c.may_write(family, "cy"));
-        assert!(c.may_write(family, "bo"));
-        assert!(c.may_read(films, "ana") && !c.may_read(films, "bo"));
-        assert!(!c.may_write(films, "ana"));
+        let [ana, bo, cy] = [("ana", true), ("bo", false), ("cy", false)]
+            .map(|(person, adult)| Asker::known(person, adult));
+        assert!(mine.may_read(&cy) && mine.may_write(&cy));
+        assert!(family.may_read(&cy) && !family.may_write(&cy));
+        assert!(family.may_write(&bo));
+        assert!(films.may_read(&ana) && !films.may_read(&bo));
+        assert!(!films.may_write(&ana));
+        // Who is an adult is the household's to say, not a name's.
+        assert!(!films.may_read(&Asker::known("ana", false)));
+        assert!(films.may_read(&Asker::known("bo", true)));
         assert_eq!(films.kind, PlaceKind::Video);
         assert_eq!(family.kind, PlaceKind::Files);
         assert_eq!(c.max_file, DEFAULT_MAX_FILE_GIB << 30);
     }
 
+    /// A list from before says nothing now, so a config that has one is not
+    /// taken: its writer is told where to say it.
     #[test]
-    fn a_place_for_adults_when_none_is_named_is_refused() {
-        let e = Config::parse(
-            "state = \"/s\"\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
-        )
-        .unwrap_err();
-        assert!(e.contains("names no one"), "{e}");
+    fn a_config_with_a_list_of_adults_of_its_own_is_refused() {
+        for list in ["[\"ana\"]", "[]", "\"ana\""] {
+            let e = Config::parse(&format!(
+                "state = \"/s\"\nadults = {list}\nlibrary = []\n\
+                 [[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n"
+            ))
+            .unwrap_err();
+            assert!(e.contains("said once") && e.contains("--adult"), "{e}");
+        }
     }
 
     #[test]
     fn write_takes_in_read() {
         let c = config("[[place]]\nname = \"A\"\npath = \"/a\"\nwrite = [\"bo\"]\n").unwrap();
-        assert!(c.may_read(&c.places[0], "bo"));
-        assert!(!c.may_read(&c.places[0], "ana"));
+        assert!(c.places[0].may_read(&Asker::known("bo", false)));
+        assert!(!c.places[0].may_read(&Asker::known("ana", true)));
     }
 
     #[test]
@@ -542,7 +551,7 @@ mod tests {
 
     fn on_disk(r: &str, places: &str) -> Result<(), String> {
         Config::parse(&format!(
-            "state = \"{r}/state\"\nadults = [\"ana\"]\nlibrary = [\"{r}/books\"]\n{places}"
+            "state = \"{r}/state\"\nlibrary = [\"{r}/books\"]\n{places}"
         ))
         .unwrap()
         .check_disk()
@@ -555,8 +564,7 @@ mod tests {
             format!("[[place]]\nname = \"B\"\npath = \"{r}{path}\"\nread = {read}\n")
         };
         for (path, read) in [
-            // Even for adults alone: the drive's list of adults is not the
-            // library's.
+            // Even for adults alone: books are read through the library.
             ("/books", "\"adults\""),
             ("/books", "[\"ana\"]"),
             ("/books", "\"everyone\""),
@@ -581,12 +589,12 @@ mod tests {
     #[test]
     fn a_config_that_says_nothing_of_the_library_is_refused() {
         let e = Config::parse(
-            "state = \"/s\"\nadults = [\"ana\"]\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
+            "state = \"/s\"\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
         )
         .unwrap_err();
         assert!(e.contains("library"), "{e}");
         Config::parse(
-            "state = \"/s\"\nadults = [\"ana\"]\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
+            "state = \"/s\"\nlibrary = []\n[[place]]\nname = \"A\"\npath = \"/a\"\nread = \"adults\"\n",
         )
         .unwrap();
     }
@@ -639,7 +647,7 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("nope"), "{e}");
         let e = Config::parse(&format!(
-            "state = \"/s\"\nadults = [\"ana\"]\nlibrary = [\"{r}/shelves\"]\n[[place]]\nname = \"A\"\npath = \"{r}/films\"\nread = \"adults\"\n"
+            "state = \"/s\"\nlibrary = [\"{r}/shelves\"]\n[[place]]\nname = \"A\"\npath = \"{r}/films\"\nread = \"adults\"\n"
         ))
         .unwrap()
         .check_disk()
