@@ -9,5 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 kuri-pub = { path = "../kuri-pub" }
 kuri-link = { git = "https://github.com/kuriyen/kuri-link", rev = "26f3e671c4705a586b2ad4fa0b515087b7df0a23" }

@@ -2245,6 +2245,7 @@ version = "0.0.0"
 dependencies = [
  "kuri-link",
  "kuri-pub",
+ "serde",
 ]
 
 [[package]]

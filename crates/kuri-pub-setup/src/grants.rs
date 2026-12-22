@@ -33,6 +33,22 @@ pub struct Holder {
     pub owner: bool,
     /// The services given to them by name.
     pub given: BTreeSet<String>,
+    /// The services that have yet to forget them
+    /// ([`Forgets::withheld`](crate::forgets::Forgets::withheld)), which
+    /// they do not have until each has, given again or not.
+    pub withheld: BTreeSet<String>,
+}
+
+impl Holder {
+    /// Whether the household gives them `service`: every one, to an owner.
+    pub fn was_given(&self, service: &str) -> bool {
+        self.owner || self.given.contains(service)
+    }
+
+    /// Whether they have `service` now.
+    pub fn has(&self, service: &str) -> bool {
+        self.was_given(service) && !self.withheld.contains(service)
+    }
 }
 
 /// What a device with `role`, paired for `holder`, may use of `services`.
@@ -42,9 +58,7 @@ pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope
         return Scope::none();
     };
     scope(
-        services
-            .iter()
-            .filter(|(name, _)| holder.owner || holder.given.contains(*name)),
+        services.iter().filter(|(name, _)| holder.has(name)),
         |method| may(role, holder.owner, method.kind),
     )
 }
@@ -121,6 +135,7 @@ mod tests {
         Holder {
             owner,
             given: given.iter().map(|s| s.to_string()).collect(),
+            withheld: BTreeSet::new(),
         }
     }
 
@@ -157,6 +172,11 @@ mod tests {
             let scope = device(role, Some(&holder(false, &["drive"])), &services);
             assert!(!scope.allows("pub-library", "series"), "{role}");
         }
+        // An owner, kept from one until it has forgotten them.
+        let mut ana = holder(true, &["library"]);
+        ana.withheld.insert("library".into());
+        let kept = device(Role::App, Some(&ana), &services);
+        assert!(!kept.allows("pub-library", "series") && kept.allows("pub-drive", "list"));
         // Given, and no longer run by the home.
         let gone = device(Role::App, Some(&holder(false, &["music"])), &services);
         assert!(gone.is_none());

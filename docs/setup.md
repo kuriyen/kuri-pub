@@ -249,7 +249,14 @@ Setup keeps the steps it still owes in its own state, so a restart of
 setup, of the gateway or of the machine resumes them. For one person and
 one service it applies changes in order: a grant that follows a `forget`
 still owed waits until that `forget` has been answered, so a late
-`forget` never takes away what a later change gave back.
+`forget` never takes away what a later change gave back. Each `forget`
+carries the number of the change it is owed for, and a service that has
+answered that number for that person, or a later one, answers again
+without doing anything: one that setup gave up waiting for may still
+arrive.
+
+A service the home no longer runs is not asked, and holds up no change. If
+it is run again, it is first asked to `forget` whoever lost it meanwhile.
 
 The gateway keeps its copy, with its number, on disk. When it starts, it
 serves no person's device at all until setup has connected and brought it
