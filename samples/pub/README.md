@@ -2,7 +2,8 @@
 
 The depot's app, and a facade's in front of it, which answers alike
 ([contract.md](../../docs/contract.md), §3 and §4). Every method has arguments
-and an answer; `get` answers with bytes.
+and an answer; `get` answers with bytes, and `forget`, which is the setup's to
+ask, with nothing, which is `null`: it has no sample of a reply.
 
 **`get`** sends the file's bytes from `offset` to its end, and closes. There is
 no head and no length, and a stream that broke may end as a whole one does. So

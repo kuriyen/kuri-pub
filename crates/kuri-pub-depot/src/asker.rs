@@ -18,6 +18,8 @@ pub enum Asker {
     /// The home's previewer: reads them all, to show each to whom it is
     /// for, and changes nothing.
     Previewer,
+    /// The home's setup: reads none, and says who no longer has pub.
+    Setup,
     /// An owner: reads them all, and keeps one by pointing a channel at it,
     /// if this is a device they decide from ([`access::decides`]).
     Owner {
@@ -34,6 +36,7 @@ impl Asker {
             return match service.as_str() {
                 access::BUILDER => Asker::Builder,
                 access::PREVIEWER => Asker::Previewer,
+                access::SETUP => Asker::Setup,
                 _ => Asker::Anyone,
             };
         }
@@ -55,7 +58,7 @@ impl Asker {
         match (self, held_for) {
             (_, None) | (Asker::Builder | Asker::Previewer | Asker::Owner { .. }, Some(_)) => true,
             (Asker::Person(person), Some(held_for)) => person == held_for,
-            (Asker::Anyone, Some(_)) => false,
+            (Asker::Anyone | Asker::Setup, Some(_)) => false,
         }
     }
 }
@@ -151,7 +154,9 @@ mod tests {
         let service = |name: &str| of(&[("service", text(name)), ("role", text("service"))]);
         assert_eq!(service("builder"), Asker::Builder);
         assert_eq!(service("previewer"), Asker::Previewer);
-        for other in ["follower", "tools", "setup", "facade"] {
+        assert_eq!(service("setup"), Asker::Setup);
+        assert!(!Asker::Setup.reads(Some("ana")));
+        for other in ["follower", "tools", "facade"] {
             assert_eq!(service(other), Asker::Anyone, "{other}");
         }
         // A person who happens to be called so is not the service.

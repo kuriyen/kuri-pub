@@ -81,6 +81,7 @@ pub const PUB: &[Method] = &[
     method(methods::SET_CHANNEL, Owner, &[TOOLS]),
     method(methods::DELIVER, Owner, &[TOOLS]),
     method(told::TOLD, Owner, &[]),
+    method(forget::FORGET, Service, &[SETUP]),
 ];
 
 /// The library's methods, of the app [`library::APP`].
@@ -252,6 +253,8 @@ mod tests {
             assert!(!Method::of(PUB, name).unwrap().serves(BUILDER), "{name}");
         }
         assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
+        let forget = Method::of(PUB, forget::FORGET).unwrap();
+        assert_eq!((forget.kind, forget.services), (Service, &[SETUP][..]));
         // The drive's `put` is another method of the same name.
         assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
     }
@@ -309,7 +312,8 @@ mod tests {
         );
         assert_eq!(calls(PREVIEWER), ["versions", "manifest", "get"]);
         assert!(!calls(BUILDER).contains(&"deliver") && calls(TOOLS).contains(&"deliver"));
-        assert!(calls(SETUP).is_empty() && calls("").is_empty());
+        assert_eq!(calls(SETUP), ["forget"]);
+        assert!(calls("").is_empty());
         assert_eq!(Method::of(PUB, "delete"), None);
     }
 }

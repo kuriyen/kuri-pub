@@ -10,6 +10,7 @@ use kuri_link::{
     AuthRequest, Authorizer, BoxFuture, CallError, Caller, Client, Denied, FaultCode, Node,
     NodeKey, Origin as From, PeerId, Relays, Value,
 };
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::methods::{
     self, DeliverArgs, GetArgs, HasArgs, KindCount, ListArgs, ListPage, ManifestArgs,
     ManifestReply, OfferArgs, OnBehalf, PublishArgs, PublishReply, PutArgs, SetChannelArgs,
@@ -94,6 +95,7 @@ struct Home {
     builder: Who,
     tools: Who,
     follower: Who,
+    setup: Who,
     store: tempfile::TempDir,
     share: tempfile::TempDir,
     nodes: Vec<Node>,
@@ -121,6 +123,7 @@ async fn serve(through_facade: bool, store: tempfile::TempDir, share: tempfile::
         service("builder"),
         service("tools"),
         service("follower"),
+        service("setup"),
     ];
     let keys: Vec<NodeKey> = everyone.iter().map(|_| NodeKey::generate()).collect();
     let household = Household(
@@ -190,6 +193,7 @@ async fn serve(through_facade: bool, store: tempfile::TempDir, share: tempfile::
         builder: next(),
         tools: next(),
         follower: next(),
+        setup: next(),
         store,
         share,
         nodes,
@@ -280,6 +284,11 @@ impl Who {
         };
         let reply = self.call::<ToldReply>(TOLD, args).await;
         reply.map(|reply| reply.told)
+    }
+
+    async fn forget(&self, person: &str, number: u64) -> Result<(), Fault> {
+        let person = person.into();
+        self.call(FORGET, &ForgetArgs { person, number }).await
     }
 
     async fn manifest(&self, version: &str) -> Result<ManifestReply, Fault> {
@@ -705,6 +714,69 @@ async fn what_a_person_told_their_assistant_is_for_who_decides_until_they_have()
         assert_eq!(home.ana.told("1+p1").await, Ok(None));
         home.ana.point("1").await.unwrap();
         assert_eq!(home.ana.told("1+p1").await, Ok(None));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_held_for_a_person_goes_when_setup_says_they_have_no_pub() {
+    for through_facade in [true, false] {
+        let home = home(through_facade).await;
+        let one = base(&home).await;
+        let (bos, own) = candidate(&home, one.digest(), "1+p1").await;
+        let (cys, cys_own) = candidate(&home, one.digest(), "1+p2").await;
+        let said = Told {
+            text: "larger, please".into(),
+            at: 7,
+            cut: false,
+        };
+        let offered = home.builder.offer_told(&bos, "bo", Some(said));
+        assert!(offered.await.unwrap().created);
+        home.builder.offer(&cys, "cy").await.unwrap();
+
+        // Nobody else's to say, and refused in the same words whoever is
+        // named.
+        for who in [
+            &home.ana,
+            &home.anas_page,
+            &home.bo,
+            &home.builder,
+            &home.tools,
+            &home.follower,
+        ] {
+            let refused = who.forget("bo", 5).await.unwrap_err();
+            assert_eq!(refused.code, Code::ReadOnly);
+            assert_eq!(refused, who.forget("no-one", 5).await.unwrap_err());
+        }
+        let e = home.setup.forget("Bo!", 5).await.unwrap_err();
+        assert_eq!(e.code, Code::BadName);
+        assert_eq!(home.ana.versions().await.len(), 3);
+
+        home.setup.forget("bo", 5).await.unwrap();
+        let left = [
+            ("1".to_owned(), None),
+            ("1+p2".to_owned(), Some("cy".to_owned())),
+        ];
+        assert_eq!(home.ana.versions().await, left);
+        for who in [&home.ana, &home.bo, &home.builder] {
+            assert_eq!(who.manifest("1+p1").await.unwrap_err().code, Code::NotFound);
+            for blob in &own {
+                assert!(!who.has(blob).await);
+                assert_eq!(who.get(blob).await.unwrap_err().code, Code::NotFound);
+            }
+        }
+        for gone in [
+            home.ana.told("1+p1").await.unwrap_err(),
+            home.ana.point("1+p1").await.unwrap_err(),
+        ] {
+            assert_eq!(gone.code, Code::NotFound);
+        }
+        for blob in &cys_own {
+            assert!(home.cy.get(blob).await.is_ok());
+        }
+        assert_eq!(
+            home.bo.get(&Digest::sha256(b"engine")).await.unwrap(),
+            b"engine"
+        );
     }
 }
 

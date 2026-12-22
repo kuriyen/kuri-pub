@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kuri_link::{Allowlist, CallError, Client, FaultCode, Node, NodeKey, Relays, Value};
+use kuri_pub::forget::FORGET;
 use kuri_pub::methods::{
     self, DeliverArgs, DeliverReply, GetArgs, HasArgs, KindCount, Layout, ListArgs, ListPage,
     ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
@@ -1028,9 +1029,9 @@ async fn a_field_the_depot_does_not_know_is_refused(mode: Mode) {
         };
         let f = fault(refused.unwrap_or_else(|| panic!("{method} took it")));
         let code = match method {
-            // The builder's alone and an owner's, and what anyone else says
-            // is not even read.
-            methods::OFFER | TOLD => Code::ReadOnly,
+            // The builder's alone, an owner's and setup's, and what anyone
+            // else says is not even read.
+            methods::OFFER | TOLD | FORGET => Code::ReadOnly,
             methods::PUBLISH => Code::BadManifest,
             _ => Code::BadName,
         };

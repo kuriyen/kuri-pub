@@ -6,11 +6,12 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::args::Args;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::manifest::MAX_MANIFEST;
 use kuri_pub::methods::{
     self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
@@ -68,6 +69,11 @@ pub struct Depot {
     /// The blobs that only candidates lead to. Taken after `index`, never
     /// before it.
     held: Mutex<Held>,
+    /// Shared while a version is recorded, from the look at whether its
+    /// blobs are stored until the index has it. Alone while blobs are taken
+    /// off the disk, so that no version is left without one of its own.
+    /// Taken before `index`, never after it.
+    recording: RwLock<()>,
     share: Option<Share>,
     settings: Settings,
 }
@@ -87,6 +93,7 @@ impl Depot {
             store,
             index: Mutex::new(index),
             held: Mutex::new(Held::default()),
+            recording: RwLock::new(()),
             share,
             settings,
         };
@@ -112,6 +119,7 @@ impl Depot {
             methods::SET_CHANNEL => self.set_channel(asker, args).and_then(encode),
             methods::DELIVER => self.deliver(args).and_then(encode),
             told::TOLD => self.told(asker, args).and_then(encode),
+            FORGET => self.forget(asker, args).and_then(encode),
             other => return Err(AppError::NoSuchMethod(other.to_owned())),
         })
     }
@@ -122,6 +130,10 @@ impl Depot {
 
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn recording(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.recording.read().unwrap_or_else(|p| p.into_inner())
     }
 
     // A name is there for everyone or not at all: a candidate is a change to
@@ -276,6 +288,7 @@ impl Depot {
     fn publish(&self, args: Value) -> Result<PublishReply, Fault> {
         let args: PublishArgs = parse(args, Code::BadManifest)?;
         let manifest = Manifest::from_value(args.manifest)?;
+        let _recording = self.recording();
         self.check_complete(&manifest, &Asker::Anyone)?;
         let digest = manifest.digest().clone();
         let blobs = self.blobs_of(&manifest)?;
@@ -344,6 +357,7 @@ impl Depot {
                 "a candidate is a patch: its origin says on which version",
             ));
         }
+        let _recording = self.recording();
         // As the person would find it: a patch on someone else's candidate
         // would show them that one's source.
         self.check_complete(&manifest, &Asker::Person(person.to_owned()))?;
@@ -415,6 +429,114 @@ impl Depot {
         })
     }
 
+    /// Drops what the depot keeps of a person who no longer has pub: the
+    /// candidates held for them, what they had told their assistant for
+    /// each, and every blob that nothing else leads to.
+    ///
+    /// The candidates go first and all at once, in one record. It has the
+    /// index keep their manifests' digests until the blobs are off the disk,
+    /// so what fails after it, or is cut short, is done when setup asks
+    /// again, as it does until it is answered.
+    fn forget(&self, asker: &Asker, args: Value) -> Result<(), Fault> {
+        if *asker != Asker::Setup {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                "only the home's setup says who no longer has pub",
+            ));
+        }
+        let ForgetArgs { person, number } = parse(args, Code::BadName)?;
+        let person = Person::new(person)
+            .map_err(|e| Fault::new(Code::BadName, format!("person: {e}")))?
+            .as_str()
+            .to_owned();
+        let _alone = self.recording.write().unwrap_or_else(|p| p.into_inner());
+        let left = {
+            let mut index = self.index();
+            let known = index.forgotten().get(&person).map(|f| f.number);
+            // They may have been given pub back after a number answered.
+            if known.is_none_or(|known| known < number) {
+                index
+                    .append(Record::Forget {
+                        person: person.clone(),
+                        number,
+                        left: BTreeSet::new(),
+                    })
+                    .map_err(storage)?;
+            }
+            index.settle().map_err(storage)?;
+            index.forgotten()[&person].left.clone()
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        self.remove_left(&left, &person)?;
+        let mut index = self.index();
+        index.append(Record::Removed { person }).map_err(storage)
+    }
+
+    /// Takes off the disk what the manifests in `left`, of candidates that
+    /// went with `person`, lead to and nothing else does. Without the index
+    /// held, since it reads every manifest: only `recording` keeps a version
+    /// from coming in between.
+    fn remove_left(&self, left: &BTreeSet<Digest>, person: &str) -> Result<(), Fault> {
+        let mut remains = Vec::new();
+        for manifest in left {
+            remains.extend(self.remains_of(manifest)?);
+        }
+        let mut going: HashSet<Digest> = remains.iter().cloned().collect();
+        let mut let_go = going.clone();
+        let versions: Vec<_> = versions_in(&self.index())
+            .map(|v| (v.digest.clone(), v.held_for.as_deref() == Some(person)))
+            .collect();
+        for (manifest, theirs) in versions {
+            let in_use = self.blobs_under(&manifest).map_err(|e| {
+                let why = format!("{manifest}, a version there still is, does not read: {e}");
+                Fault::new(Code::Storage, why)
+            })?;
+            for blob in &in_use {
+                going.remove(blob);
+                if theirs {
+                    let_go.remove(blob);
+                }
+            }
+        }
+        for blob in remains.iter().filter(|blob| going.contains(blob)) {
+            self.store.remove(blob).map_err(storage)?;
+        }
+        self.held().let_go(&let_go, person);
+        Ok(())
+    }
+
+    /// What is on the disk of the version whose manifest is `digest`, in the
+    /// order in which it can be taken off: what a blob leads to goes before
+    /// the blob, so that the rest is still found if that is cut short.
+    fn remains_of(&self, digest: &Digest) -> Result<Vec<Digest>, Fault> {
+        let read = |digest: &Digest| match self.store.read(digest) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(storage(e)),
+        };
+        let Some(bytes) = read(digest)? else {
+            return Ok(Vec::new());
+        };
+        let mut remains = Vec::new();
+        // One that is damaged says nothing of what it led to.
+        if let Ok(manifest) = Manifest::decode(&bytes) {
+            remains.extend(manifest.files().iter().map(|f| f.digest.clone()));
+            if let Some(origin) = manifest.origin() {
+                if let Origin::Patch { patch, .. } = origin
+                    && let Some(record) = read(patch)?
+                    && let Ok(record) = PatchRecord::decode(&record)
+                {
+                    remains.extend(record.blobs().into_iter().cloned());
+                }
+                remains.extend(origin.blobs().into_iter().cloned());
+            }
+        }
+        remains.push(digest.clone());
+        Ok(remains)
+    }
+
     /// Every blob `manifest` leads to, itself included: its files, what its
     /// origin names, and what its patch record names.
     fn blobs_of(&self, manifest: &Manifest) -> Result<BTreeSet<Digest>, Fault> {
@@ -467,6 +589,14 @@ impl Depot {
                 && let Ok(blobs) = self.blobs_under(&v.digest)
             {
                 held.hold(blobs, person);
+            }
+        }
+        // Gone, but not yet off the disk.
+        for (person, forgotten) in index.forgotten() {
+            for manifest in &forgotten.left {
+                if let Ok(blobs) = self.remains_of(manifest) {
+                    held.hold(blobs, person);
+                }
             }
         }
         if held.is_empty() {
@@ -1190,4 +1320,77 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use kuri_pub::{Kind, ManifestBuilder, Name, Version};
+
+    use super::*;
+
+    /// Whether `run` waits for `held` to be let go; and that it ends then.
+    fn waits<G>(held: G, run: impl FnOnce() + Send + 'static) -> bool {
+        let (done, ended) = mpsc::channel();
+        let run = std::thread::spawn(move || {
+            run();
+            let _ = done.send(());
+        });
+        let waited = ended.recv_timeout(Duration::from_millis(500)).is_err();
+        drop(held);
+        run.join().unwrap();
+        waited
+    }
+
+    /// None of the blobs named need be there: each is asked for only once
+    /// its turn has come.
+    #[test]
+    fn blobs_are_not_removed_while_a_version_is_recorded_nor_the_other_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Arc::new(Depot::open(dir.path(), Settings::default()).unwrap());
+        let ask = |asker: Asker, method: &'static str, args: Value| {
+            let depot = depot.clone();
+            move || drop(depot.call(&asker, method, args))
+        };
+        let forget = ForgetArgs {
+            person: "bo".into(),
+            number: 1,
+        };
+        let forget = Value::serialized(&forget).unwrap();
+        assert!(waits(depot.recording(), ask(Asker::Setup, FORGET, forget)));
+
+        let names = (Kind::new("app"), Name::new("x"), Version::new("1"));
+        let (kind, name, version) = (names.0.unwrap(), names.1.unwrap(), names.2.unwrap());
+        let some = Digest::sha256(b"");
+        let origin = Origin::Patch {
+            base: some.clone(),
+            patch: some.clone(),
+            source: some.clone(),
+        };
+        let manifest = ManifestBuilder::new(&kind, &name, &version)
+            .file("a", &some, 0)
+            .origin(&origin)
+            .build()
+            .unwrap();
+        let publish = PublishArgs {
+            manifest: manifest.value().clone(),
+        };
+        let offer = OfferArgs {
+            manifest: publish.manifest.clone(),
+            person: "bo".into(),
+            told: None,
+        };
+        for (method, args) in [
+            (methods::PUBLISH, Value::serialized(&publish)),
+            (methods::OFFER, Value::serialized(&offer)),
+        ] {
+            let alone = depot.recording.write().unwrap();
+            assert!(
+                waits(alone, ask(Asker::Builder, method, args.unwrap())),
+                "{method}"
+            );
+        }
+    }
 }

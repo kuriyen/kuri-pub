@@ -133,6 +133,18 @@ impl Store {
         result
     }
 
+    /// Takes the blob `digest` off the disk, if it is there, for good: the
+    /// directory it was in is synced. Whoever reads it now reads on.
+    pub fn remove(&self, digest: &Digest) -> io::Result<()> {
+        let path = self.path(digest);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        sync_dir(path.parent().expect("a blob path has a directory"))
+    }
+
     /// The blob's content, whole. For manifests, which are small.
     pub fn read(&self, digest: &Digest) -> io::Result<Vec<u8>> {
         fs::read(self.path(digest))

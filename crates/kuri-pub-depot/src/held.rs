@@ -5,7 +5,7 @@
 //! another app. So what is held is not every blob of a candidate but those
 //! that no other version leads to. The depot works this out when a candidate
 //! is offered and when it starts, and takes a blob off the list as soon as a
-//! version everyone may read leads to it.
+//! version everyone may read leads to it, or it is off the disk.
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,6 +41,18 @@ impl Held {
     pub fn open<'a>(&mut self, blobs: impl IntoIterator<Item = &'a Digest>) {
         for digest in blobs {
             self.blobs.remove(digest);
+        }
+    }
+
+    /// No candidate of `person`'s leads to `blobs` any more.
+    pub fn let_go<'a>(&mut self, blobs: impl IntoIterator<Item = &'a Digest>, person: &str) {
+        for digest in blobs {
+            if let Some(persons) = self.blobs.get_mut(digest) {
+                persons.remove(person);
+                if persons.is_empty() {
+                    self.blobs.remove(digest);
+                }
+            }
         }
     }
 

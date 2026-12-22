@@ -61,7 +61,7 @@ pub const GET: &str = "get";
 pub const PUT: &str = "put";
 
 /// The methods a client `call`s.
-pub const CALLS: [&str; 10] = [
+pub const CALLS: [&str; 11] = [
     KINDS,
     LIST,
     VERSIONS,
@@ -72,6 +72,7 @@ pub const CALLS: [&str; 10] = [
     SET_CHANNEL,
     DELIVER,
     crate::told::TOLD,
+    crate::forget::FORGET,
 ];
 /// The methods a client `open`s a stream to.
 pub const OPENS: [&str; 2] = [GET, PUT];

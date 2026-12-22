@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use ciborium::Value;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::methods::{
     self, ChannelPointer, DEFAULT_MAX_BLOB, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs,
     HasArgs, KindCount, Layout, ListArgs, ListItem, ListPage, MAX_LIMIT, ManifestArgs,
@@ -22,7 +23,7 @@ use crate::{LARGE, WHEN, longest, longest_path};
 pub const APP: App = App {
     name: methods::APP,
     methods: access::PUB,
-    no_reply: &[],
+    no_reply: &[FORGET],
     module: include_str!("../../src/methods.rs"),
     // What a facade asks its depot is between the two, and no page's.
     not_methods: &["APP", "ON_BEHALF", "FACADE"],
@@ -404,6 +405,11 @@ fn changes(f: &mut Folder) {
     };
     f.args(TOLD, "", &of);
     crate::told(f);
+    let gone = ForgetArgs {
+        person: "ana".into(),
+        number: 41,
+    };
+    f.args(FORGET, "", &gone);
 
     let args = SetChannelArgs {
         kind: kind("mod.bg3"),

@@ -5,7 +5,8 @@
 //! <store>/index/snapshot   every record the log held when it was compacted
 //! ```
 //!
-//! A record is a version published or a channel moved. Each one in the log is
+//! A record is a version published, a channel moved or a person forgotten.
+//! Each one in the log is
 //! framed as a 4-byte little-endian length, a 4-byte CRC-32 of the payload,
 //! and the payload, a CBOR map. An append is synced before the request that
 //! made it is answered, so an answer the client saw survives a crash.
@@ -18,17 +19,17 @@
 //! refuses to open and names the offset, for a person to look at. An append
 //! that fails is cut back off the log before the error is returned, so the
 //! next record never lands behind it; if it cannot be cut back, the index
-//! refuses every later write until the depot restarts. Replaying a record twice
-//! changes nothing, so a crash between writing a snapshot and emptying the log
-//! loses nothing either. The state lives in memory: it holds names and
+//! refuses every later write until the depot restarts. Replaying the log over
+//! the snapshot it went into changes nothing, so a crash between writing that
+//! and emptying the log loses nothing either. The state lives in memory: it holds names and
 //! digests, not content, but for a person's words about a candidate. Those
-//! go when it is kept, and the log is compacted then, so that no file has
-//! them either.
+//! go when it is kept, or when its person is forgotten, and the log is
+//! compacted then, so that no file has them either.
 //!
 //! The snapshot is written to a temporary file, synced, and renamed over the
 //! old one; only then is the log emptied.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -98,6 +99,24 @@ pub enum Record {
         /// Its position after the move.
         seq: u64,
     },
+    /// A person no longer has pub: what is held for them is a version no
+    /// more.
+    Forget {
+        /// Who.
+        person: String,
+        /// The number of the change that took pub from them.
+        number: u64,
+        /// The manifests of candidates that went before, whose blobs are not
+        /// yet known to be off the disk. In a snapshot alone: in the log,
+        /// the records before this one say which went.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        left: BTreeSet<Digest>,
+    },
+    /// The blobs that were left of a person forgotten are off the disk.
+    Removed {
+        /// Who.
+        person: String,
+    },
 }
 
 /// One version of a name.
@@ -144,10 +163,42 @@ impl Entry {
     pub fn version(&self, version: &str) -> Option<&VersionRec> {
         self.position(version).map(|i| &self.versions[i])
     }
+
+    /// Drops the candidates held for `person`, and adds the digests of their
+    /// manifests to `gone`.
+    fn drop_held_for(&mut self, person: &str, gone: &mut BTreeSet<Digest>) {
+        let theirs = |v: &mut VersionRec| v.held_for.as_deref() == Some(person);
+        let before = self.versions.len();
+        gone.extend(self.versions.extract_if(.., theirs).map(|v| v.digest));
+        if self.versions.len() == before {
+            return;
+        }
+        let positions = self.versions.iter().enumerate();
+        self.by_version = positions.map(|(i, v)| (v.version.clone(), i)).collect();
+    }
 }
 
-/// The index's state: kind → name → entry, each level in bytewise order.
+/// The versions and channels: kind → name → entry, each level in bytewise
+/// order.
 pub type Kinds = BTreeMap<String, BTreeMap<String, Entry>>;
+
+/// What is known of a person who was forgotten.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The number of the newest change that took pub from them.
+    pub number: u64,
+    /// The manifests of the candidates that went, until their blobs are off
+    /// the disk ([`Record::Removed`]).
+    pub left: BTreeSet<Digest>,
+}
+
+/// What the records come to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct State {
+    kinds: Kinds,
+    /// By the person's name.
+    forgotten: BTreeMap<String, Forgotten>,
+}
 
 /// The index of one store.
 #[derive(Debug)]
@@ -157,11 +208,11 @@ pub struct Index {
     /// The log's length after its last whole record.
     len: u64,
     in_log: usize,
-    kinds: Kinds,
+    state: State,
     /// Why writes are refused, once an append could not be cut back.
     broken: Option<String>,
     /// Whether a file still has a person's words about a candidate that was
-    /// kept since.
+    /// kept since, or went with them.
     to_forget: bool,
     #[cfg(test)]
     fail: Fail,
@@ -183,7 +234,7 @@ impl Index {
     /// Opens the index in `dir`, creating it if it is new.
     pub fn open(dir: &Path) -> io::Result<Index> {
         fs::create_dir_all(dir)?;
-        let mut kinds = Kinds::new();
+        let mut state = State::default();
         match fs::read(dir.join("snapshot")) {
             Ok(bytes) => {
                 let records: Vec<Record> =
@@ -191,7 +242,7 @@ impl Index {
                         io::Error::new(io::ErrorKind::InvalidData, format!("snapshot: {e}"))
                     })?;
                 for r in &records {
-                    apply(&mut kinds, r);
+                    apply(&mut state, r);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -212,7 +263,7 @@ impl Index {
             log.sync_all()?;
         }
         for r in &records {
-            apply(&mut kinds, r);
+            apply(&mut state, r);
         }
         sync_dir(dir)?;
         let mut index = Index {
@@ -220,7 +271,7 @@ impl Index {
             log,
             len: good,
             in_log: records.len(),
-            kinds,
+            state,
             broken: None,
             to_forget: false,
             #[cfg(test)]
@@ -232,14 +283,19 @@ impl Index {
         Ok(index)
     }
 
-    /// The state.
+    /// The versions and channels.
     pub fn kinds(&self) -> &Kinds {
-        &self.kinds
+        &self.state.kinds
+    }
+
+    /// Everyone who was forgotten, by name.
+    pub fn forgotten(&self) -> &BTreeMap<String, Forgotten> {
+        &self.state.forgotten
     }
 
     /// The entry of `(kind, name)`.
     pub fn entry(&self, kind: &str, name: &str) -> Option<&Entry> {
-        self.kinds.get(kind).and_then(|names| names.get(name))
+        self.state.kinds.get(kind).and_then(|names| names.get(name))
     }
 
     /// Records `record`: appends it to the log, syncs it, then applies it.
@@ -264,28 +320,45 @@ impl Index {
         }
         self.len += frame.len() as u64;
         self.to_forget |= self.forgets(&record);
-        apply(&mut self.kinds, &record);
+        apply(&mut self.state, &record);
         self.in_log += 1;
-        if self.in_log >= COMPACT_AFTER || self.to_forget {
+        if self.in_log >= COMPACT_AFTER {
+            self.compact()?;
+        }
+        self.settle()
+    }
+
+    /// Compacts, if a file still has words that are to be in none. An
+    /// [`Index::append`] does so itself; if that failed, it is still to do,
+    /// though what was appended counts.
+    pub fn settle(&mut self) -> io::Result<()> {
+        if self.to_forget {
             self.compact()?;
         }
         Ok(())
     }
 
-    /// Whether `record` keeps a candidate that has a person's words, so that
-    /// they are to be on no disk any more.
+    /// Whether `record` keeps a candidate that has a person's words, or
+    /// drops one, so that they are to be on no disk any more.
     fn forgets(&self, record: &Record) -> bool {
-        let Record::Channel {
-            kind,
-            name,
-            version,
-            ..
-        } = record
-        else {
-            return false;
-        };
-        let kept = self.entry(kind, name).and_then(|e| e.version(version));
-        kept.is_some_and(|v| v.told.is_some())
+        match record {
+            Record::Channel {
+                kind,
+                name,
+                version,
+                ..
+            } => {
+                let kept = self.entry(kind, name).and_then(|e| e.version(version));
+                kept.is_some_and(|v| v.told.is_some())
+            }
+            Record::Forget { person, .. } => {
+                let names = self.state.kinds.values().flat_map(|names| names.values());
+                names
+                    .flat_map(|entry| &entry.versions)
+                    .any(|v| v.held_for.as_ref() == Some(person))
+            }
+            _ => false,
+        }
     }
 
     fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
@@ -314,8 +387,17 @@ impl Index {
 
     /// Writes the state as the snapshot and empties the log.
     pub fn compact(&mut self) -> io::Result<()> {
-        let mut records = Vec::new();
-        for (kind, names) in &self.kinds {
+        // Whoever was forgotten comes first: what is held for them now was
+        // offered since.
+        let forgotten = self.state.forgotten.iter();
+        let mut records: Vec<Record> = forgotten
+            .map(|(person, f)| Record::Forget {
+                person: person.clone(),
+                number: f.number,
+                left: f.left.clone(),
+            })
+            .collect();
+        for (kind, names) in &self.state.kinds {
             for (name, entry) in names {
                 for v in &entry.versions {
                     let (kind, name) = (kind.clone(), name.clone());
@@ -369,8 +451,10 @@ impl Index {
     }
 }
 
-/// Applies `record` to `kinds`. Applying one twice is the same as once.
-fn apply(kinds: &mut Kinds, record: &Record) {
+/// Applies `record` to `state`. Applying a log again to what it came to
+/// changes nothing.
+fn apply(state: &mut State, record: &Record) {
+    let kinds = &mut state.kinds;
     match record {
         Record::Publish {
             kind,
@@ -433,6 +517,23 @@ fn apply(kinds: &mut Kinds, record: &Record) {
                         seq: *seq,
                     },
                 );
+            }
+        }
+        Record::Forget {
+            person,
+            number,
+            left,
+        } => {
+            let forgotten = state.forgotten.entry(person.clone()).or_default();
+            forgotten.number = *number;
+            forgotten.left.extend(left.iter().cloned());
+            for entry in kinds.values_mut().flat_map(|names| names.values_mut()) {
+                entry.drop_held_for(person, &mut forgotten.left);
+            }
+        }
+        Record::Removed { person } => {
+            if let Some(forgotten) = state.forgotten.get_mut(person) {
+                forgotten.left.clear();
             }
         }
     }
@@ -590,15 +691,7 @@ mod tests {
     fn a_candidate_is_held_until_a_channel_points_at_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut index = Index::open(dir.path()).unwrap();
-        let offer = |version: &str| Record::Offer {
-            kind: "app".into(),
-            name: "x".into(),
-            version: version.into(),
-            digest: Digest::sha256(version.as_bytes()),
-            published: 1,
-            person: "bo".into(),
-            told: Some(told(version)),
-        };
+        let offer = |version: &str| offer(version, "bo");
         let held = |index: &Index| -> Vec<Option<String>> {
             let e = index.entry("app", "x").unwrap();
             for v in &e.versions {
@@ -625,14 +718,7 @@ mod tests {
             .concat();
         index.append(channel("1+p1", 1)).unwrap();
         // And what was said for it is in no file any more.
-        let files = fs::read_dir(dir.path()).unwrap();
-        let files = files.map(|file| fs::read(file.unwrap().path()).unwrap());
-        let on_disk = files.collect::<Vec<_>>().concat();
-        let holds = |what: &str| {
-            let words = told(what).text;
-            on_disk.windows(words.len()).any(|w| w == words.as_bytes())
-        };
-        assert!(holds("1+p2") && !holds("1+p1"));
+        assert!(holds(dir.path(), "1+p2") && !holds(dir.path(), "1+p1"));
         index.append(channel("1", 2)).unwrap();
         log.extend(frame(&channel("1", 2)).unwrap());
         assert_eq!(held(&index), [None, None, bo()]);
@@ -647,6 +733,113 @@ mod tests {
         fs::write(dir.path().join("log"), &log).unwrap();
         let index = Index::open(dir.path()).unwrap();
         assert_eq!(held(&index), [None, None, bo()]);
+    }
+
+    fn offer(version: &str, person: &str) -> Record {
+        Record::Offer {
+            kind: "app".into(),
+            name: "x".into(),
+            version: version.into(),
+            digest: Digest::sha256(version.as_bytes()),
+            published: 1,
+            person: person.into(),
+            told: Some(told(version)),
+        }
+    }
+
+    fn forget(person: &str, number: u64) -> Record {
+        Record::Forget {
+            person: person.into(),
+            number,
+            left: BTreeSet::new(),
+        }
+    }
+
+    fn on_disk(dir: &Path) -> Vec<u8> {
+        let files = fs::read_dir(dir).unwrap();
+        let files = files.map(|file| fs::read(file.unwrap().path()).unwrap());
+        files.collect::<Vec<_>>().concat()
+    }
+
+    fn holds(dir: &Path, version: &str) -> bool {
+        let words = told(version).text;
+        on_disk(dir)
+            .windows(words.len())
+            .any(|w| w == words.as_bytes())
+    }
+
+    #[test]
+    fn what_is_held_for_a_person_goes_with_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = Index::open(dir.path()).unwrap();
+        let records = [
+            publish("x", "1"),
+            offer("1+p1", "bo"),
+            offer("1+p2", "cy"),
+            offer("1+p3", "bo"),
+            channel("1+p3", 1),
+            forget("bo", 5),
+        ];
+        let log = records.each_ref().map(|r| frame(r).unwrap()).concat();
+        for record in records {
+            index.append(record).unwrap();
+        }
+        let as_it_is = |index: &Index| {
+            // One that was kept is everyone's, and stays.
+            assert_eq!(versions(index), ["1", "1+p2", "1+p3"]);
+            let e = index.entry("app", "x").unwrap();
+            assert_eq!(e.position("1+p1"), None);
+            assert_eq!(e.version("1+p3").unwrap().version, "1+p3");
+            let bo = &index.forgotten()["bo"];
+            assert_eq!(bo.number, 5);
+            assert_eq!(bo.left, [Digest::sha256(b"1+p1")].into());
+            assert!(!index.forgotten().contains_key("cy"));
+        };
+        as_it_is(&index);
+        assert!(holds(dir.path(), "1+p2") && !holds(dir.path(), "1+p1"));
+        for _ in 0..2 {
+            drop(index);
+            index = Index::open(dir.path()).unwrap();
+            as_it_is(&index);
+        }
+        // A crash after the snapshot and before the log was emptied.
+        drop(index);
+        fs::write(dir.path().join("log"), &log).unwrap();
+        let mut index = Index::open(dir.path()).unwrap();
+        as_it_is(&index);
+
+        // What is offered to them later is theirs, whatever came before.
+        index.append(offer("1+p4", "bo")).unwrap();
+        let removed = Record::Removed {
+            person: "bo".into(),
+        };
+        index.append(removed).unwrap();
+        for _ in 0..3 {
+            assert_eq!(versions(&index), ["1", "1+p2", "1+p3", "1+p4"]);
+            let bo = &index.forgotten()["bo"];
+            assert_eq!((bo.number, bo.left.len()), (5, 0));
+            drop(index);
+            index = Index::open(dir.path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn words_that_a_snapshot_could_not_let_go_are_let_go_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = Index::open(dir.path()).unwrap();
+        index.append(publish("x", "1")).unwrap();
+        index.append(offer("1+p1", "bo")).unwrap();
+        // A folder where the next snapshot is written.
+        let tmp = dir.path().join("snapshot.tmp");
+        fs::create_dir(&tmp).unwrap();
+        index.append(forget("bo", 5)).unwrap_err();
+        assert_eq!(versions(&index), ["1"]);
+        index.settle().unwrap_err();
+        fs::remove_dir(&tmp).unwrap();
+        assert!(holds(dir.path(), "1+p1"));
+        index.settle().unwrap();
+        assert!(!holds(dir.path(), "1+p1"));
+        assert_eq!(index.forgotten()["bo"].left.len(), 1);
     }
 
     #[test]
@@ -871,9 +1064,9 @@ mod tests {
 
     #[test]
     fn an_older_channel_record_does_not_win() {
-        let mut kinds = Kinds::new();
-        apply(&mut kinds, &channel("2", 2));
-        apply(&mut kinds, &channel("1", 1));
-        assert_eq!(kinds["app"]["x"].channels["stable"].version, "2");
+        let mut state = State::default();
+        apply(&mut state, &channel("2", 2));
+        apply(&mut state, &channel("1", 1));
+        assert_eq!(state.kinds["app"]["x"].channels["stable"].version, "2");
     }
 }
