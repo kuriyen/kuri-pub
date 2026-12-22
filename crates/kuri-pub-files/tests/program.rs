@@ -136,7 +136,9 @@ impl Home {
         running
     }
 
-    /// Someone paired as `who`, connected to `app`.
+    /// Someone paired as `who`, connected to `app` once it is there: a back
+    /// end is paired a moment before it is registered with the gateway, which
+    /// says until then that the app is not served.
     async fn as_(&self, who: PairedAs, app: &str) -> (Node, Client) {
         let scope = Scope::only([app]).unwrap();
         let at = self.node.bound_addr();
@@ -146,8 +148,14 @@ impl Home {
             .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         let own = own.bind().await.unwrap();
         let at = own.pair(&ticket).await.unwrap();
-        let client = own.connect(at, app).await.unwrap();
-        (own, client)
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match own.connect(at.clone(), app).await {
+                Ok(client) => return (own, client),
+                Err(e) if Instant::now() > deadline => panic!("{e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
     }
 }
 
@@ -197,6 +205,12 @@ async fn ask<T: DeserializeOwned>(
 async fn begin(client: &Client, ticket: String) -> Result<Standing, Fault> {
     let service = "depot".into();
     ask(client, START, &StartArgs { service, ticket }).await
+}
+
+/// Begins the depot. One that is not there then says why in what it said.
+async fn begun(client: &Client, ticket: String) {
+    let now = begin(client, ticket).await.unwrap();
+    assert!(now.paired && now.up, "{now:?}");
 }
 
 async fn stop(client: &Client, service: &str) -> Result<Standing, Fault> {
@@ -268,8 +282,7 @@ async fn setup_starts_the_depot_and_it_stays_until_setup_stops_it() {
     assert_eq!(standing(&files).await, fresh);
     assert!(!home.at("store").exists(), "nothing before it is asked for");
 
-    let begun = begin(&files, home.ticket()).await.unwrap();
-    assert!(begun.paired && begun.up, "{begun:?}");
+    begun(&files, home.ticket()).await;
     let (_ana, pub_) = home.as_(ana(), kuri_pub::APP).await;
     kinds(&pub_).await;
     // Its key is its own, and not this program's.
@@ -325,7 +338,7 @@ async fn setup_starts_the_depot_and_it_stays_until_setup_stops_it() {
     program.says("registered with the gateway");
     assert_eq!(child_of(&program), None);
     let (_setup, files) = home.as_(setup(), APP).await;
-    assert!(begin(&files, home.ticket()).await.unwrap().paired);
+    begun(&files, home.ticket()).await;
     kinds(&pub_).await;
 }
 
@@ -353,7 +366,7 @@ async fn a_service_that_cannot_pair_is_left_without_a_pairing() {
     assert!(!home.at("state/depot/gateway.ticket").exists());
 
     // And the next is taken.
-    assert!(begin(&files, home.ticket()).await.unwrap().paired);
+    begun(&files, home.ticket()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -396,7 +409,7 @@ async fn a_service_does_not_outlive_the_program() {
     let home = Home::new().await;
     let mut program = home.paired();
     let (_setup, files) = home.as_(setup(), APP).await;
-    assert!(begin(&files, home.ticket()).await.unwrap().up);
+    begun(&files, home.ticket()).await;
     let depot = child_of(&program).unwrap();
     program.child.kill().unwrap();
     until("the depot has ended", || !is_there(depot));
@@ -466,7 +479,7 @@ async fn before_its_first_start_it_is_made_ready_and_given_a_page() {
         "{said}"
     );
     let (_setup, files) = home.as_(setup(), APP).await;
-    assert!(begin(&files, home.ticket()).await.unwrap().up);
+    begun(&files, home.ticket()).await;
     let (_ana, pub_) = home.as_(ana(), kuri_pub::APP).await;
     kinds(&pub_).await;
     let (kind, name) = (Kind::new("app").unwrap(), Name::new("page").unwrap());
