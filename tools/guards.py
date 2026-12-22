@@ -325,6 +325,8 @@ M = [
  ("follow config: roots distinct", "config.rs", "            if follows.iter().any(|o| o.root == root) {", "            if false {", 4),
  ("follow program: a used ticket is removed", "bin/kuri-pub-follow.rs", "                keep(&home_file, &addr)?;\n                used(&path)?;", "                keep(&home_file, &addr)?;", 4),
  ("channel program: the current is marked", "bin/kuri-pub-channel.rs", "let mark = if Some(&v) == at.as_ref() { \" <-\" } else { \"\" };", "let mark = \"\";", 3),
+ ("follow: changed at home, only where said", "follow.rs", "        if !self.changes && matches!", "        if false && matches!", 4),
+ ("follow config: changes only where said", "config.rs", "                changes: f.changes,", "                changes: true,", 4),
  ("channel program: expects where it looked", "bin/kuri-pub-channel.rs", "let expect = Some(now.as_ref().and_then(|f| f.seq).unwrap_or(0));", "let expect = Some(0);", 3),
  ("client: a fetch resumes", "lib.rs", "                offset: Some(have),", "                offset: Some(0),", 3),
  ("client: a fetch is checked", "lib.rs", "        if len != size || hashed != *digest {", "        if len != size {", 3),

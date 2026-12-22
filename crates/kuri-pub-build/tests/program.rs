@@ -356,6 +356,7 @@ async fn served(depot: &Pub, root: &Path) -> String {
         name: name(),
         channel: Channel::new("stable").unwrap(),
         root: root.to_owned(),
+        changes: true,
     };
     follow.once(depot).await.unwrap();
     std::fs::read_to_string(follow.root.join("index.txt")).unwrap()

@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kuri_pub::{Channel, Code, Fault, Kind, Manifest, Name};
+use kuri_pub::{Channel, Code, Fault, Kind, Manifest, Name, Origin};
 use kuri_pub_client::Pub;
 
 /// One channel followed into one root.
@@ -19,6 +19,10 @@ pub struct Follow {
     pub channel: Channel,
     /// The link the web server serves through.
     pub root: PathBuf,
+    /// Whether a version this home changed may be served here. Without it
+    /// the root stays as it is when the channel is moved to one: what speaks
+    /// for an owner is served as upstream made it, whoever moves a channel.
+    pub changes: bool,
 }
 
 fn storage(e: impl std::fmt::Display) -> Fault {
@@ -104,6 +108,18 @@ impl Follow {
                     "{} {} is a list: it has no files to serve",
                     m.name(),
                     m.version()
+                ),
+            ));
+        }
+        if !self.changes && matches!(m.origin(), Some(Origin::Patch { .. })) {
+            return Err(Fault::new(
+                Code::ReadOnly,
+                format!(
+                    "{} {} was changed at home, and {} serves only what upstream \
+                     made (`changes = true` would allow it)",
+                    m.name(),
+                    m.version(),
+                    self.root.display()
                 ),
             ));
         }

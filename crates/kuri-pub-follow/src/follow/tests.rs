@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 use kuri_link::Client;
-use kuri_pub::{Dep, Digest, ManifestBuilder, Origin, Version};
+use kuri_pub::{Dep, Digest, ManifestBuilder, Origin, PatchRecord, Version};
 use kuri_pub_depot::{Depot, DepotService, Settings};
 
 struct Fixture {
@@ -23,6 +23,7 @@ fn fixture() -> Fixture {
             name: Name::new("page").unwrap(),
             channel: Channel::new("stable").unwrap(),
             root: www.join("stable"),
+            changes: false,
         },
         dir,
     }
@@ -129,6 +130,70 @@ async fn the_root_follows_the_channel_and_keeps_the_version_before() {
     f.follow.once(&f.client).await.unwrap().unwrap();
     assert_eq!(f.served("index.html"), "<p>1.1</p>\n");
     assert_eq!(f.served("kept"), "the same directory");
+}
+
+/// What speaks for an owner is served as upstream made it: a version made at
+/// home is not, though the channel was moved to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_changed_at_home_is_served_only_where_that_is_said() {
+    let f = fixture();
+    let source = f.put(b"the source").await;
+    let page = f.put(b"<p>1.0</p>").await;
+    let version = |v: &str| {
+        ManifestBuilder::new(&f.follow.kind, &f.follow.name, &Version::new(v).unwrap()).file(
+            "index.html",
+            &page,
+            10,
+        )
+    };
+    let one = version("1.0")
+        .origin(&Origin::Build {
+            source: source.clone(),
+        })
+        .build()
+        .unwrap();
+    let record = PatchRecord {
+        intent: vec!["let me in".into()],
+        base: one.digest().clone(),
+        diff: f.put(b"a diff").await,
+        passed: true,
+        log: None,
+        agent: None,
+        created: None,
+    };
+    let patched = version("1.0+p1")
+        .origin(&Origin::Patch {
+            base: one.digest().clone(),
+            patch: f.put(&record.encode().unwrap()).await,
+            source,
+        })
+        .build()
+        .unwrap();
+    for m in [&one, &patched] {
+        f.client.publish(m).await.unwrap();
+    }
+    let stable = f.follow.channel.clone();
+    f.client.set_channel(&one, &stable, None).await.unwrap();
+    f.follow.once(&f.client).await.unwrap().unwrap();
+    f.client.set_channel(&patched, &stable, None).await.unwrap();
+    let e = f.follow.once(&f.client).await.unwrap_err();
+    assert_eq!(e.code, Code::ReadOnly, "{e}");
+    let serving = || fs::read_to_string(f.follow.serving()).unwrap();
+    assert!(serving().contains("\"version\":\"1.0\""));
+    assert_eq!(f.kept(), [one.digest().hex()], "nor is it fetched");
+
+    let allowed = Follow {
+        changes: true,
+        ..f.follow.clone()
+    };
+    allowed.once(&f.client).await.unwrap().unwrap();
+    assert!(serving().contains("\"version\":\"1.0+p1\""));
+    // Where it is not allowed, it goes on serving what it has until the
+    // channel is moved to what it may serve.
+    assert!(f.follow.once(&f.client).await.is_err());
+    f.client.set_channel(&one, &stable, None).await.unwrap();
+    f.follow.once(&f.client).await.unwrap().unwrap();
+    assert!(serving().contains("\"version\":\"1.0\""));
 }
 
 #[tokio::test(flavor = "multi_thread")]

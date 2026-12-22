@@ -11,11 +11,17 @@
 //! [[follow]]
 //! channel = "stable"
 //! root = "/srv/pub/stable"             # a link the web server serves
+//! changes = true                       # versions this home changed, too
 //!
 //! [[follow]]
 //! channel = "beta"
 //! root = "/srv/pub-beta/beta"
 //! ```
+//!
+//! Without `changes = true` a root is never moved to a version the home's
+//! builder made: the address of a page that speaks for an owner, such as
+//! setup's or the assistant's, must not say it. The file is no part of any
+//! app's source, so no change to an app can.
 //!
 //! A relative path is taken from the file's own directory; a key the file
 //! does not know is refused. Under `state` the follower keeps `client.key`,
@@ -60,6 +66,8 @@ struct File {
 struct FollowFile {
     channel: String,
     root: PathBuf,
+    #[serde(default)]
+    changes: bool,
 }
 
 fn five() -> u64 {
@@ -103,6 +111,7 @@ impl Config {
                 name: name.clone(),
                 channel: Channel::new(&f.channel).map_err(|e| at(&e))?,
                 root,
+                changes: f.changes,
             });
         }
         Ok(Config {
@@ -134,6 +143,7 @@ root = "www/stable"
 [[follow]]
 channel = "preview"
 root = "/srv/preview"
+changes = true
 "#;
 
     #[test]
@@ -145,6 +155,8 @@ root = "/srv/preview"
         assert!(c.follows[0].root.is_absolute());
         assert_eq!(c.follows[1].root, Path::new("/srv/preview"));
         assert_eq!(c.follows[1].channel.as_str(), "preview");
+        assert!(!c.follows[0].changes, "only where it is said");
+        assert!(c.follows[1].changes);
         let c = read(&WHOLE.replace("/srv/preview", "/srv/preview/.")).unwrap();
         assert_eq!(c.follows[1].root.as_os_str(), "/srv/preview");
     }

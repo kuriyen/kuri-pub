@@ -164,7 +164,16 @@ is fetched beside the one being served, every file checked against its
 digest, and the link swapped with a rename, so the server never serves
 half a version. The version before is kept as well; the rest are removed.
 A `root` that is a directory of someone else's is left alone, with a
-complaint, until it is moved away. After each swap the follower writes
+complaint, until it is moved away.
+
+A `root` serves a version that this home changed (docs/builder.md) only
+where the file says `changes = true` for it. Say it for the page people
+change, and never for one that speaks for an owner, such as the
+assistant's: without it the root stays where it is, with a complaint,
+though someone moves the channel to such a version. The file is on the
+server and part of no app's source, so no change to an app can say it.
+
+After each swap the follower writes
 `<root>.json`, `{kind, name, channel, version, manifest}`: what the root
 serves from then on. A page whose channel was moved waits until this says
 the new version before it reloads, since the depot moves first and the
@@ -196,7 +205,7 @@ page.example {
 	# the page is, and what the follower serves now (app/README.md).
 	handle /.kuri/app.json {
 		header Content-Type application/json
-		respond `{"kind":"app","name":"kuri-pub","channel":"stable"}`
+		respond `{"kind":"app","name":"kuri-pub","channel":"stable","setup":"https://setup.example"}`
 	}
 	handle /.kuri/serving.json {
 		root * /srv/pub
@@ -207,6 +216,15 @@ page.example {
 	import page
 }
 ```
+
+`setup` is where an owner asks for a change and decides what stays: a page of
+its own, from the repository of the front ends, whose README says how it is
+served. Without it the page offers no way there.
+
+**The page, the setup page and the previewer below need three different host
+names.** A browser keeps apart what different origins hold, and nothing else
+does here: on one name, a page that a change made could use the setup page's
+key, and choose for the owner.
 
 A candidate is on no channel, so no follower serves one. A person looks at
 theirs through the previewer, which gives their own device a link that opens
