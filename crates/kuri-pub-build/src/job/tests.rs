@@ -251,7 +251,11 @@ fn what_the_base_lacks_the_candidate_lacks() {
     let b = Bench::on(pack(&[("page.txt", b"old\n")]), false);
     let m = made(b.run(&pack(&[("page.txt", b"x\n")]), &building(|_| {})));
     let m = m.manifest;
-    assert!(m.deps().is_empty() && m.meta().is_empty() && m.target().is_none());
+    // Not there at all, which an empty one is not: they read the same.
+    for key in ["deps", "meta", "target"] {
+        let named = m.bytes().windows(key.len()).any(|w| w == key.as_bytes());
+        assert!(!named, "{key}");
+    }
 }
 
 #[test]
