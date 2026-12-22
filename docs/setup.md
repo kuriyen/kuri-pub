@@ -246,6 +246,11 @@ builder may change, holds none of them.
   `https://staticdelivery.nexusmods.com`, and `img-src` the second. The key
   is not on the everyday page, which a change can reach. Both hosts go from
   the policy once a service in the home asks Nexus instead of the page.
+- `style-src` is `'self'` and the hashes that the page's own `index.html`
+  names in its `style-src`, and nothing else from there. The framework the
+  page is built with writes a few inline styles, an empty one among them,
+  and which ones changes with it. Under a list kept by setup, a page of a
+  newer release would draw only in part.
 - Its key is taken only from its own origin ("Pairing a device", below).
 
 Here an owner reaches the setup steps from a browser. The native app on an
