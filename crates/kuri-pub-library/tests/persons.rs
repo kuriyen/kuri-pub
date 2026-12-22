@@ -1,7 +1,9 @@
 //! A person the bridge has no key for, made a Kavita user by the bridge
-//! with an admin's key, against a Kavita of the test's own that makes
-//! users the way Kavita 0.9.1.4 does: by invitation, confirmed with the
-//! token in the invitation's link, then given a key.
+//! with an admin's key, and changed when what the household or the config
+//! says of them does, against a Kavita of the test's own that makes and
+//! changes users the way Kavita 0.9.1.4 does: made by invitation, confirmed
+//! with the token in the invitation's link, then given a key; and changed
+//! whole, each thing said replacing what they had.
 //!
 //! The test's Kavita has an admin and one user, `kim`, made by hand. Its
 //! users are kept by their name, as Kavita's are: an invited user is named
@@ -13,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Persons, Readers};
+use kuri_pub_library::config::{self, Given, Persons, Readers};
 use kuri_pub_library::kavita::{ApiKey, Kavita};
 use kuri_pub_library::service::Bridge;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -24,12 +26,22 @@ const ADMIN_KEY: &str = "ADMIN-SECRET-KEY";
 /// encodes.
 const CONFIRM: &str = "CONF+/=TOKEN";
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct User {
+    id: i64,
     email: String,
     confirmed: bool,
     key: Option<String>,
+    roles: Vec<String>,
+    /// The ids of the libraries they may read.
+    libraries: Vec<i64>,
+    /// Their age limit, -1 for none, and whether what has no rating is
+    /// shown.
+    age: (i64, bool),
 }
+
+/// The test Kavita's libraries.
+const LIBRARIES: [(i64, &str); 2] = [(1, "Scans"), (2, "Comics")];
 
 #[derive(Default)]
 struct Fake {
@@ -38,6 +50,17 @@ struct Fake {
     seen: Vec<String>,
     /// The body of each invitation.
     invites: Vec<serde_json::Value>,
+    /// The body of each change to a user.
+    updates: Vec<serde_json::Value>,
+    /// Whether it refuses every change to a user.
+    refuse_update: bool,
+    /// Whether it takes a change to a user and does not keep it.
+    drop_update: bool,
+    /// Whether it leaves the email out of what it tells a user of
+    /// themselves.
+    hide_email: bool,
+    /// Libraries it no longer has.
+    gone: Vec<i64>,
     /// Whether it refuses to make a key.
     no_key: bool,
     /// Whether it answers the admin's list of users with an error.
@@ -225,16 +248,77 @@ fn answer(
                         Some(who) if !pending && who == n => n.to_uppercase(),
                         _ => n.clone(),
                     };
-                    serde_json::json!({ "id": 1, "username": n, "email": email })
+                    let libraries: Vec<_> = LIBRARIES
+                        .iter()
+                        .filter(|(id, _)| u.libraries.contains(id))
+                        .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                        .collect();
+                    serde_json::json!({
+                        "id": u.id, "username": n, "email": email,
+                        "isPending": !u.confirmed, "roles": u.roles,
+                        "libraries": libraries, "identityProvider": 0,
+                        "ageRestriction": { "ageRating": u.age.0, "includeUnknowns": u.age.1 },
+                    })
                 })
                 .collect();
             ok(serde_json::Value::Array(list))
         }
-        ("GET", "/api/Library/libraries") => ok(if who == "admin" {
-            serde_json::json!([{ "id": 1, "name": "Scans" }, { "id": 2, "name": "Comics" }])
-        } else {
-            serde_json::json!([{ "id": 1, "name": "Scans" }])
-        }),
+        ("GET", "/api/Account") => match fake.users.get(&who) {
+            // It tells them their keys too, which are not the bridge's
+            // business.
+            Some(u) if fake.hide_email => ok(serde_json::json!({ "apiKey": u.key })),
+            Some(u) => ok(serde_json::json!({
+                "username": who, "apiKey": u.key,
+                "email": if u.email.is_empty() { None } else { Some(&u.email) },
+            })),
+            None => bad,
+        },
+        ("GET", "/api/Library/libraries") => {
+            let shown = |id: &i64| {
+                !fake.gone.contains(id)
+                    && (who == "admin"
+                        || fake
+                            .users
+                            .get(&who)
+                            .is_some_and(|u| u.libraries.contains(id)))
+            };
+            let list: Vec<_> = LIBRARIES
+                .iter()
+                .filter(|(id, _)| shown(id))
+                .map(|(id, name)| serde_json::json!({ "id": id, "name": name }))
+                .collect();
+            ok(serde_json::Value::Array(list))
+        }
+        ("POST", "/api/Account/update") if who == "admin" => {
+            fake.updates.push(json.clone());
+            if fake.refuse_update {
+                return bad;
+            }
+            let id = json["userId"].as_i64();
+            let Some(name) = fake
+                .users
+                .iter()
+                .find(|(_, u)| Some(u.id) == id)
+                .map(|(n, _)| n.clone())
+            else {
+                return bad;
+            };
+            if fake.drop_update {
+                return ok(serde_json::Value::Null);
+            }
+            let said = access_of(&json);
+            let mut user = fake.users.remove(&name).unwrap();
+            user.email = json["email"].as_str().unwrap_or("").to_owned();
+            user.roles = strings(&json["roles"]);
+            if user.roles.iter().any(|r| r == "Admin") {
+                (user.libraries, user.age) = (vec![1, 2], (-1, true));
+            } else {
+                (user.libraries, user.age) = said;
+            }
+            let name = json["username"].as_str().unwrap_or("").to_owned();
+            fake.users.insert(name, user);
+            ("200 OK", Vec::new())
+        }
         ("POST", "/api/Account/invite") if who == "admin" => {
             let email = json["email"].as_str().unwrap_or("").to_owned();
             if fake.refuse_invite {
@@ -243,6 +327,7 @@ fn answer(
                     email: email.clone(),
                     confirmed: true,
                     key: Some("OTHER-SECRET-KEY".into()),
+                    ..User::default()
                 };
                 let name = email.split('@').next().unwrap_or("").to_owned();
                 fake.users.insert(name, user);
@@ -252,8 +337,13 @@ fn answer(
                 return bad;
             }
             fake.invites.push(json.clone());
+            let (libraries, age) = access_of(&json);
             let user = User {
+                id: fake.invites.len() as i64 + 100,
                 email: email.clone(),
+                roles: [strings(&json["roles"]), vec!["Pleb".into()]].concat(),
+                libraries,
+                age,
                 ..User::default()
             };
             fake.users.insert(email.clone(), user);
@@ -299,6 +389,27 @@ fn answer(
         }
         _ => ("404 Not Found", b"{}".to_vec()),
     }
+}
+
+fn strings(json: &serde_json::Value) -> Vec<String> {
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The libraries and the age limit an invitation or a change says.
+fn access_of(json: &serde_json::Value) -> (Vec<i64>, (i64, bool)) {
+    let libraries = json["libraries"].as_array().into_iter().flatten();
+    let age = &json["ageRestriction"];
+    (
+        libraries.filter_map(serde_json::Value::as_i64).collect(),
+        (
+            age["ageRating"].as_i64().unwrap_or(-1),
+            age["includeUnknowns"].as_bool().unwrap_or(false),
+        ),
+    )
 }
 
 /// An adult is given both of the test Kavita's libraries; anyone else
@@ -355,9 +466,13 @@ impl Setup {
         fake.users.insert(
             "kim".into(),
             User {
+                id: 7,
                 email: "kim@example.org".into(),
                 confirmed: true,
                 key: Some("KIM-SECRET-KEY".into()),
+                roles: vec!["Login".into()],
+                libraries: vec![1, 2],
+                age: (-1, true),
             },
         );
         let fake = Arc::new(Mutex::new(fake));
@@ -370,9 +485,15 @@ impl Setup {
         self.dir.path().join("persons")
     }
 
+    fn given(&self) -> std::path::PathBuf {
+        self.dir.path().join("given")
+    }
+
+    /// A bridge started from what an earlier one kept.
     fn bridge(&self, persons: Persons) -> Bridge {
         let cache = Cache::open(&self.dir.path().join("cache"), 1 << 20).unwrap();
         Bridge::new(Kavita::new(&self.at).unwrap(), persons, cache, 64)
+            .remembering(self.given(), config::read_given(&self.given()).unwrap())
     }
 
     fn making(&self, persons: Persons) -> Bridge {
@@ -392,6 +513,52 @@ impl Setup {
     fn users(&self) -> Vec<String> {
         self.fake.lock().unwrap().users.keys().cloned().collect()
     }
+
+    /// The Kavita user called `name`.
+    fn user(&self, name: &str) -> User {
+        self.fake.lock().unwrap().users[name].clone()
+    }
+
+    /// Changes the Kavita user called `name`, as an admin might there.
+    fn by_hand(&self, name: &str, change: impl FnOnce(&mut User)) {
+        change(self.fake.lock().unwrap().users.get_mut(name).unwrap());
+    }
+
+    /// A user the bridge made before now, for `name`, reading `libraries`
+    /// under the limit `age`; and their key.
+    fn made_before(&self, name: &str, libraries: &[i64], age: i64) -> Persons {
+        let user = User {
+            id: 50,
+            email: format!("{name}@kuri-pub-library.invalid"),
+            confirmed: true,
+            key: Some("OLD-SECRET-KEY".into()),
+            roles: vec!["Login".into(), "Pleb".into()],
+            libraries: libraries.to_vec(),
+            age: (age, true),
+        };
+        self.fake.lock().unwrap().users.insert(name.into(), user);
+        config::parse_persons(&format!("{name} OLD-SECRET-KEY\n")).unwrap()
+    }
+
+    /// The requests Kavita got since this was last asked.
+    fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut self.fake.lock().unwrap().seen)
+    }
+
+    fn updates(&self) -> Vec<serde_json::Value> {
+        self.fake.lock().unwrap().updates.clone()
+    }
+}
+
+/// The names of the libraries `caller` sees through `bridge`.
+async fn sees(bridge: &Bridge, caller: &Caller) -> Result<Vec<String>, Code> {
+    match bridge.libraries(caller).await {
+        Ok(list) => Ok(list.into_iter().map(|l| l.name).collect()),
+        Err(e) => {
+            assert!(!e.detail.contains("SECRET"), "{e}");
+            Err(e.code)
+        }
+    }
 }
 
 #[tokio::test]
@@ -410,7 +577,7 @@ async fn a_person_with_no_key_is_made_once_kept_and_served() {
         },
     );
     let (a, b) = (a.unwrap(), b.unwrap());
-    assert_eq!(a.len(), 1, "served as cy, who sees one library");
+    assert_eq!(a.len(), 2, "served as cy, who sees what an adult does");
     assert_eq!(a, b);
     let invites = s.invites();
     assert_eq!(invites.len(), 1, "one user made");
@@ -435,7 +602,7 @@ async fn a_person_with_no_key_is_made_once_kept_and_served() {
     let kept = config::read_persons(&s.persons()).unwrap();
     assert_eq!(kept.len(), 1);
     let again = s.bridge(kept);
-    assert_eq!(again.libraries(&caller("cy")).await.unwrap().len(), 1);
+    assert_eq!(again.libraries(&caller("cy")).await.unwrap().len(), 2);
     assert_eq!(s.invites().len(), 1);
 
     // A second new person is added beside the first: under age, so made a
@@ -679,6 +846,7 @@ async fn a_user_the_bridge_left_invited_is_made_again_and_a_confirmed_one_is_not
             email: email.into(),
             confirmed,
             key: confirmed.then(|| "OLD-SECRET-KEY".into()),
+            ..User::default()
         };
         s.fake.lock().unwrap().users.insert(name.into(), user);
     }
@@ -702,6 +870,7 @@ async fn a_left_over_invitation_is_cleared_even_when_a_library_has_gone() {
             email: "di@kuri-pub-library.invalid".into(),
             confirmed: false,
             key: None,
+            ..User::default()
         },
     );
     let mut gone = readers();
@@ -768,6 +937,7 @@ async fn a_user_the_bridge_made_and_an_admin_renamed_is_not_touched() {
         email: "cy@kuri-pub-library.invalid".into(),
         confirmed: true,
         key: Some("OLD-SECRET-KEY".into()),
+        ..User::default()
     };
     s.fake.lock().unwrap().users.insert("cyrus".into(), user);
     let bridge = s.making(Persons::new());
@@ -810,6 +980,7 @@ async fn a_reader_whose_email_moves_while_the_bridge_looks_is_not_taken_for_half
         email: "cy@kuri-pub-library.invalid".into(),
         confirmed: true,
         key: Some("CY-SECRET-KEY".into()),
+        ..User::default()
     };
     s.fake.lock().unwrap().users.insert("cy".into(), user);
     s.fake.lock().unwrap().moved_email = Some(("cy".into(), "cy@example.org".into()));
@@ -826,6 +997,7 @@ async fn a_reader_renamed_in_case_while_the_bridge_looks_is_not_taken_for_half_m
         email: "cy@kuri-pub-library.invalid".into(),
         confirmed: true,
         key: Some("CY-SECRET-KEY".into()),
+        ..User::default()
     };
     s.fake.lock().unwrap().users.insert("cy".into(), user);
     s.fake.lock().unwrap().renamed_case = Some("cy".into());
@@ -833,4 +1005,238 @@ async fn a_reader_renamed_in_case_while_the_bridge_looks_is_not_taken_for_half_m
     let e = bridge.libraries(&caller("cy")).await.unwrap_err();
     assert_eq!(e.code, Code::NoPerson, "{e}");
     assert_eq!(s.users(), ["cy", "kim"]);
+}
+
+/// What the household says of a person holds from their next request: their
+/// user is changed before the answer, and only when there is a change.
+#[tokio::test]
+async fn a_reader_follows_what_the_household_says() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+    let (all, few) = (
+        vec!["Scans".to_string(), "Comics".into()],
+        vec!["Scans".to_string()],
+    );
+    assert_eq!(sees(&bridge, &grown).await, Ok(all.clone()));
+    assert_eq!(sees(&bridge, &grown).await, Ok(all.clone()));
+    let before = s.user("cy");
+    assert!(s.updates().is_empty(), "made with it, so not changed");
+
+    assert_eq!(sees(&bridge, &young).await, Ok(few.clone()));
+    assert_eq!(sees(&bridge, &young).await, Ok(few));
+    let after = s.user("cy");
+    assert_eq!((&after.libraries, after.age), (&vec![1], (2, true)));
+    // Nothing else of theirs changed: not their name, their email, their
+    // roles or their key.
+    let rest = |u: User| (u.id, u.email, u.confirmed, u.key, u.roles);
+    assert_eq!(rest(after), rest(before));
+    assert_eq!(s.updates().len(), 1, "changed once: {:?}", s.updates());
+    assert_eq!(s.updates()[0]["identityProvider"], 0);
+
+    assert_eq!(sees(&bridge, &grown).await, Ok(all));
+    assert_eq!(s.user("cy").age, (-1, true));
+    // A gateway that stops saying their age is not one that says adult.
+    let unsaid = claiming(&[
+        ("person", Value::Text("cy".into())),
+        ("household", Value::Bool(true)),
+    ]);
+    assert_eq!(sees(&bridge, &unsaid).await, Ok(vec!["Scans".to_string()]));
+    assert_eq!(s.updates().len(), 3);
+    assert_eq!(s.invites().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reader_who_cannot_be_changed_is_refused_until_they_are() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    let (grown, young) = (device("cy", true, false), device("cy", true, true));
+    sees(&bridge, &grown).await.unwrap();
+    let asked = "cy GET /api/Library/libraries".to_string();
+    assert!(s.seen().contains(&asked));
+
+    // Kavita refuses the change, or says it made one and did not; a
+    // library to give has gone; the admin's list cannot be read.
+    type Break = fn(&mut Fake, bool);
+    let broken: [(Break, Code); 4] = [
+        (|f, on| f.refuse_update = on, Code::Storage),
+        (|f, on| f.drop_update = on, Code::Storage),
+        (|f, on| f.no_list = on, Code::Storage),
+        (
+            |f, on| f.gone = if on { vec![1] } else { vec![] },
+            Code::NoPerson,
+        ),
+    ];
+    for (break_it, code) in broken {
+        break_it(&mut s.fake.lock().unwrap(), true);
+        assert_eq!(sees(&bridge, &young).await, Err(code));
+        assert!(!s.seen().contains(&asked), "nothing asked as them");
+        break_it(&mut s.fake.lock().unwrap(), false);
+    }
+    // What they had is still what an adult has, and is still served as such.
+    assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 2);
+    assert_eq!(sees(&bridge, &young).await, Ok(vec!["Scans".to_string()]));
+}
+
+#[tokio::test]
+async fn what_was_given_is_kept_and_an_admins_change_stands_until_ours() {
+    let s = Setup::new().await;
+    sees(&s.making(Persons::new()), &caller("di"))
+        .await
+        .unwrap();
+    let persons = || config::read_persons(&s.persons()).unwrap();
+    assert_eq!(config::read_given(&s.given()).unwrap().len(), 1);
+
+    // An admin gives di one library more, in Kavita.
+    s.by_hand("di", |u| u.libraries = vec![1, 2]);
+    s.seen();
+    let again = s.making(persons());
+    assert_eq!(sees(&again, &caller("di")).await.unwrap().len(), 2);
+    let seen = s.seen();
+    assert!(!seen.iter().any(|r| r.starts_with("admin")), "{seen:?}");
+
+    // The config's lists change: di has what they say, and only that.
+    let stricter = Readers {
+        minor_age_rating: 1,
+        ..readers()
+    };
+    let changed = s.making_with(persons(), stricter);
+    assert_eq!(sees(&changed, &caller("di")).await.unwrap().len(), 1);
+    assert_eq!(s.user("di").age, (1, true));
+
+    // Without the record, Kavita is asked, and told only if need be.
+    std::fs::remove_file(s.given()).unwrap();
+    let told = s.updates().len();
+    let stricter = Readers {
+        minor_age_rating: 1,
+        ..readers()
+    };
+    let forgot = s.making_with(persons(), stricter);
+    sees(&forgot, &caller("di")).await.unwrap();
+    assert_eq!(s.updates().len(), told);
+    assert_eq!(config::read_given(&s.given()).unwrap().len(), 1);
+}
+
+/// An installation from before kept no record of what it gave, and may have
+/// given an adult's to someone the household says is under age.
+#[tokio::test]
+async fn a_reader_made_before_there_was_a_record_is_brought_in_step() {
+    let s = Setup::new().await;
+    let persons = s.made_before("bo", &[1, 2], -1);
+    let bridge = s.making(persons);
+    assert_eq!(
+        sees(&bridge, &caller("bo")).await,
+        Ok(vec!["Scans".to_string()])
+    );
+    let bo = s.user("bo");
+    assert_eq!((bo.libraries, bo.age), (vec![1], (2, true)));
+    assert_eq!(bo.key.as_deref(), Some("OLD-SECRET-KEY"));
+
+    // Renamed by an admin since, they are the bridge's still.
+    let s = Setup::new().await;
+    let persons = s.made_before("bo", &[1, 2], -1);
+    let user = s.fake.lock().unwrap().users.remove("bo").unwrap();
+    s.fake.lock().unwrap().users.insert("Robert".into(), user);
+    assert_eq!(
+        sees(&s.making(persons), &caller("bo")).await.unwrap().len(),
+        1
+    );
+    assert_eq!(s.user("Robert").libraries, [1]);
+}
+
+#[tokio::test]
+async fn a_user_made_by_hand_is_an_admins_to_keep() {
+    let s = Setup::new().await;
+    let kim = config::parse_persons("kim KIM-SECRET-KEY\n").unwrap();
+    let before = s.user("kim");
+    let bridge = s.making(kim.clone());
+    for minor in [true, false, true] {
+        let seen = sees(&bridge, &device("kim", true, minor)).await;
+        assert_eq!(seen.unwrap().len(), 2);
+    }
+    assert_eq!(s.user("kim"), before);
+    let seen = s.seen();
+    assert!(!seen.iter().any(|r| r.starts_with("admin")), "{seen:?}");
+    let looks = seen.iter().filter(|r| r.ends_with("/api/Account")).count();
+    assert_eq!(looks, 1, "looked at once: {seen:?}");
+
+    // Nor has every user an email.
+    s.by_hand("kim", |u| u.email.clear());
+    let seen = sees(&s.making(kim.clone()), &caller("kim")).await;
+    assert_eq!(seen.unwrap().len(), 2);
+
+    // But a Kavita that does not say is not one that says by hand.
+    s.fake.lock().unwrap().hide_email = true;
+    let seen = sees(&s.making(kim), &caller("kim")).await;
+    assert_eq!(seen, Err(Code::Storage));
+}
+
+/// Whoever holds the admin key holds all of Kavita, so a home may take it
+/// away once everyone is made. The users it made can then not be changed.
+#[tokio::test]
+async fn with_no_admin_key_a_minor_is_not_given_what_an_adult_was() {
+    let s = Setup::new().await;
+    let made = s.making(Persons::new());
+    sees(&made, &caller("cy")).await.unwrap();
+    sees(&made, &caller("di")).await.unwrap();
+    let persons = config::read_persons(&s.persons()).unwrap();
+
+    for remembered in [true, false] {
+        if !remembered {
+            std::fs::remove_file(s.given()).unwrap();
+        }
+        let bridge = s.bridge(persons.clone());
+        // An adult reads what they were given, be it a minor's.
+        assert_eq!(sees(&bridge, &caller("cy")).await.unwrap().len(), 2);
+        let grown = device("di", true, false);
+        assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 1);
+        // Cy, now under age, was given an adult's.
+        let young = device("cy", true, true);
+        assert_eq!(sees(&bridge, &young).await, Err(Code::NoPerson));
+        // Di is still what she was made as, if the bridge knows it.
+        let di = sees(&bridge, &caller("di")).await;
+        if remembered {
+            assert_eq!(di.unwrap().len(), 1);
+        } else {
+            assert_eq!(di, Err(Code::NoPerson));
+        }
+    }
+    assert!(s.updates().is_empty());
+}
+
+#[tokio::test]
+async fn an_admin_of_kavita_is_left_alone_and_is_no_minors_user() {
+    let s = Setup::new().await;
+    let persons = s.made_before("bo", &[1, 2], -1);
+    s.by_hand("bo", |u| u.roles = vec!["Admin".into()]);
+    let bridge = s.making(persons);
+    let grown = device("bo", true, false);
+    assert_eq!(sees(&bridge, &grown).await.unwrap().len(), 2);
+    assert_eq!(sees(&bridge, &caller("bo")).await, Err(Code::NoPerson));
+    assert!(s.updates().is_empty(), "no role is taken from anyone");
+    s.by_hand("bo", |u| u.roles = vec!["Login".into()]);
+    assert_eq!(sees(&bridge, &caller("bo")).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_asked_twice_at_once_is_made_once_and_to_the_end() {
+    let s = Setup::new().await;
+    let persons = s.made_before("bo", &[1, 2], -1);
+    let bridge = Arc::new(s.making(persons));
+    let one = |bridge: Arc<Bridge>| async move { sees(&bridge, &caller("bo")).await };
+    let (a, b) = tokio::join!(one(bridge.clone()), one(bridge.clone()));
+    assert_eq!((a.unwrap().len(), b.unwrap().len()), (1, 1));
+    assert_eq!(s.updates().len(), 1);
+}
+
+/// A record that cannot be read, or written, costs asking Kavita again.
+#[tokio::test]
+async fn a_record_that_cannot_be_written_does_not_stop_a_reader() {
+    let s = Setup::new().await;
+    let cache = Cache::open(&s.dir.path().join("cache"), 1 << 20).unwrap();
+    let bridge = Bridge::new(Kavita::new(&s.at).unwrap(), Persons::new(), cache, 64)
+        .making_persons(ApiKey::new(ADMIN_KEY), s.persons(), readers())
+        .remembering(s.dir.path().join("gone/given"), Given::new());
+    assert_eq!(sees(&bridge, &caller("di")).await.unwrap().len(), 1);
+    assert_eq!(sees(&bridge, &caller("di")).await.unwrap().len(), 1);
 }

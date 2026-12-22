@@ -72,6 +72,7 @@ CRATES = {
     8: (pathlib.Path("crates/kuri-pub-preview/src/page"), cargo("-p", "kuri-pub-preview", "--", "--ignored")),
     9: (pathlib.Path("crates/kuri-pub-files/src"), cargo("-p", "kuri-pub-files")),
     10: (pathlib.Path("crates/kuri-pub-drive/src"), cargo("-p", "kuri-pub-drive")),
+    11: (pathlib.Path("crates/kuri-pub-library/src"), cargo("-p", "kuri-pub-library")),
 }
 IN_A_BROWSER = {8}
 M = [
@@ -532,6 +533,19 @@ M = [
  ("drive: a claim said twice says nothing", "asker.rs", "        (Some((_, Value::Bool(yes))), None) => Some(*yes),", "        (Some((_, Value::Bool(yes))), _) => Some(*yes),", 10),
  ("drive: adults are the household's", "config.rs", "            Who::Adults => asker.adult(),", "            Who::Adults => true,", 10),
  ("drive: a list of adults of its own is refused", "config.rs", "        if written.adults.is_some() {", "        if false {", 10),
+ ("library: only the household is served", "asker.rs", "        if says(&caller.claims, \"household\") != Some(true) {", "        if false {", 11),
+ ("library: an age not said is under age", "asker.rs", "says(&caller.claims, \"minor\") == Some(false)", "says(&caller.claims, \"minor\") != Some(true)", 11),
+ ("library: a claim said twice says nothing", "asker.rs", "        (Some((_, Value::Bool(yes))), None) => Some(*yes),", "        (Some((_, Value::Bool(yes))), _) => Some(*yes),", 11),
+ ("library: a minor is not given an adult's", "config.rs", "        if adult {\n            Access {", "        if adult || !adult {\n            Access {", 11),
+ ("library: a list of adults of its own is refused in words", "config.rs", "            .is_some_and(|readers| readers.get(\"adults\").is_some())", "            .is_some_and(|_| false)", 11),
+ ("library: a reader out of step is changed", "people.rs", "                given.as_ref() == Some(&maker.readers.access(adult))", "                given.is_some()", 11),
+ ("library: a user made by hand is left alone", "people.rs", "        if !email.eq_ignore_ascii_case(&kavita::marker(person.as_str())) {", "        if false {", 11),
+ ("library: no admin key, no minor on an adult's user", "people.rs", "                adult || given.as_ref().is_some_and(|given| !given.adult())", "                adult || !adult || given.is_none()", 11),
+ ("library: no admin key, no minor on a user not known", "people.rs", "        if asker.adult() {\n            let mut users", "        if true {\n            let mut users", 11),
+ ("library: a change Kavita did not keep is no change", "kavita.rs", "            if told {\n                break;\n            }", "            if told {\n                return Ok(true);\n            }", 11),
+ ("library: an admin of Kavita is no minor's user", "kavita.rs", "                    Err(GiveError::Admin)", "                    Ok(false)", 11),
+ ("library: a user with no email said is not one made by hand", "kavita.rs", "            #[serde(deserialize_with = \"Option::deserialize\")]\n", "", 11),
+ ("library: a change keeps the user's roles", "kavita.rs", "                \"roles\": roles,\n                \"identityProvider\"", "                \"roles\": [\"Login\"],\n                \"identityProvider\"", 11),
 ]
 only = sys.argv[1:]
 bad = []

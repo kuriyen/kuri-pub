@@ -49,14 +49,18 @@
 //! `persons` may start empty or not be there at all. It weighs more than
 //! `persons`: whoever holds it holds the whole of Kavita.
 //!
-//! A person made is given what `[readers]` says at that moment: an adult the
-//! adult libraries with no age limit, anyone else the minor libraries and
-//! the minors' age limit. Who is an adult the gateway says on each request
+//! A user the bridge made is given what `[readers]` says: an adult the adult
+//! libraries with no age limit, anyone else the minor libraries and the
+//! minors' age limit. Who is an adult the gateway says on each request
 //! ([`Asker`](crate::asker::Asker)); there is no list of them here. Anyone
-//! it does not say is an adult is made a minor, and every minor library must
-//! be an adult one too, so a person of whom nothing is said gets less, never
-//! more. The bridge never changes a user's libraries or limit afterwards:
-//! what an admin changes in Kavita stands.
+//! it does not say is an adult is a minor, and every minor library must be an
+//! adult one too, so a person of whom nothing is said gets less, never more.
+//!
+//! What each was last given is kept in `given` in `state`. When what
+//! `[readers]` and the household say is something else, the bridge changes the
+//! user before it answers them; until then, what an admin changes for them in
+//! Kavita stands. Without `given`, or without a person in it, the bridge asks
+//! Kavita what they have, and changes it if need be.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +69,9 @@ use kuri_link::Person;
 use serde::Deserialize;
 
 use crate::kavita::{Access, ApiKey};
+
+/// What the bridge last gave each Kavita user it made.
+pub type Given = BTreeMap<Person, Access>;
 
 /// The cache's default size, in MiB.
 pub const DEFAULT_CACHE_MIB: u64 = 4096;
@@ -115,7 +122,7 @@ const ADULTS_MOVED: &str = "readers.adults is no longer read here: who is an adu
     (`kuri-link-gateway pair phone --nothing --person NAME --adult`), then take the line out \
     (docs/library.md, \"Who reads\")";
 
-/// Who sees what when the bridge makes a person a Kavita user.
+/// Who reads what, among the persons the bridge makes Kavita users.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Readers {
@@ -130,7 +137,7 @@ pub struct Readers {
 }
 
 impl Readers {
-    /// What a person is given when made: an adult's, or a minor's.
+    /// What a person is to read: an adult's, or a minor's.
     pub fn access(&self, adult: bool) -> Access {
         if adult {
             Access {
@@ -290,11 +297,8 @@ pub fn read_admin(path: &Path) -> Result<Option<ApiKey>, String> {
 }
 
 /// Adds `person` with `key` to the persons file at `path`, made if it is
-/// not there. The file is written whole beside it and renamed into place,
-/// so it is never seen half-written, and is private from its first byte.
-/// An error never shows the key.
+/// not there. An error never shows the key.
 pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), String> {
-    use std::io::Write;
     let original = if path.exists() {
         check_private(path)?;
         std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?
@@ -312,6 +316,62 @@ pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), Stri
         text.push('\n');
     }
     text.push_str(&format!("{person}  {}\n", key.secret()));
+    // Changed meanwhile? Then keep that, and fail this one: the caller
+    // undoes it, and the next try reads it. This narrows the window, and
+    // does not close it: `persons` is changed by hand only while the bridge
+    // is stopped.
+    replace(path, &text, || {
+        let now = std::fs::read_to_string(path).unwrap_or_default();
+        if now == original {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "changed while the bridge was adding to it",
+            ))
+        }
+    })
+}
+
+/// Reads what the bridge last gave each user it made from the file at
+/// `path`; nothing if there is none.
+pub fn read_given(path: &Path) -> Result<Given, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Given::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let given: BTreeMap<String, Access> =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    given
+        .into_iter()
+        .map(|(name, access)| {
+            let person = Person::new(name).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok((person, access))
+        })
+        .collect()
+}
+
+/// Writes `given` as the file at `path`, whole and in one step.
+pub fn write_given(path: &Path, given: &Given) -> Result<(), String> {
+    let given: BTreeMap<&str, &Access> = given
+        .iter()
+        .map(|(person, access)| (person.as_str(), access))
+        .collect();
+    let mut text =
+        serde_json::to_string_pretty(&given).map_err(|e| format!("{}: {e}", path.display()))?;
+    text.push('\n');
+    replace(path, &text, || Ok(()))
+}
+
+/// Makes `text` the file at `path`, if `still` agrees just before: written
+/// whole beside it and renamed into place, so it is never seen half-written,
+/// and private from its first byte.
+fn replace(
+    path: &Path,
+    text: &str,
+    still: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::io::Write;
     // A name no one else's write takes: this process's, and this moment's.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -326,21 +386,9 @@ pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), Stri
         file.write_all(text.as_bytes())?;
         file.sync_all()
     });
-    // Changed meanwhile? Then keep that, and fail this one: the caller
-    // undoes it, and the next try reads it. This narrows the window, and
-    // does not close it: `persons` is changed by hand only while the bridge
-    // is stopped.
-    let now = std::fs::read_to_string(path).unwrap_or_default();
-    let unchanged = written.and_then(|()| {
-        if now == original {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(
-                "changed while the bridge was adding to it",
-            ))
-        }
-    });
-    let renamed = unchanged.and_then(|()| std::fs::rename(&new, path));
+    let renamed = written
+        .and_then(|()| still())
+        .and_then(|()| std::fs::rename(&new, path));
     if let Err(e) = renamed {
         let _ = std::fs::remove_file(&new);
         return Err(format!("{}: {e}", path.display()));
@@ -352,8 +400,8 @@ pub fn add_person(path: &Path, person: &Person, key: &ApiKey) -> Result<(), Stri
     Ok(())
 }
 
-/// Removes what a write of the persons file at `path` left when the bridge
-/// stopped in the middle of it: a copy of every key, beside the file.
+/// Removes what a write of the file at `path` left beside it when the bridge
+/// stopped in the middle of it: for the persons file, a copy of every key.
 pub fn clear_unfinished(path: &Path) -> Result<(), String> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Ok(());
@@ -364,7 +412,7 @@ pub fn clear_unfinished(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
-    // Only names `add_person` gives: the prefix, then a number, `-` and a
+    // Only names `replace` gives: the prefix, then a number, `-` and a
     // number.
     let its = |name: &str| {
         name.strip_prefix(&prefix)
@@ -531,6 +579,38 @@ mod tests {
         for list in ["[\"ana\"]", "[]", "\"ana\""] {
             let e = Config::parse(&format!("{READERS}adults = {list}\n")).unwrap_err();
             assert!(e.contains("said once") && e.contains("--adult"), "{e}");
+        }
+    }
+
+    #[test]
+    fn what_was_given_is_read_as_it_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("given");
+        assert_eq!(read_given(&at).unwrap(), Given::new(), "none yet");
+        let readers = Config::parse(READERS).unwrap().readers.unwrap();
+        let person = |name: &str| Person::new(name).unwrap();
+        let mut given = Given::from([(person("ana"), readers.access(true))]);
+        write_given(&at, &given).unwrap();
+        assert_eq!(read_given(&at).unwrap(), given);
+        given.insert(person("bo"), readers.access(false));
+        write_given(&at, &given).unwrap();
+        assert_eq!(read_given(&at).unwrap(), given);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&at).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        for broken in [
+            "",
+            "{",
+            "[]",
+            "{\"Ana\": {}}",
+            "{\"ana\": {\"libraries\": []}}",
+        ] {
+            std::fs::write(&at, broken).unwrap();
+            assert!(read_given(&at).is_err(), "{broken}");
         }
     }
 

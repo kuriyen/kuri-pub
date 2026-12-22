@@ -86,8 +86,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// What a person made is given.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the user the bridge made for a person may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Access {
     /// The libraries, by their names in Kavita.
     pub libraries: Vec<String>,
@@ -95,6 +96,30 @@ pub struct Access {
     pub age_rating: Option<i32>,
     /// Whether series with no age rating are shown, under a limit.
     pub include_unknowns: bool,
+}
+
+impl Access {
+    /// Whether it is an adult's: under no age limit.
+    pub fn adult(&self) -> bool {
+        self.age_rating.is_none()
+    }
+
+    /// The age limit, as Kavita is told it.
+    fn limit(&self) -> AgeRestriction {
+        AgeRestriction {
+            // Kavita's -1 is no limit.
+            age_rating: self.age_rating.unwrap_or(-1),
+            include_unknowns: self.adult() || self.include_unknowns,
+        }
+    }
+}
+
+/// An age limit, as Kavita writes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgeRestriction {
+    age_rating: i32,
+    include_unknowns: bool,
 }
 
 /// Why a person's Kavita user was not made.
@@ -127,11 +152,39 @@ impl fmt::Display for MakeError {
 
 impl std::error::Error for MakeError {}
 
+/// Why a user the bridge made was not given what they are to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GiveError {
+    /// They are an admin of Kavita, who reads everything whatever they are
+    /// given, and are to be given only some of it.
+    Admin,
+    /// A library they are to be given is not in Kavita by that name.
+    NoLibrary(String),
+    /// A step failed, and what they may read now is not known.
+    Failed(Error),
+}
+
+/// The role of a Kavita admin.
+const ADMIN_ROLE: &str = "Admin";
+
 /// A user as the admin's list shows them.
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Member {
     username: Option<String>,
     email: Option<String>,
+    // The rest is needed only to change a user.
+    id: Option<i64>,
+    roles: Option<Vec<String>>,
+    libraries: Option<Vec<LibraryId>>,
+    age_restriction: Option<AgeRestriction>,
+    identity_provider: Option<i32>,
+}
+
+/// A library, of which only the id matters.
+#[derive(Deserialize)]
+struct LibraryId {
+    id: i64,
 }
 
 /// The email the bridge gives a user it makes for `name`: in a domain that
@@ -409,11 +462,7 @@ impl Kavita {
             "email": mark,
             "roles": ["Login"],
             "libraries": libraries,
-            // Kavita's -1 is no limit.
-            "ageRestriction": {
-                "ageRating": access.age_rating.unwrap_or(-1),
-                "includeUnknowns": access.age_rating.is_none() || access.include_unknowns,
-            },
+            "ageRestriction": access.limit(),
         });
         let reply = match self.post(admin, "Account/invite", &[], &invite).await {
             Ok(reply) => reply,
@@ -459,6 +508,97 @@ impl Kavita {
             Ok(key) => Ok(key),
             Err(e) => Err(self.undo(admin, name, &mark, true, e).await),
         }
+    }
+
+    /// The email of the user `session` is for: [`marker`]`(name)` for the one
+    /// the bridge made for `name`, and empty for a user who has none. An
+    /// answer that does not say is an error, not a user with none.
+    pub async fn email(&self, session: &Session) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Me {
+            // Named here, so that leaving it out is not taken for `null`.
+            #[serde(deserialize_with = "Option::deserialize")]
+            email: Option<String>,
+        }
+        let me: Me = self.get(session, "Account", &[]).await?;
+        Ok(me.email.unwrap_or_default())
+    }
+
+    /// Brings the user the bridge made for `name` in step with `access`, as
+    /// `admin` (an admin's session): their libraries and their age limit,
+    /// and nothing else of them. Whether it had to change them.
+    ///
+    /// Kavita is asked again once it was told, so this succeeds only when
+    /// Kavita itself shows the user to have what `access` says. An admin of
+    /// Kavita reads everything whatever they are given: one is left alone
+    /// where `access` is an adult's, and is an error where it is not.
+    pub async fn give(
+        &self,
+        admin: &Session,
+        name: &str,
+        access: &Access,
+    ) -> Result<bool, GiveError> {
+        let odd = |what: &str| GiveError::Failed(Error::Unexpected(what.into()));
+        let mark = marker(name);
+        let mut libraries = self
+            .library_ids(admin, &access.libraries)
+            .await
+            .map_err(GiveError::Failed)?
+            .map_err(GiveError::NoLibrary)?;
+        libraries.sort_unstable();
+        for told in [false, true] {
+            let users: Vec<Member> = self
+                .get(admin, "Users", &[("includePending", "false".into())])
+                .await
+                .map_err(GiveError::Failed)?;
+            let user = users
+                .into_iter()
+                .find(|u| {
+                    u.email
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(&mark))
+                })
+                .ok_or_else(|| odd("the user the bridge made is not in its list"))?;
+            let (Some(id), Some(roles), Some(held), Some(limit), Some(provider)) = (
+                user.id,
+                user.roles,
+                user.libraries,
+                user.age_restriction,
+                user.identity_provider,
+            ) else {
+                return Err(odd("a user without what they may read"));
+            };
+            if roles.iter().any(|role| role == ADMIN_ROLE) {
+                return if access.adult() {
+                    Ok(false)
+                } else {
+                    Err(GiveError::Admin)
+                };
+            }
+            let mut held: Vec<i64> = held.into_iter().map(|library| library.id).collect();
+            held.sort_unstable();
+            if held == libraries && limit == access.limit() {
+                return Ok(told);
+            }
+            if told {
+                break;
+            }
+            // Kavita sets everything said here, so what is not to change is
+            // said as it is.
+            let update = serde_json::json!({
+                "userId": id,
+                "username": user.username,
+                "email": user.email,
+                "roles": roles,
+                "identityProvider": provider,
+                "libraries": libraries,
+                "ageRestriction": access.limit(),
+            });
+            self.post(admin, "Account/update", &[], &update)
+                .await
+                .map_err(GiveError::Failed)?;
+        }
+        Err(odd("it did not keep a change to what a user may read"))
     }
 
     /// Takes away what a failed call made: the user invited at `mark` and

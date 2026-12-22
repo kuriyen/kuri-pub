@@ -12,7 +12,8 @@
 //! is removed; so the same command line serves every start, and it names no
 //! host. Before the first start, put an admin's Kavita key in `admin` (mode
 //! 0600), and the bridge makes each person a Kavita user the first time
-//! their device asks; or put each person in `persons` (mode 0600) by hand.
+//! their device asks, and keeps in `given` what it gave each; or put each
+//! person in `persons` (mode 0600) by hand.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use kuri_link::{Node, Registration, Relays};
 use kuri_pub_client::home::{Found, find, keep, used};
 use kuri_pub_library::cache::Cache;
-use kuri_pub_library::config::{self, Config, Persons};
+use kuri_pub_library::config::{self, Config, Given, Persons};
 use kuri_pub_library::disk::Disk;
 use kuri_pub_library::kavita::Kavita;
 use kuri_pub_library::service::Bridge;
@@ -59,8 +60,22 @@ async fn run() -> Result<(), String> {
     let names: Vec<String> = persons.keys().map(|p| p.to_string()).collect();
     let kavita = Kavita::new(&config.kavita)?;
     let cache = Cache::open(&config.kept("cache"), config.cache_bytes())?;
-    let mut bridge = Bridge::new(kavita, persons, cache, config.page_width);
+    let given_file = config.kept("given");
+    config::clear_unfinished(&given_file)?;
+    // Only a record: without it, Kavita is asked what each person has.
+    let given = config::read_given(&given_file).unwrap_or_else(|e| {
+        eprintln!("kuri-pub-library: {e}: asking Kavita again what each person was given");
+        Given::new()
+    });
+    let mut bridge =
+        Bridge::new(kavita, persons, cache, config.page_width).remembering(given_file, given);
     let making = admin.is_some();
+    if !making && config.readers.is_some() {
+        eprintln!(
+            "kuri-pub-library: [readers] is not applied: there is no admin key to make or \
+             change anyone with"
+        );
+    }
     if let Some(admin) = admin {
         // No default of every library: who sees what is said, or the
         // bridge makes no one.

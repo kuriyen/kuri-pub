@@ -240,6 +240,10 @@ fn answer(
         ("GET", "/api/Server/server-info-slim") => {
             json(serde_json::json!({ "kavitaVersion": "0.9.1.4", "installId": "x" }))
         }
+        // Made by hand, each of them.
+        ("GET", "/api/Account") => json(serde_json::json!({
+            "username": user, "email": format!("{user}@example.org"),
+        })),
         ("GET", "/api/Library/libraries") => {
             json(serde_json::json!([{ "id": 1, "name": "Scans", "type": 2 }]))
         }
@@ -974,6 +978,7 @@ async fn a_token_kavita_no_longer_takes_is_replaced_once() {
         asked,
         [
             "ana POST /api/Plugin/authenticate",
+            "ana GET /api/Account",
             "ana GET /api/Library/libraries",
             "- GET /api/Library/libraries",
             "ana POST /api/Plugin/authenticate",

@@ -7,5 +7,6 @@ pub mod config;
 pub mod disk;
 pub mod kavita;
 pub mod pdf;
+mod people;
 pub mod range;
 pub mod service;
