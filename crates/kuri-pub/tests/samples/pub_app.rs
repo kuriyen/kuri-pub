@@ -10,6 +10,7 @@ use kuri_pub::methods::{
     SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
 };
 use kuri_pub::names::{MAX_LABEL, MAX_NAME, MAX_PATH, MAX_VERSION};
+use kuri_pub::told::{OfVersion, TOLD};
 use kuri_pub::{
     Channel, Code, Dep, Digest, Fault, Kind, Manifest, ManifestBuilder, Name, Origin,
     ReportedDigest, Version, access, cbor,
@@ -389,8 +390,20 @@ fn changes(f: &mut Folder) {
         told: None,
     };
     f.args(methods::OFFER, "", &offer);
+    let with_their_words = OfferArgs {
+        told: Some(crate::words()),
+        ..offer
+    };
+    f.args(methods::OFFER, "told", &with_their_words);
     f.reply(methods::OFFER, "", &published(&page(), true));
     f.reply(methods::OFFER, "again", &published(&page(), false));
+    let of = OfVersion {
+        kind: page().kind().clone(),
+        name: page().name().clone(),
+        version: page().version().clone(),
+    };
+    f.args(TOLD, "", &of);
+    crate::told(f);
 
     let args = SetChannelArgs {
         kind: kind("mod.bg3"),

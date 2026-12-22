@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use ciborium::Value;
 use kuri_pub::fault::CODES;
 use kuri_pub::forget::FORGET;
+use kuri_pub::told::TOLD;
 use kuri_pub::{Code, Fault, cbor};
 
 use crate::folder::{App, Folder};
@@ -128,9 +129,9 @@ fn every_method_has_its_samples() {
 #[test]
 fn every_name_in_a_module_is_a_methods_or_known_not_to_be() {
     for app in APPS {
-        // `forget` is asked of any app, and has a module of its own.
-        let own = app.methods.iter().map(|m| m.name).filter(|m| *m != FORGET);
-        let named: BTreeSet<&str> = own.collect();
+        // Two are asked of more than one app, and have modules of their own.
+        let own = app.methods.iter().map(|m| m.name);
+        let named: BTreeSet<&str> = own.filter(|m| ![FORGET, TOLD].contains(m)).collect();
         let (others, methods): (Vec<_>, Vec<_>) = texts(app.module)
             .into_iter()
             .partition(|(constant, _)| app.not_methods.contains(constant));

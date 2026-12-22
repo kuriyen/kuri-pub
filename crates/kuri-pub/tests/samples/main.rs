@@ -24,6 +24,7 @@ mod whole;
 use std::path::PathBuf;
 
 use folder::{App, Folder};
+use kuri_pub::told::{TOLD, Told, ToldReply};
 
 /// Every app a page speaks to, each a folder in `samples/`.
 pub const APPS: [&App; 5] = [
@@ -39,6 +40,28 @@ pub const WHEN: u64 = 1_767_254_400_000;
 
 /// Five GiB, a size past 32 bits.
 pub const LARGE: u64 = 5 << 30;
+
+/// What a person had told their assistant.
+pub fn words() -> Told {
+    Told {
+        text: "把按鈕改成藍色".into(),
+        at: WHEN,
+        cut: false,
+    }
+}
+
+/// What `told` answers, of the two apps that have it alike.
+pub fn told(f: &mut Folder) {
+    let told = Some(words());
+    f.reply(TOLD, "", &ToldReply { told });
+    let told = Some(Told {
+        text: "the beginning of all they said".into(),
+        cut: true,
+        ..words()
+    });
+    f.reply(TOLD, "cut", &ToldReply { told });
+    f.reply(TOLD, "none", &ToldReply { told: None });
+}
 
 /// Where the samples are kept.
 pub fn samples() -> PathBuf {

@@ -33,6 +33,9 @@ manifest beside it.
 | `versions.reply.cbor` | the second is a candidate, held for one person |
 | `set_channel.args.cbor` | moves the channel if it is still at `seq` 3; `.first` if there is no such channel yet; `.whatever` wherever it is |
 | `set_channel.reply.first.cbor` | a new channel: `previous` is there, and `null` |
+| `offer.args.told.cbor` | with what the person had told their assistant; `offer.args.cbor` where that is not known |
+| `told.reply.cbor`, `told.reply.cut.cbor` | what they had told it; more was said than is here when `cut` is there |
+| `told.reply.none.cbor` | it is not known: say so, and show nothing in its place |
 | `deliver.reply.again.cbor` | all of it was there already: nothing `copied` |
 | `later.manifest.reply.keys.cbor` | a manifest with keys unknown to you at every depth. They count in its digest |
 | `later.list.reply.names.cbor` | names that are refused in a request today. Read the page, and pass over what you cannot ask for |

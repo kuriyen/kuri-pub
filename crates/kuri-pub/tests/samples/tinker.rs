@@ -9,6 +9,7 @@ use kuri_pub::tinker::{
     self, AnswerArgs, Event, FOLLOW, FollowArgs, Item, Items, LINK, LINKING, LinkArgs, Linking,
     STOP_LINKING, Said, SayArgs, StopArgs, Welcome,
 };
+use kuri_pub::told::{OfPerson, TOLD, ToldReply};
 use kuri_pub::{Code, access, cbor};
 
 use crate::WHEN;
@@ -232,6 +233,14 @@ fn make(f: &mut Folder) {
         number: 7,
     };
     f.args(FORGET, "", &gone);
+    let whose = |agent: &str| OfPerson {
+        person: "ana".into(),
+        agent: agent.into(),
+    };
+    f.args(TOLD, "", &whose("tinker"));
+    crate::told(f);
+    f.args(TOLD, "other", &whose("another"));
+    f.reply(TOLD, "other", &ToldReply { told: None });
 
     later(f);
     f.faults(

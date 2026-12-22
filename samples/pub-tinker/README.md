@@ -3,7 +3,13 @@
 The conversation with the home's assistant ([tinker.md](../../docs/tinker.md)).
 
 `answer`, `stop` and `forget` answer nothing, which is `null`: they have no
-sample of a reply. `forget` is the setup's to ask, and no device's.
+sample of a reply. `forget` is the setup's to ask and `told` the builder's, and
+no device's.
+
+**`say`, `answer` and `stop`** name the `log` of the conversation they belong
+to: the one on the screen when the person wrote or chose, and not the one of a
+welcome that came since. If the assistant is in another by now, they are
+refused with `not_found`, and it heard nothing.
 
 **`link`, `linking` and `stop_linking`** answer with how a question for the
 person's assistant stands: a map with a `state`, and what else is in it goes by
@@ -45,3 +51,6 @@ nothing came for well over 15 seconds is broken too, since the service says
 | `linking.reply.linked.cbor` | they agreed |
 | `linking.reply.ended.cbor` | it is over without that: `how` is one of the words in tinker.md, and `why` is for the person |
 | `say.reply.cbor`, `say.reply.waits.cbor` | the assistant works on it now: `turn`; or it waits: `ahead` |
+| `told.reply.cbor`, `told.reply.cut.cbor` | what the person said that the assistant is at work on; more was said than is here when `cut` is there |
+| `told.reply.none.cbor` | it is at work on nothing its person said |
+| `told.args.other.cbor`, `told.reply.other.cbor` | the change is of another agent of theirs, and what they told this one is not why |
