@@ -2,8 +2,14 @@
 
 The conversation with the home's assistant ([tinker.md](../../docs/tinker.md)).
 
-`answer` and `stop` answer nothing, which is `null`: they have no sample of a
-reply.
+`answer`, `stop` and `forget` answer nothing, which is `null`: they have no
+sample of a reply. `forget` is the setup's to ask, and no device's.
+
+**`link`, `linking` and `stop_linking`** answer with how a question for the
+person's assistant stands: a map with a `state`, and what else is in it goes by
+that. Linked is `linked` and nothing else. A `state` you do not know
+(`later.linking.reply.state.cbor`) and a `how` you do not know are one more way
+of not being linked.
 
 **`follow`** is a stream of CBOR items back to back, with no lengths and
 nothing between them (a CBOR sequence, RFC 8742). Decode one item, and the next
@@ -29,8 +35,13 @@ nothing came for well over 15 seconds is broken too, since the service says
 |---|---|
 | `follow.args.cbor` | the first time: everything that is kept |
 | `follow.args.back.cbor` | coming back, with the `log` and the newest `n` you have |
+| `follow.event.welcome.account.cbor` | with the name of the account whose assistant it is, to show it |
 | `follow.event.welcome.missed.cbor` | some of what came since is gone: forget what you have, and take what comes as new |
 | `follow.event.question.cut.cbor` | a question of which only the beginning is here: say so before the person answers |
 | `follow.event.turn.alone.cbor` | the assistant began by itself: no `message` |
 | `follow.event.ended.failed.cbor` | `why` is there when a turn failed |
+| `linking.reply.cbor` | nobody was asked |
+| `linking.reply.asked.cbor`, `linking.reply.open.cbor` | the question waits, and with the second can be opened from here: `open` is there, an address on the one site the bridge may send people to |
+| `linking.reply.linked.cbor` | they agreed |
+| `linking.reply.ended.cbor` | it is over without that: `how` is one of the words in tinker.md, and `why` is for the person |
 | `say.reply.cbor`, `say.reply.waits.cbor` | the assistant works on it now: `turn`; or it waits: `ahead` |

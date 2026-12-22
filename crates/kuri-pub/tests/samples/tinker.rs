@@ -4,8 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ciborium::Value;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::tinker::{
-    self, AnswerArgs, Event, FOLLOW, FollowArgs, Item, Items, Said, SayArgs, StopArgs, Welcome,
+    self, AnswerArgs, Event, FOLLOW, FollowArgs, Item, Items, LINK, LINKING, LinkArgs, Linking,
+    STOP_LINKING, Said, SayArgs, StopArgs, Welcome,
 };
 use kuri_pub::{Code, access, cbor};
 
@@ -15,7 +17,7 @@ use crate::folder::{self, App, Folder};
 pub const APP: App = App {
     name: tinker::APP,
     methods: access::TINKER,
-    no_reply: &[tinker::ANSWER, tinker::STOP],
+    no_reply: &[tinker::ANSWER, tinker::STOP, FORGET],
     module: include_str!("../../src/tinker.rs"),
     not_methods: &["APP"],
     document: include_str!("../../../../docs/tinker.md"),
@@ -175,6 +177,13 @@ fn make(f: &mut Folder) {
     let mut stream = vec![welcome(6, 0)];
     f.event(FOLLOW, "welcome", "", encoded(&stream[0]));
     f.event(FOLLOW, "welcome", "missed", encoded(&welcome(1 << 33, 40)));
+    let named = Item::Welcome(Welcome {
+        log: LOG.into(),
+        last: 6,
+        missed: 0,
+        account: Some("ana".into()),
+    });
+    f.event(FOLLOW, "welcome", "account", encoded(&named));
     f.event(FOLLOW, "still", "", encoded(&Item::Still));
     for (case, event) in events() {
         let kind = event.kind.clone();
@@ -217,6 +226,13 @@ fn make(f: &mut Folder) {
     };
     f.args(tinker::STOP, "", &stop);
 
+    linking(f);
+    let gone = ForgetArgs {
+        person: "ana".into(),
+        number: 7,
+    };
+    f.args(FORGET, "", &gone);
+
     later(f);
     f.faults(
         &[
@@ -248,6 +264,50 @@ fn make(f: &mut Folder) {
         ],
         None,
     );
+}
+
+/// How a question for a person's assistant stands: every way there is, for
+/// the method that only asks that, and for the two that change it what they
+/// mostly answer.
+fn linking(f: &mut Folder) {
+    for method in [LINK, LINKING, STOP_LINKING] {
+        f.args(method, "", &LinkArgs {});
+    }
+    let asked = |open: Option<&str>| Linking::Asked {
+        until: WHEN + 600_000,
+        place: "home".into(),
+        open: open.map(str::to_owned),
+    };
+    let opens = asked(Some("https://home.example/q/7"));
+    f.reply(LINK, "", &asked(None));
+    f.reply(LINK, "open", &opens);
+    f.reply(STOP_LINKING, "", &Linking::None);
+
+    f.reply(LINKING, "", &Linking::None);
+    f.reply(LINKING, "asked", &asked(None));
+    f.reply(LINKING, "open", &opens);
+    let linked = Linking::Linked {
+        account: "ana".into(),
+    };
+    f.reply(LINKING, "linked", &linked);
+    let ended = Linking::Ended {
+        how: "refused".into(),
+        why: "the account said no".into(),
+    };
+    f.reply(LINKING, "ended", &ended);
+
+    // Whoever adds a way to stand comes by here, and gives it a sample.
+    match linked {
+        Linking::None | Linking::Asked { .. } | Linking::Linked { .. } => {}
+        Linking::Ended { .. } | Linking::Unknown => {}
+    }
+
+    // A way to stand that this has no word for: not linked, whatever else
+    // it is.
+    let read = f.later("linking.reply.state", &linked, |v| {
+        folder::set(v, "state", Value::Text("paused".into()));
+    });
+    assert_eq!(read, Linking::Unknown);
 }
 
 /// What a newer bridge, or a newer assistant behind this one, may say.
