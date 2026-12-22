@@ -317,6 +317,12 @@ nobody moved it since it looked. With `--from`, a command written while
 the channel was at one version leaves it alone once someone has moved it
 on: the patch tab's from-home plans are written that way.
 
+## A client in another language
+
+[samples/](samples/README.md) holds what the services are asked and what they
+answer, one value a file, as the bytes are on the wire. Copy the folder and
+check your own reading and writing against it.
+
 Before contributing, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

@@ -9,6 +9,10 @@ to it.
 Both tables (methods, manifest keys) only grow once released. A reader ignores
 what it does not know; a depot keeps it.
 
+[samples/pub/](../samples/pub/README.md) has the arguments and the replies of
+every method below as bytes, and what a later depot may answer: a client in
+another language is checked against them.
+
 **Requests are checked, replies are read as written.** The depot enforces the
 rules below on what it receives, and a client checks them when it builds a
 request. In a reply, kinds, names, versions and channels are plain text and a
