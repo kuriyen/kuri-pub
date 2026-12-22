@@ -851,7 +851,7 @@ async fn an_owner_is_shown_the_household() {
         runs.map(|s| s.service.as_str()).collect::<Vec<_>>(),
         ["drive"]
     );
-    assert_eq!(household.services.len(), 6);
+    assert_eq!(household.services.len(), 7);
     assert_eq!(household.trouble, None);
 
     // Its key may be said in capitals, as the gateway takes it.

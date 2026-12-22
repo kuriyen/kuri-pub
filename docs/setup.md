@@ -381,7 +381,9 @@ Each service's manifest sorts its methods into four kinds:
 
 - **Read** methods show what the service holds to whoever was given it.
 - **Member** methods let whoever was given it use it: a reader's progress,
-  a file put into a place they may change.
+  a file put into a place they may change. All of chat's are member
+  methods, those that only read included: what people say to each other is
+  for their own app and its page, and never for a preview.
 - **Owner** methods change who sees what, add what can be seen, or show
   what only an owner may see:
   - the household, and everything setup shows of it: its persons, who is
@@ -666,6 +668,7 @@ for an owner who has lost every device.
 The services page lists those the home can run, and those it runs:
 - the library;
 - the drive;
+- chat, which kuri-dot serves beside the household;
 - the tools;
 - "Ask for a change" (the assistant and the builder).
 

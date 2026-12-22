@@ -27,14 +27,49 @@ pub const DRIVE: &str = "drive";
 /// The bridge to the home's assistant, through which owners talk with it.
 pub const TINKER: &str = "tinker";
 
+/// Chat, which kuri-dot serves, as the app of the same name.
+pub const CHAT: &str = "chat";
+
+/// Chat's methods, by kuri-dot's own rule: they are for a person, in the
+/// native app and on the app's page. So those that only read are a member's
+/// as well. A preview would have them otherwise, and that is code no one has
+/// checked, reading what people say to each other.
+const CHATS: &[Method] = &[
+    member("chat.people"),
+    member("chat.direct"),
+    member("chat.group"),
+    member("chat.add"),
+    member("chat.remove"),
+    member("chat.list"),
+    member("chat.get"),
+    member("chat.messages"),
+    member("chat.say"),
+    member("chat.edit"),
+    member("chat.recall"),
+    member("chat.react"),
+    member("chat.read"),
+    member("chat.changes"),
+    member("chat.follow"),
+    member("chat.upload"),
+    member("chat.download"),
+];
+
+const fn member(name: &'static str) -> Method {
+    Method {
+        name,
+        kind: MethodKind::Member,
+        services: &[],
+    }
+}
+
 /// The services a home can run, by name.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog(Services);
 
 impl Catalog {
-    /// pub's services. Those of "Ask for a change", which are the builder, its
-    /// previewer and the bridge to the assistant, are among them if there is
-    /// an app the builder may change: `builder` names those as
+    /// pub's services, and chat. Those of "Ask for a change", which are the
+    /// builder, its previewer and the bridge to the assistant, are among them
+    /// if there is an app the builder may change: `builder` names those as
     /// [`kuri_pub::build::app_for`] does.
     pub fn new(builder: impl IntoIterator<Item = String>) -> Catalog {
         let one = |app: &str, table| vec![served(app, table)];
@@ -42,6 +77,7 @@ impl Catalog {
             (PUB.to_owned(), one(methods::APP, access::PUB)),
             (LIBRARY.to_owned(), one(library::APP, access::LIBRARY)),
             (DRIVE.to_owned(), one(drive::APP, access::DRIVE)),
+            (CHAT.to_owned(), one(CHAT, CHATS)),
         ]);
         let builds: Vec<Served> = builder
             .into_iter()
@@ -178,7 +214,7 @@ mod tests {
         assert_eq!(written, here);
 
         let catalog = Catalog::new([build.to_owned()]);
-        let served: BTreeMap<&str, &[Method]> = catalog
+        let mut served: BTreeMap<&str, &[Method]> = catalog
             .0
             .values()
             .flatten()
@@ -188,6 +224,8 @@ mod tests {
             .into_iter()
             .map(|(_, app, methods)| (app, methods))
             .collect();
+        // kuri-dot's, whose table is here.
+        assert_eq!(served.remove(CHAT), Some(CHATS));
         assert_eq!(served, known);
     }
 
@@ -224,6 +262,37 @@ mod tests {
         }
         // A home that changes no app has no assistant to talk with.
         assert!(!Catalog::new([]).knows(TINKER));
+    }
+
+    /// What people say to each other is theirs to read in their own app and
+    /// on its page, and nowhere else, an owner's preview included.
+    #[test]
+    fn chat_is_for_a_persons_app_and_page() {
+        let serving = Catalog::new([]).serving(&running(&[CHAT]));
+        let given: BTreeSet<String> = [CHAT.to_owned()].into();
+        for owner in [false, true] {
+            for (role, talks) in [
+                (Role::App, true),
+                (Role::Page, true),
+                (Role::Setup, false),
+                (Role::Preview, false),
+                (Role::Agent, false),
+            ] {
+                let who = Holder {
+                    owner,
+                    given: given.clone(),
+                    ..Holder::default()
+                };
+                let scope = grants::device(role, Some(&who), &serving);
+                for method in CHATS {
+                    let may = scope.allows(CHAT, method.name);
+                    assert_eq!(may, talks, "{role}, {}", method.name);
+                }
+            }
+        }
+        let without = Holder::default();
+        let scope = grants::device(Role::Page, Some(&without), &serving);
+        assert!(!scope.allows(CHAT, "chat.people"), "it was not given");
     }
 
     /// Setup's own methods are an owner's from the first change on, and are
@@ -292,7 +361,7 @@ mod tests {
         let catalog = Catalog::new([]);
         assert_eq!(
             catalog.names().collect::<Vec<_>>(),
-            ["drive", "library", "pub"]
+            ["chat", "drive", "library", "pub"]
         );
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
         assert!(catalog.knows("builder") && catalog.knows("previewer"));
@@ -307,6 +376,7 @@ mod tests {
         assert_eq!(
             scope.rules().collect::<Vec<_>>(),
             [
+                "chat/forget",
                 "dot/household.read",
                 "dot/household.write",
                 "pub-build:app:page/forget",
