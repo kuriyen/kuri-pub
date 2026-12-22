@@ -292,10 +292,10 @@ setup, of the gateway or of the machine resumes them. For one person and
 one service it applies changes in order: a grant that follows a `forget`
 still owed waits until that `forget` has been answered, so a late
 `forget` never takes away what a later change gave back. Each `forget`
-carries the number of the change it is owed for, and a service that has
-answered that number for that person, or a later one, answers again
-without doing anything: one that setup gave up waiting for may still
-arrive.
+carries the number of the last change that took the service from that
+person, and a service that has answered that number for that person, or a
+later one, answers again without doing anything: one that setup gave up
+waiting for may still arrive.
 
 **A `forget` that cannot be done.** The depot takes nothing off the disk
 while one of its versions does not read, whoever's it is: it cannot know
