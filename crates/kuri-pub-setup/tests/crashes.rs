@@ -1236,7 +1236,7 @@ fn someone_comes_and_goes(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> +
 }
 
 /// Someone becomes an owner, with a setup page, and stops being one. Their
-/// assistant keeps to its own methods.
+/// assistant keeps to its own methods, and goes when they are made a minor.
 fn an_owner_for_a_while(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
     Box::pin(async {
         let (ana, bo) = (Some("ana"), Some("bo"));
@@ -1254,6 +1254,8 @@ fn an_owner_for_a_while(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '
         // A page of theirs that no one has opened yet.
         home.ticket(bo, &device("bo", Role::Setup)).await;
         home.make(ana, owns("bo", false)).await;
+        let (person, minor) = ("bo".into(), true);
+        home.make(ana, Change::SetMinor { person, minor }).await;
     })
 }
 

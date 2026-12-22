@@ -19,7 +19,11 @@ same. It is text someone typed, so never put it into a page as markup.
 adult's, in their `agents`, and has a name and perhaps a `display` as people
 do. `add_agent` makes one, and `pair` with its name then answers with a ticket
 for its program. A program with any other name only acts for the person, as the
-assistant does, and is in no one's `agents`.
+assistant does, and is in no one's `agents`. A minor has neither, and there is
+no leave an owner could give them: `add_agent` and `pair` for an agent answer
+`minor_agent`. When someone is made a minor, the programs that acted for them
+are gone from their `devices`. While someone has `agents` of their own,
+`set_minor` is refused with `minor_agent`: remove those first.
 
 **A device** has a `role`, one of `app`, `setup`, `page`, `preview` and
 `agent`, and with the last the name of the `agent`. Show one of another role as one you

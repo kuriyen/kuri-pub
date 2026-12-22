@@ -444,6 +444,12 @@ where
     async fn go_on(&mut self) {
         if self.follow.due() {
             self.follow().await;
+            if self.at_end
+                && let Err(e) = self.mend().await
+            {
+                self.troubles.log = Some(e.to_string());
+                self.follow.failed();
+            }
         }
         if self.look <= Instant::now() {
             self.look().await;
@@ -810,6 +816,10 @@ where
                     format!("this home cannot run a service called {service:?}"),
                 ));
             }
+            Change::AddAgent { person, .. } => {
+                self.check(by)?;
+                self.refuse_minor(person)?;
+            }
             // It would be nothing they can use. And someone who then stops
             // being an owner would still have it, by name, so it would never
             // be asked to forget them.
@@ -820,28 +830,6 @@ where
                     Code::NotOwner,
                     format!("{service} is for owners alone, and they all have it"),
                 ));
-            }
-            // A program that acts for someone may be called what no one in
-            // the household is. It is not to become someone by that.
-            Change::AddPerson { person: name, .. } | Change::AddAgent { agent: name, .. } => {
-                if let Some(whose) = self.acts_as(name) {
-                    let why = format!("a program called {name} acts for {whose}: unpair it first");
-                    return Err(Fault::new(Code::Conflict, why));
-                }
-            }
-            // The programs paired as it go first, so that none is left that
-            // is no one's agent.
-            Change::RemoveAgent { agent } if self.kept.home.agents.contains_key(agent) => {
-                let is_it = |device: &Device| device.agent.as_ref() == Some(agent);
-                self.withdraw(by, is_it).await?;
-                let devices = self.kept.home.devices.iter();
-                let programs: Vec<String> = devices
-                    .filter(|(_, device)| is_it(device))
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for device in programs {
-                    self.write(by, &Change::RemoveDevice { device }).await?;
-                }
             }
             // No ticket is to make a device that its person could no longer
             // have. An owner who cannot stop being one keeps theirs.
@@ -870,21 +858,29 @@ where
         self.write(by, &change).await
     }
 
-    /// For whom a program acts, or is about to, that is called `name` and is no
-    /// agent of the household's.
-    fn acts_as(&self, name: &str) -> Option<&str> {
-        let home = &self.kept.home;
-        let tickets = home.tickets.values().map(|ticket| &ticket.pairs);
-        let mut paired = home.devices.values().chain(tickets);
-        let program = paired.find(|device| device.agent.as_deref() == Some(name));
-        program
-            .filter(|_| !home.agents.contains_key(name))
-            .map(|device| device.person.as_str())
+    /// Writes what a log from before this setup may lack: that no program acts
+    /// for a minor.
+    async fn mend(&mut self) -> Result<(), Fault> {
+        for change in self.kept.home.without_minors_programs() {
+            self.write(None, &change).await?;
+        }
+        Ok(())
     }
 
-    /// Refuses to pair a program for `person` under the name of someone it is
-    /// not: anyone in the household but that person's own agent, or anyone who
-    /// left it.
+    /// Refuses an agent for `person`, of either kind, if they are a minor:
+    /// whatever kuri-dot would allow, and before it is asked.
+    fn refuse_minor(&self, person: &str) -> Result<(), Fault> {
+        match self.kept.home.is_minor(person) {
+            true => Err(Fault::new(
+                Code::MinorAgent,
+                format!("{person} is a minor, and no agent is for one"),
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// Refuses to pair a program called `name` for `person` as kuri-dot does:
+    /// under the name of anyone it is not.
     fn check_agent(&self, name: &str, person: &str) -> Result<(), Fault> {
         let home = &self.kept.home;
         let refused = |code, why| Err(Fault::new(code, why));
@@ -893,13 +889,10 @@ where
             Some(agent) => {
                 let whose = &agent.person;
                 let why = format!("{name} is {whose}'s agent, and acts for no one else");
-                refused(Code::Conflict, why)
-            }
-            None if home.persons.contains_key(name) => {
-                refused(Code::Conflict, format!("{name} is a person, and no agent"))
+                refused(Code::NotFound, why)
             }
             None if home.used(name) => {
-                let why = format!("{name} was given to someone who left the household");
+                let why = format!("{name} is or was the name of someone else in the household");
                 refused(Code::NameUsed, why)
             }
             None => Ok(()),
@@ -944,6 +937,9 @@ where
                 Code::NotOwner,
                 format!("{person} is not an owner, so a setup page of theirs could set nothing up"),
             ));
+        }
+        if device.role == Role::Agent {
+            self.refuse_minor(person)?;
         }
         if let Some(agent) = &device.agent {
             self.check_agent(agent, person)?;

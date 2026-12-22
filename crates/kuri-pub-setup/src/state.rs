@@ -37,7 +37,7 @@ pub const NEXT: &str = "household.json.next";
 pub const ASIDE: &str = "household.json.unreadable";
 
 /// How the file is laid out. Raised when it changes; setup reads no other.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// What setup knows, and what it still owes: all taken in up to one change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,8 +391,8 @@ mod tests {
         for bad in [
             String::new(),
             whole[..whole.len() - 1].to_owned(),
-            whole.replace("\"format\":3", "\"format\":4"),
-            whole.replace("\"format\":3", "\"format\":3,\"more\":0"),
+            whole.replace("\"format\":4", "\"format\":5"),
+            whole.replace("\"format\":4", "\"format\":4,\"more\":0"),
         ] {
             fs::write(&path, &bad).unwrap();
             let e = store.read().unwrap_err();

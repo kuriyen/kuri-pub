@@ -122,7 +122,8 @@ pub enum Change {
         /// Their name.
         person: String,
     },
-    /// A person is said to be under age, or not.
+    /// A person is said to be under age, or not. No agent is for a minor, so
+    /// the programs that act for whoever is made one are unpaired.
     SetMinor {
         /// Their name.
         person: String,
@@ -162,13 +163,14 @@ pub enum Change {
         #[serde(rename = "for")]
         person: String,
     },
-    /// An agent is removed. Its name stays used.
+    /// An agent is removed, with the programs paired as it. Its name stays
+    /// used.
     RemoveAgent {
         /// Its name.
         agent: String,
     },
-    /// Whether a minor may reach agents. None may now, whatever a log from
-    /// before says, and setup writes none of these.
+    /// Whether a minor may have programs act for them. None may now, whatever a
+    /// log from before says: it changes nothing, and no one writes another.
     SetAgents {
         /// Their name.
         person: String,
@@ -425,12 +427,13 @@ impl Home {
                     .agents
                     .extract_if(.., |_, agent| agent.person == *person);
                 self.removed_agents.extend(theirs.map(|(name, _)| name));
-                self.devices.retain(|_, device| device.person != *person);
-                self.tickets
-                    .retain(|_, ticket| ticket.pairs.person != *person);
+                self.drop_devices(|device| device.person == *person);
             }
             Change::SetMinor { person, minor } => {
                 self.resident(person)?.minor = *minor;
+                if *minor {
+                    self.drop_programs_of(person);
+                }
             }
             Change::SetOwner { person, owner } => self.resident(person)?.owner = *owner,
             Change::SetDisplay { name, display } => {
@@ -457,6 +460,7 @@ impl Home {
                     return unfit(format!("no agent {agent} in the household"));
                 }
                 self.removed_agents.insert(agent.clone());
+                self.drop_devices(|device| device.agent.as_ref() == Some(agent));
             }
             Change::SetAgents { person, .. } => {
                 self.resident(person)?;
@@ -536,6 +540,18 @@ impl Home {
         Ok(())
     }
 
+    /// Removes the devices that `which` picks, and the tickets that would make
+    /// one. The gateway lets go of them as it is brought to this household.
+    fn drop_devices(&mut self, which: impl Fn(&Device) -> bool) {
+        self.devices.retain(|_, device| !which(device));
+        self.tickets.retain(|_, ticket| !which(&ticket.pairs));
+    }
+
+    /// Removes the programs that act for `person`, who is to have none.
+    fn drop_programs_of(&mut self, person: &str) {
+        self.drop_devices(|device| device.person == person && device.agent.is_some());
+    }
+
     /// Whether `name` was ever given to a person or an agent, one removed
     /// since included.
     pub fn used(&self, name: &str) -> bool {
@@ -577,9 +593,35 @@ impl Home {
         })
     }
 
+    /// Whether `person` is under age. Someone the household does not hold is
+    /// not said to be.
+    pub fn is_minor(&self, person: &str) -> bool {
+        self.persons.get(person).is_some_and(|p| p.minor)
+    }
+
+    /// The changes that take from every minor the programs paired for them, or
+    /// about to be: only a log from when a minor could be let have one
+    /// ([`Change::SetAgents`]) leaves any.
+    pub fn without_minors_programs(&self) -> Vec<Change> {
+        let is = |device: &Device| device.role == Role::Agent && self.is_minor(&device.person);
+        let tickets = self.tickets.iter().filter(|(_, ticket)| is(&ticket.pairs));
+        let tickets = tickets.map(|(name, _)| Change::WithdrawTicket {
+            ticket: name.clone(),
+        });
+        let devices = self.devices.iter().filter(|(_, device)| is(device));
+        let devices = devices.map(|(key, _)| Change::RemoveDevice {
+            device: key.clone(),
+        });
+        tickets.chain(devices).collect()
+    }
+
     /// What `device` may use of `services`, for whom it is and with what
     /// `forgets` still keeps them from.
     pub fn allows(&self, device: &Device, forgets: &Forgets, services: &Services) -> Scope {
+        // Whatever kuri-dot has let the log say.
+        if device.role == Role::Agent && self.is_minor(&device.person) {
+            return Scope::none();
+        }
         let holder = self.holder(&device.person, forgets);
         let dot = device.agent.as_ref().and_then(|name| self.agents.get(name));
         match dot {
@@ -919,6 +961,79 @@ mod tests {
         }
     }
 
+    fn pairs(ticket: &str, person: &str, agent: &str) -> Change {
+        Change::IssueTicket {
+            ticket: s(ticket),
+            person: s(person),
+            role: Role::Agent,
+            agent: Some(s(agent)),
+            expires: 600,
+        }
+    }
+
+    /// The home, with a program paired and another about to be, for ana as an
+    /// agent of hers, and for each as one that only acts for them. Bo, a minor,
+    /// was let have one: such a log is from before no one could be.
+    fn home_with_programs() -> Home {
+        let mut home = home();
+        for change in [set_agents(true), add_agent("helper", "ana")] {
+            home.take(&change).unwrap();
+        }
+        for (seed, person, agent) in [
+            (3, "ana", "helper"),
+            (4, "ana", "tinker"),
+            (5, "bo", "tinker"),
+        ] {
+            home.take(&pairs("T", person, agent)).unwrap();
+            let pair = Change::PairDevice {
+                device: key(seed),
+                ticket: s("T"),
+            };
+            home.take(&pair).unwrap();
+            home.take(&pairs(&format!("T{seed}"), person, agent))
+                .unwrap();
+        }
+        home
+    }
+
+    fn set_agents(allowed: bool) -> Change {
+        let person = s("bo");
+        Change::SetAgents { person, allowed }
+    }
+
+    fn set_minor(minor: bool) -> Change {
+        let person = s("bo");
+        Change::SetMinor { person, minor }
+    }
+
+    /// An agent that is removed, and someone made a minor, leave no program
+    /// behind that is paired as it, or for them. Everyone else's stay, and so
+    /// does what is no agent's.
+    #[test]
+    fn programs_go_with_their_agent_and_with_what_their_person_is() {
+        let home = home_with_programs();
+        let remove = Change::RemoveAgent { agent: s("helper") };
+        for (change, seeds) in [
+            (remove, &[3][..]),
+            (set_minor(true), &[5]),
+            (set_minor(false), &[]),
+            (set_agents(true), &[]),
+            (set_agents(false), &[]),
+        ] {
+            let mut after = home.clone();
+            if change == set_minor(true) {
+                after.persons.get_mut("bo").unwrap().minor = false;
+            }
+            let (mut devices, mut tickets) = (home.devices.clone(), home.tickets.clone());
+            for seed in seeds {
+                devices.remove(&key(*seed)).unwrap();
+                tickets.remove(&format!("T{seed}")).unwrap();
+            }
+            after.take(&change).unwrap();
+            assert_eq!((&after.devices, &after.tickets), (&devices, &tickets));
+        }
+    }
+
     /// An agent goes with its person, and no one is ever called as it was.
     #[test]
     fn an_agent_goes_with_its_person_and_its_name_stays_used() {
@@ -955,6 +1070,44 @@ mod tests {
             assert!(home.take(&change).is_err(), "{change:?}");
         }
         assert!(home.used("helper") && home.used("other") && !home.used("cy"));
+    }
+
+    /// A program that a log from before let a minor have may use nothing, and
+    /// is to go, paired or not yet. It is an adult's again once they are one.
+    #[test]
+    fn no_program_acts_for_a_minor_whatever_the_log_says() {
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let mut home = home_with_programs();
+        let service = s("builder");
+        home.take(&Change::AddService {
+            service: service.clone(),
+        })
+        .unwrap();
+        let person = s("bo");
+        home.take(&Change::Grant { person, service }).unwrap();
+        let makes = |home: &Home, seed| {
+            let serving = catalog.serving(&home.services);
+            let scope = home.allows(&home.devices[&key(seed)], &Forgets::default(), &serving);
+            scope.allows("pub-build:app:page", "make")
+        };
+        assert!(home.is_minor("bo") && !home.is_minor("ana") && !home.is_minor("cy"));
+        assert!(makes(&home, 4) && !makes(&home, 5));
+        let mut adult = home.clone();
+        adult.take(&set_minor(false)).unwrap();
+        assert!(makes(&adult, 5) && adult.without_minors_programs().is_empty());
+
+        let (device, ticket) = (key(5), s("T5"));
+        let gone = [
+            Change::WithdrawTicket { ticket },
+            Change::RemoveDevice { device },
+        ];
+        assert_eq!(home.without_minors_programs(), gone);
+        for change in &gone {
+            home.take(change).unwrap();
+        }
+        assert!(home.without_minors_programs().is_empty());
+        // Their page and what they were to pair next is no program.
+        assert!(home.devices.contains_key(&key(2)) && home.tickets.contains_key("t3"));
     }
 
     /// Only an agent the household has, and only for the person whose it is,

@@ -355,6 +355,8 @@ async fn a_household() {
     // Bo's assistant can use what is kept for one, of what bo was given.
     ana.make(setup::ADD_SERVICE, json!({"service": "builder"}))
         .await;
+    let adult = json!({"person": "bo", "minor": false});
+    ana.make(setup::SET_MINOR, adult).await;
     let helper = json!({"person": "bo", "role": "agent", "agent": "helper"});
     let mut agent = Phone::new().await;
     ana.pair(&mut agent, helper).await;

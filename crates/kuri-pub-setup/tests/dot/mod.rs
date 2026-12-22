@@ -1,10 +1,15 @@
 //! A stand-in for the household's log: kuri-dot's rules for its two methods,
 //! in memory, with every household it ever said. [`Served`] is the same as a
 //! service, behind the gateway.
+//!
+//! It lets a minor have programs that act for them, once its log says they may
+//! ([`Change::SetAgents`]), as a kuri-dot from before no one could: that none
+//! has any is for setup to see to by itself.
 
 // Each test uses a part of it.
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, BoxFuture, Caller, Person, Service, Value, from_value, to_value};
@@ -21,6 +26,8 @@ const PAGE: usize = 3;
 pub struct Dot {
     changes: Vec<Change>,
     homes: Vec<Home>,
+    /// The minors that programs may act for.
+    allowed: BTreeSet<String>,
 }
 
 impl Default for Dot {
@@ -28,6 +35,7 @@ impl Default for Dot {
         Dot {
             changes: Vec::new(),
             homes: vec![Home::default()],
+            allowed: BTreeSet::new(),
         }
     }
 }
@@ -74,11 +82,21 @@ impl Dot {
             return Err(fault(MOVED, &format!("the newest is {newest}")));
         }
         let home = self.homes.last().unwrap();
-        refuse(home, change).map_err(|(code, why)| fault(code, &why))?;
+        refuse(home, &self.allowed, change).map_err(|(code, why)| fault(code, &why))?;
         let mut home = home.clone();
         home.take(change)
             .expect("setup takes in what the log allows");
         self.homes.push(home);
+        match change {
+            Change::SetAgents {
+                person,
+                allowed: true,
+            } => drop(self.allowed.insert(person.clone())),
+            Change::SetAgents { person, .. } | Change::SetMinor { person, .. } => {
+                self.allowed.remove(person);
+            }
+            _ => {}
+        }
         self.changes.push(change.clone());
         Ok(self.newest())
     }
@@ -128,8 +146,13 @@ fn fault(code: &str, detail: &str) -> Fault {
     Fault::parse(&format!("{code}: {detail}"))
 }
 
-/// Why kuri-dot would refuse `change`, if it would.
-fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
+/// Why kuri-dot would refuse `change`, if it would. Of the minors in `home`,
+/// programs may act for those in `may`.
+fn refuse(
+    home: &Home,
+    may: &BTreeSet<String>,
+    change: &Change,
+) -> Result<(), (&'static str, String)> {
     let held = |person: &String| match home.persons.get(person) {
         Some(resident) => Ok(resident),
         None => Err(("not_found", format!("no {person} in the household"))),
@@ -146,11 +169,18 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
         false => Err(("not_found", format!("the home runs no {service}"))),
     };
     let refused = |code, why: String| Err((code, why));
+    // Whether a program that acts for someone goes by this name now.
+    let acts = |name: &String| {
+        let tickets = home.tickets.values().map(|ticket| &ticket.pairs);
+        let mut paired = home.devices.values().chain(tickets);
+        paired.any(|device| device.agent.as_ref() == Some(name))
+    };
     let unused = |name: &String| {
         // Its names are Kuri Link's, which may begin with a hyphen.
         Person::new(name.as_str()).map_err(|e| ("bad_name", e.to_string()))?;
         match home.used(name) {
             true => Err(("name_used", format!("{name} was given already"))),
+            false if acts(name) => Err(("name_used", format!("a program is called {name}"))),
             false => Ok(()),
         }
     };
@@ -231,8 +261,8 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
                 return refused("not_found", format!("no agent {agent} in the household"));
             }
         }
-        Change::SetAgents { person, .. } => {
-            if !held(person)?.minor {
+        Change::SetAgents { person, allowed } => {
+            if !held(person)?.minor || may.contains(person) == *allowed {
                 return refused("no_change", format!("{person} is that already"));
             }
         }
@@ -250,15 +280,23 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
                     "an agent's ticket names it, and no other".into(),
                 );
             }
+            if agent.is_some() && held(person)?.minor && !may.contains(person) {
+                return refused("minor_agent", format!("{person} may not reach agents"));
+            }
             // One the household has is that person's own, or no one's to
-            // pair. Any other only acts for them.
-            let own = |name: &String| home.agents.get(name).is_some_and(|a| a.person == *person);
-            let someone = |name: &String| home.agents.contains_key(name) || held(name).is_ok();
-            if agent
-                .as_ref()
-                .is_some_and(|name| someone(name) && !own(name))
-            {
-                return refused("conflict", format!("{agent:?} is no agent of {person}'s"));
+            // pair. A name no one has or had is a program's that acts for
+            // them.
+            if let Some(name) = agent {
+                match home.agents.get(name) {
+                    Some(agent) if agent.person == *person => {}
+                    Some(_) => {
+                        return refused("not_found", format!("{person} has no agent {name}"));
+                    }
+                    None if home.used(name) => {
+                        return refused("name_used", format!("{name} was given already"));
+                    }
+                    None => {}
+                }
             }
             if home.tickets.contains_key(ticket) {
                 return refused("conflict", format!("ticket {ticket} is written already"));

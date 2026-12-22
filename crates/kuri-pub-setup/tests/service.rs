@@ -17,8 +17,8 @@ use kuri_pub::{Fault, access};
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::files::{Files, Missed};
 use kuri_pub_setup::forgets::Forget;
-use kuri_pub_setup::gateway::{Command, Control, ControlError};
-use kuri_pub_setup::household::{Change, Role};
+use kuri_pub_setup::gateway::{self, Command, Control, ControlError};
+use kuri_pub_setup::household::{Change, Device, Role};
 use kuri_pub_setup::log::{Log, LogError, Page};
 use kuri_pub_setup::runner::{Forgetful, Runner};
 use kuri_pub_setup::service::Setup;
@@ -933,14 +933,14 @@ async fn an_agent_is_one_adults_and_no_one_elses_name() {
     let (asked, newest) = (home.asked("pair "), home.newest());
     for (method, args, code) in [
         // The agent of someone else, a person, and one who left.
-        (setup::PAIR, program("bo", "helper"), "conflict"),
-        (setup::PAIR, program("ana", "bo"), "conflict"),
-        (setup::PAIR, program("ana", "ana"), "conflict"),
+        (setup::PAIR, program("bo", "helper"), "not_found"),
+        (setup::PAIR, program("ana", "bo"), "name_used"),
+        (setup::PAIR, program("ana", "ana"), "name_used"),
         (setup::PAIR, program("ana", "cy"), "name_used"),
         // What acts for bo is no one, and is not to become someone.
-        (setup::ADD_AGENT, agent("ana", "tinker"), "conflict"),
-        (setup::ADD_AGENT, agent("bo", "tinker"), "conflict"),
-        (setup::ADD_PERSON, json!({"person": "tinker"}), "conflict"),
+        (setup::ADD_AGENT, agent("ana", "tinker"), "name_used"),
+        (setup::ADD_AGENT, agent("bo", "tinker"), "name_used"),
+        (setup::ADD_PERSON, json!({"person": "tinker"}), "name_used"),
         (setup::ADD_AGENT, agent("bo", "helper"), "name_used"),
         (setup::ADD_AGENT, agent("bo", "cy"), "name_used"),
         (setup::ADD_AGENT, agent("cy", "other"), "not_found"),
@@ -949,9 +949,164 @@ async fn an_agent_is_one_adults_and_no_one_elses_name() {
         assert_eq!(home.refused(method, args.clone()).await, code, "{args}");
     }
     assert_eq!((home.asked("pair "), home.newest()), (asked, newest));
+    // None is a minor's, by whatever name, and no one is asked for one.
     home.make(setup::ADD_PERSON, json!({"person": "dee"})).await;
-    let dees = home.refused(setup::ADD_AGENT, agent("dee", "other")).await;
-    assert_eq!(dees, "minor_agent");
+    let (asked, newest) = (home.asked("pair "), home.newest());
+    for name in ["other", "tinker", "helper", "ana"] {
+        for (method, args) in [
+            (setup::ADD_AGENT, agent("dee", name)),
+            (setup::PAIR, program("dee", name)),
+        ] {
+            let code = home.refused(method, args).await;
+            assert_eq!(code, "minor_agent", "{method} {name}");
+        }
+    }
+    let nameless = json!({"person": "dee", "role": "agent"});
+    assert_eq!(home.refused(setup::PAIR, nameless).await, "minor_agent");
+    assert_eq!((home.asked("pair "), home.newest()), (asked, newest));
+
+    // The name is free once nothing goes by it.
+    home.make(setup::UNPAIR, json!({"device": acts})).await;
+    home.make(setup::ADD_AGENT, agent("bo", "tinker")).await;
+}
+
+/// Whoever is made a minor has no program that acts for them any more, paired
+/// or about to be. What they use themselves stays, and so does everyone else's
+/// program, whatever it is called.
+#[tokio::test(start_paused = true)]
+async fn who_is_made_a_minor_has_no_program_that_acts_for_them() {
+    let home = Home::new().await;
+    let cy = json!({"person": "cy", "minor": false});
+    home.make(setup::ADD_PERSON, cy).await;
+    let program = |person: &str| json!({"person": person, "role": "agent", "agent": "tinker"});
+    let mut seed = 1;
+    let mut pair = async |args: serde_json::Value| {
+        let issued: Issued = home.ana(setup::PAIR, args).await.unwrap();
+        let key = home.redeem(&issued.ticket, seed);
+        seed += 1;
+        home.settled().await;
+        key
+    };
+    pair(program("ana")).await;
+    let phone = pair(json!({"person": "cy", "role": "app"})).await;
+    let acts = pair(program("cy")).await;
+    let out: Issued = home.ana(setup::PAIR, program("cy")).await.unwrap();
+    let mut paired = home.world.lock().gateway.devices();
+    assert!(paired.contains_key(&phone) && paired.contains_key(&acts));
+
+    let before = home.newest();
+    let minor = json!({"person": "cy", "minor": true});
+    home.make(setup::SET_MINOR, minor).await;
+    assert_eq!(home.newest(), before + 1, "it is one change");
+    assert_eq!(home.asked("unpair ").pop(), Some(format!("unpair {acts}")));
+    let withdrawn = format!("withdraw {}", out.name);
+    assert_eq!(home.asked("withdraw ").pop(), Some(withdrawn));
+    paired.remove(&acts);
+    assert_eq!(home.world.lock().gateway.devices(), paired);
+    assert_eq!(home.devices("cy").await, (vec!["app".to_owned()], 0));
+    let again = home.refused(setup::PAIR, program("cy")).await;
+    assert_eq!(again, "minor_agent");
+}
+
+/// A log from when an owner could let a minor have programs that act for them
+/// reads, and gives them nothing: what was paired by that leave may use nothing
+/// from the first word to the gateway on, and is gone at once. No one is given
+/// it again, though this kuri-dot would let them.
+#[tokio::test(start_paused = true)]
+async fn an_older_logs_leave_gives_a_minor_nothing() {
+    let world = World::default();
+    let key = |seed: u8| NodeKey::from_bytes(&[seed; 32]).public().to_string();
+    let (bo, builder) = (String::from("bo"), String::from("builder"));
+    let device = |role, agent: Option<&str>| Device {
+        person: bo.clone(),
+        role,
+        agent: agent.map(str::to_owned),
+    };
+    let add = |person: &str, owner: bool| Change::AddPerson {
+        person: person.into(),
+        minor: !owner,
+        owner,
+    };
+    let mut log = vec![
+        add("ana", true),
+        add("bo", false),
+        Change::AddService {
+            service: builder.clone(),
+        },
+        Change::Grant {
+            person: bo.clone(),
+            service: builder,
+        },
+        Change::SetAgents {
+            person: bo.clone(),
+            allowed: true,
+        },
+    ];
+    let issue = |ticket: &str, device: &Device| Change::IssueTicket {
+        ticket: ticket.into(),
+        person: device.person.clone(),
+        role: device.role,
+        agent: device.agent.clone(),
+        expires: 600,
+    };
+    // As the setup of then had told the gateway.
+    let members = format!("household set {} ana=owner bo=minor", log.len());
+    world.lock().gateway.answer(&members).unwrap();
+    // The phone and a program of bo's, one more that setup had not heard of
+    // when it was stopped, and a ticket for another.
+    let tinker = device(Role::Agent, Some("tinker"));
+    let mut out = String::new();
+    for (device, seed, heard) in [
+        (&device(Role::App, None), 1, true),
+        (&tinker, 2, true),
+        (&tinker, 3, false),
+        (&tinker, 0, false),
+    ] {
+        out = gateway::issue(&world, device, "").await.unwrap().id();
+        log.push(issue(&out, device));
+        if seed > 0 {
+            let mut world = world.lock();
+            assert!(world.gateway.redeem(&out, &key(seed), Instant::now()));
+        }
+        if heard {
+            let (device, ticket) = (key(seed), out.clone());
+            log.push(Change::PairDevice { device, ticket });
+        }
+    }
+    let makes = "pub-build:app:kuri-pub/make";
+    {
+        let mut world = world.lock();
+        for (after, change) in (0..).zip(&log) {
+            world.dot.write(after, change).unwrap();
+        }
+        let scope = format!("scope {} --app {makes}", key(2));
+        world.gateway.answer(&scope).unwrap();
+        assert!(world.gateway.may_use(&key(2)).contains(makes));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::start(world, dir, &["pub-build:app:kuri-pub"], Vec::new());
+    home.settled().await;
+    let paired = home.world.lock().gateway.devices();
+    assert_eq!(paired.keys().collect::<Vec<_>>(), [&key(1)]);
+    let given = home.asked("scope ");
+    assert!(given.iter().all(|line| !line.contains(makes)), "{given:?}");
+    let withdrawn = format!("withdraw {out}");
+    assert!(home.asked("withdraw ").contains(&withdrawn));
+    let household = home.household().await;
+    assert_eq!(
+        (household.done, household.trouble),
+        (household.number, None)
+    );
+    assert_eq!(home.devices("bo").await, (vec!["app".to_owned()], 0));
+
+    let newest = home.newest();
+    let args = json!({"person": "bo", "role": "agent", "agent": "tinker"});
+    assert_eq!(home.refused(setup::PAIR, args).await, "minor_agent");
+    assert_eq!(home.newest(), newest);
+    let mut world = home.world.lock();
+    let again = world.dot.write(newest, &issue("another", &tinker));
+    again.expect("this kuri-dot would allow it");
 }
 
 /// An agent that is removed takes with it whatever is paired as it, or is
@@ -973,9 +1128,18 @@ async fn a_removed_agent_leaves_nothing_paired() {
     let out: Issued = home.ana(setup::PAIR, program("helper")).await.unwrap();
     // One that setup has not heard of yet is not left behind either.
     let late: Issued = home.ana(setup::PAIR, program("helper")).await.unwrap();
-    home.redeem(&late.ticket, 3);
+    let late = home.redeem(&late.ticket, 3);
+    let before = home.newest();
     home.make(setup::REMOVE_AGENT, json!({"agent": "helper"}))
         .await;
+    assert!(
+        home.asked("unpair ")
+            .contains(&format!("unpair {}", keys[0]))
+    );
+    assert!(home.asked("unpair ").contains(&format!("unpair {late}")));
+    let withdrawn = format!("withdraw {}", out.name);
+    assert!(home.asked("withdraw ").contains(&withdrawn));
+    assert_eq!(home.newest(), before + 1, "it is one change");
     home.settled().await;
     let paired = home.world.lock().gateway.devices();
     assert_eq!(paired.keys().collect::<Vec<_>>(), [&keys[1]]);
@@ -1081,6 +1245,8 @@ async fn a_home_where_bo_has_pub() -> (Home, String) {
         let given = json!({"person": "bo", "service": service});
         home.make(setup::GIVE, given).await;
     }
+    let adult = json!({"person": "bo", "minor": false});
+    home.make(setup::SET_MINOR, adult).await;
     let args = json!({"person": "bo", "role": "agent", "agent": "tinker"});
     let issued: Issued = home.ana(setup::PAIR, args).await.unwrap();
     let agent = home.redeem(&issued.ticket, 1);
@@ -1617,11 +1783,18 @@ async fn who_is_no_owner_any_more_changes_nothing() {
     home.make(setup::ADD_PERSON, bo).await;
     let owner = json!({"person": "bo", "owner": false});
     home.make(setup::SET_OWNER, owner).await;
+    home.make(setup::ADD_PERSON, json!({"person": "dee"})).await;
     let before = home.newest();
     for (method, args) in [
         (setup::ADD_PERSON, json!({"person": "cy"})),
         (setup::SET_OWNER, json!({"person": "bo", "owner": true})),
         (setup::PAIR, json!({"person": "bo", "role": "app"})),
+        // Nor are they told what anyone is.
+        (setup::ADD_AGENT, json!({"person": "dee", "agent": "x"})),
+        (
+            setup::PAIR,
+            json!({"person": "dee", "role": "agent", "agent": "x"}),
+        ),
     ] {
         let answer = home.call::<Value>(owners("bo", "setup"), method, args);
         assert!(answer.await.unwrap_err().starts_with("not_owner: "));

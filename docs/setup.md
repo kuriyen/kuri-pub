@@ -370,6 +370,8 @@ For a service:
 - `minor` is set by the owner, and a person is a minor until the owner says
   otherwise. So a person added in a hurry is kept from adult books, not
   given them.
+- **No agent is for a minor.** They have none of their own, talk with none in
+  chat, and no program acts for them. No owner can let them.
 - `owner` is the **person's**: whether the owner made them one.
 - `role` is the **device's**, from its pairing (below). It never changes:
   what a device may use follows its role and its person.
@@ -707,7 +709,14 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 
   So that neither can pass for the other, a person or an agent is not added
   under a name that such a program is paired by, and no program is paired by
-  the name of a person, of someone else's agent, or of anyone who left.
+  the name of a person, or of anyone who left. Either is `name_used`; someone
+  else's agent is `not_found`. The name is free again once no program has it.
+
+  Programs go with what they are for: an agent's when it is removed, and a
+  person's when they are, or when they are made a minor. A minor has neither
+  kind: `add_agent` and `pair` answer `minor_agent`, whatever name was asked
+  for, and so does `set_minor` for someone who still has an agent of their
+  own.
 
 **From its own machine.** `kuri-pub-setup CONFIG METHOD [ARGS]` asks the
 setup that runs with CONFIG for a method, with ARGS as JSON, through a
@@ -730,11 +739,13 @@ for an owner who has lost every device.
   know. It has a method for each but two. `set_account` is a text that kuri-dot
   keeps and does not read yet. `set_agents` let a minor reach agents, and is
   only in the logs of homes from before no one could. It changes nothing now.
+  Should a log have a program paired for a minor all the same, the program may
+  use nothing, and setup unpairs it as soon as it has read the log.
 
   Its `issue_ticket` has to take the role `agent` with the agent's name: one
   of the household's for its own person, or any name that no one in the
-  household has or had, the same for several people. Until it does, setup
-  can pair no agent in a home with kuri-dot itself.
+  household has or had, the same for several people. With one that does not
+  yet, setup can pair no agent.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.

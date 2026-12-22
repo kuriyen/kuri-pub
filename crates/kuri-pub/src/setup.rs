@@ -50,7 +50,8 @@ pub const HOUSEHOLD: &str = "household";
 pub const ADD_PERSON: &str = "add_person";
 /// Removes a person, and all that was theirs: [`PersonArgs`] → [`Made`].
 pub const REMOVE_PERSON: &str = "remove_person";
-/// Says whether a person is under age: [`SetMinorArgs`] → [`Made`].
+/// Says whether a person is under age: [`SetMinorArgs`] → [`Made`]. No agent is
+/// for a minor, so the programs that act for whoever is made one are unpaired.
 pub const SET_MINOR: &str = "set_minor";
 /// Makes a person an owner, or no longer one: [`SetOwnerArgs`] → [`Made`].
 pub const SET_OWNER: &str = "set_owner";
@@ -59,6 +60,7 @@ pub const SET_OWNER: &str = "set_owner";
 pub const SET_DISPLAY: &str = "set_display";
 /// Adds an agent, which talks in chat as itself: [`AddAgentArgs`] → [`Made`].
 /// A ticket for its program is asked for after that, with [`PAIR`].
+/// [`Code::MinorAgent`](crate::Code::MinorAgent) for a minor.
 pub const ADD_AGENT: &str = "add_agent";
 /// Removes an agent, with the programs that are paired as it: [`AgentArgs`] →
 /// [`Made`].
@@ -76,6 +78,8 @@ pub const GIVE: &str = "give";
 /// Takes a service back from a person: [`GiveArgs`] → [`Made`].
 pub const TAKE_BACK: &str = "take_back";
 /// A ticket that pairs one device: [`PairArgs`] → [`Issued`].
+/// [`Code::MinorAgent`](crate::Code::MinorAgent) for a program that is to act
+/// for a minor.
 pub const PAIR: &str = "pair";
 /// Withdraws a ticket not yet redeemed: [`TicketArgs`] → [`Made`].
 pub const WITHDRAW: &str = "withdraw";
@@ -235,7 +239,7 @@ pub struct GiveArgs {
 pub struct PairArgs {
     /// Whom the device is for.
     pub person: String,
-    /// What it is paired as.
+    /// What it is paired as. A minor has no `agent`.
     pub role: Role,
     /// The agent's name, for the role `agent` and no other. One that
     /// [`ADD_AGENT`] added is that person's own, and talks in chat. Any other
@@ -337,7 +341,8 @@ pub struct PersonItem {
     /// same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
-    /// Whether they are under age.
+    /// Whether they are under age. A minor reaches no agent: they have none,
+    /// talk with none in chat, and no program acts for them.
     pub minor: bool,
     /// Whether they are an owner, who has every service the home runs.
     pub owner: bool,

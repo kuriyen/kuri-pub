@@ -1,10 +1,9 @@
-//! For trying a home before kuri-dot serves its log as setup needs it, and
-//! for nothing else: it forgets everything when it stops.
+//! For trying a home without kuri-dot, and for nothing else: it forgets
+//! everything when it stops.
 //!
 //! It stands in for kuri-dot's log. It serves the app `dot` through the
-//! home's gateway, to setup alone, by kuri-dot's rules and with an agent's
-//! tickets, which kuri-dot does not take yet. It keeps the log in memory, and
-//! has no chat.
+//! home's gateway, to setup alone, by kuri-dot's rules. It keeps the log in
+//! memory, and has no chat.
 //!
 //! ```text
 //! cargo run -p kuri-pub-setup --example dot -- DIR
