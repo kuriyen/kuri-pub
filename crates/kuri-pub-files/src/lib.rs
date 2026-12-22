@@ -5,8 +5,9 @@
 //! - [`config`]: what the installer wrote, which says what can be run;
 //! - [`keeper`]: the processes, each started again when it ends;
 //! - [`child`]: what such a process does;
-//! - [`mark`]: which folder a share is;
-//! - [`service`]: what setup may ask.
+//! - [`service`]: what setup may ask;
+//! - [`local`]: what it is asked on this machine;
+//! - [`mark`]: which folder a share is.
 
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
@@ -16,5 +17,6 @@ pub mod child;
 pub mod config;
 mod folder;
 pub mod keeper;
+pub mod local;
 pub mod mark;
 pub mod service;

@@ -7,6 +7,9 @@
 //! it closes, the service ends by itself: so it is told to stop without a
 //! signal, and it does not outlive a program that was killed and hold the
 //! store against the next one.
+//!
+//! On its standard output it says whether the gateway has it ([`REGISTERED`],
+//! [`AWAY`]), a line each time that changes.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
@@ -36,6 +39,11 @@ pub const GATEWAY: &str = "gateway";
 pub const TICKET: &str = "gateway.ticket";
 /// The key a service is known by.
 pub const KEY: &str = "backend.key";
+
+/// What a service says once the gateway has it.
+pub const REGISTERED: &str = "registered";
+/// What it says when the gateway has it no more.
+pub const AWAY: &str = "away";
 
 /// The longest line it reads: what a configuration of the longest says, and
 /// more.
@@ -201,11 +209,16 @@ async fn serve(state: &Path, settings: Settings, ticket: Option<String>) -> Resu
         let at = state.join(TICKET);
         write_own(&at, &ticket).map_err(|e| format!("{}: {e}", at.display()))?;
     }
+    let said = |registered: bool| {
+        let word = if registered { REGISTERED } else { AWAY };
+        // Whoever listened may be gone, and then so is this in a moment.
+        let _ = writeln!(io::stdout(), "{word}");
+    };
     match settings {
         Settings::Depot { store, share } => {
             let depot = DepotService(Arc::new(depot(&store, share)?));
             let serve = |node: NodeBuilder| node.serve(kuri_pub::APP, depot);
-            resident::run_alone(state, serve).await
+            resident::run_alone_telling(state, serve, said).await
         }
         Settings::Drive(config) => {
             let drive = Drive::new(config)?;
@@ -213,7 +226,7 @@ async fn serve(state: &Path, settings: Settings, ticket: Option<String>) -> Resu
                 eprintln!("{line}");
             }
             let serve = |node: NodeBuilder| node.serve(kuri_pub::drive::APP, drive);
-            resident::run_alone(state, serve).await
+            resident::run_alone_telling(state, serve, said).await
         }
     }
 }

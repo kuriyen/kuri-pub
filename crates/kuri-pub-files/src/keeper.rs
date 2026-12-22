@@ -11,6 +11,7 @@
 //! |---|---|
 //! | `own/` | this program's own key and address |
 //! | `own/lock` | held while it runs: two would start each service twice |
+//! | `own/ask` | where it is asked on this machine ([`crate::local`]) |
 //! | `depot/` | the depot's key and address; its store is where the configuration says |
 //! | `drive/` | the drive's, and the list of its places |
 
@@ -26,13 +27,14 @@ use std::time::Duration;
 
 use kuri_pub::files::Standing;
 use kuri_pub::{Code, Fault};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, Command};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::child::{AS_SERVICE, GATEWAY, Job, KEY, Release, TICKET, Told};
+use crate::child::{AS_SERVICE, GATEWAY, Job, KEY, REGISTERED, Release, TICKET, Told};
 use crate::config::{Config, Name, OWN, Service, Settings};
 use crate::folder;
 
@@ -51,12 +53,17 @@ const LAST_WAIT: Duration = Duration::from_secs(60);
 const LINES: usize = 20;
 const LINE: usize = 500;
 
+/// What is locked in the program's own folder for as long as it runs.
+const LOCK: &str = "lock";
+
 /// The services this machine can run.
 #[derive(Debug)]
 pub struct Keeper {
     services: BTreeMap<Name, Kept>,
     /// Lets go of the state when this does.
     _lock: File,
+    /// Set once nothing is to be started any more.
+    ended: AtomicBool,
 }
 
 /// One service.
@@ -74,7 +81,22 @@ struct It {
     at: PathBuf,
     service: Service,
     up: AtomicBool,
+    /// Whether the gateway has it, by its own word.
+    registered: AtomicBool,
     said: Mutex<VecDeque<String>>,
+}
+
+/// How a service stands, as this machine is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stands {
+    /// Its name.
+    pub service: String,
+    /// Whether it has a pairing, so that it is to run.
+    pub paired: bool,
+    /// Whether its process is there.
+    pub up: bool,
+    /// Whether the gateway has it, so that the home reaches it.
+    pub registered: bool,
 }
 
 /// The task that keeps a service's process.
@@ -119,7 +141,7 @@ impl Keeper {
         let own = state.join(OWN);
         folder::make(&own, 0o700, None).map_err(|e| said(&own, &e))?;
         folder::only_ours(&own, 0o700).map_err(|e| said(&own, &e))?;
-        let lock = own.join("lock");
+        let lock = own.join(LOCK);
         let held = File::options()
             .write(true)
             .create(true)
@@ -139,6 +161,7 @@ impl Keeper {
                 at: state.join(name.as_str()),
                 service,
                 up: AtomicBool::new(false),
+                registered: AtomicBool::new(false),
                 said: Mutex::default(),
             };
             let kept = Kept {
@@ -150,7 +173,24 @@ impl Keeper {
         Ok(Keeper {
             services: services.collect(),
             _lock: held,
+            ended: AtomicBool::new(false),
         })
+    }
+
+    /// Whether no program has the state whose own folder is `own`.
+    pub fn is_free(own: &Path) -> Result<bool, String> {
+        let lock = own.join(LOCK);
+        let said = |e: io::Error| format!("{}: {e}", lock.display());
+        let there = match File::open(&lock) {
+            // None ever ran.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            there => there.map_err(said)?,
+        };
+        match there.try_lock() {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(e)) => Err(said(e)),
+        }
     }
 
     /// Starts each service that has a pairing, or a ticket for one that was
@@ -165,7 +205,11 @@ impl Keeper {
     }
 
     /// Stops all of them, each to be started again when this program is.
+    /// Nothing can be started here after that.
     pub async fn end(&self) {
+        // Before the first is stopped: whoever is starting one now has it
+        // locked, and whoever comes after sees this.
+        self.ended.store(true, Ordering::SeqCst);
         let mut ending = Vec::new();
         for kept in self.services.values() {
             if let Some(running) = kept.running.lock().await.take() {
@@ -213,6 +257,21 @@ impl Keeper {
         self.services.values().map(|s| s.it.standing()).collect()
     }
 
+    /// How each stands, for this machine.
+    pub fn stand(&self) -> Vec<Stands> {
+        let all = self.services.values().map(|kept| &kept.it);
+        all.map(|it| {
+            let up = it.up.load(Ordering::Acquire);
+            Stands {
+                service: it.name.to_string(),
+                paired: it.paired(),
+                up,
+                registered: it.registered.load(Ordering::Relaxed),
+            }
+        })
+        .collect()
+    }
+
     fn named(&self, service: &str) -> Result<&Kept, Fault> {
         let mut all = self.services.iter();
         let found = all.find(|(name, _)| name.as_str() == service);
@@ -226,6 +285,10 @@ impl Keeper {
     pub async fn start(&self, service: &str, ticket: String) -> Result<Standing, Fault> {
         let Kept { it, running } = self.named(service)?;
         let mut running = running.lock().await;
+        if self.ended.load(Ordering::SeqCst) {
+            let why = "this program is ending: ask again once it runs";
+            return Err(Fault::new(Code::Storage, why));
+        }
         if it.paired() {
             return Err(Fault::new(
                 Code::Conflict,
@@ -420,7 +483,7 @@ impl It {
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = command.spawn()?;
@@ -450,6 +513,8 @@ impl It {
         let here = child.stdin.take();
         let heard = child.stderr.take().expect("piped");
         let hearing = tokio::spawn(self.clone().hear(heard));
+        let words = child.stdout.take().expect("piped");
+        let words = tokio::spawn(self.clone().hear_registered(words));
         let end = tokio::select! {
             end = child.wait() => Some(match end {
                 Ok(status) => format!("it ended: {status}"),
@@ -464,26 +529,40 @@ impl It {
                 let _ = child.kill().await;
             }
         }
-        self.up.store(false, Ordering::Relaxed);
+        words.abort();
+        let _ = words.await;
+        self.registered.store(false, Ordering::Relaxed);
+        // After that: one that is not there is never said to be registered.
+        self.up.store(false, Ordering::Release);
         // What it said last. Not for ever: a process of its own might hold
         // the pipe.
         let _ = timeout(Duration::from_secs(1), hearing).await;
         end
     }
 
-    async fn hear(self: Arc<It>, from: ChildStderr) {
+    async fn hear_registered(self: Arc<It>, from: ChildStdout) {
         let mut from = BufReader::new(from);
-        loop {
-            let mut line = Vec::new();
-            let most = LINE as u64;
-            match (&mut from).take(most).read_until(b'\n', &mut line).await {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            let line = String::from_utf8_lossy(&line);
-            self.say(line.trim_end().to_owned());
+        while let Some(line) = next_line(&mut from, LINE).await {
+            self.registered.store(line == REGISTERED, Ordering::Relaxed);
         }
     }
+
+    async fn hear(self: Arc<It>, from: ChildStderr) {
+        let mut from = BufReader::new(from);
+        while let Some(line) = next_line(&mut from, LINE).await {
+            self.say(line);
+        }
+    }
+}
+
+/// The next line a process says, or none once it has ended. One longer than
+/// `most` comes in pieces: a service may run as someone else, and must not
+/// have this program keep all it cares to say.
+async fn next_line(from: &mut (impl AsyncBufRead + Unpin), most: usize) -> Option<String> {
+    let mut line = Vec::new();
+    let read = from.take(most as u64).read_until(b'\n', &mut line).await;
+    let read = read.ok().filter(|n| *n > 0);
+    read.map(|_| String::from_utf8_lossy(&line).trim_end().to_owned())
 }
 
 #[cfg(test)]
@@ -517,8 +596,19 @@ mod tests {
                 user: Some(User { uid, gid, groups }),
             },
             up: AtomicBool::new(false),
+            registered: AtomicBool::new(false),
             said: Mutex::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_line_that_does_not_end_is_heard_in_pieces() {
+        let said = [&[b'x'; 1200][..], b"\nlast"].concat();
+        let (mut from, mut heard) = (&said[..], Vec::new());
+        while let Some(line) = next_line(&mut from, LINE).await {
+            heard.push(line.len());
+        }
+        assert_eq!(heard, [500, 500, 200, 4]);
     }
 
     /// Whatever root makes for a service is made by the one function that

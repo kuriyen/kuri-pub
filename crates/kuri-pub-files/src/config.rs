@@ -38,6 +38,10 @@ pub const MAX_CONFIG: u64 = 64 * 1024;
 const PASSWD: &str = "/etc/passwd";
 const GROUP: &str = "/etc/group";
 
+/// The longest path of a state. The name of a socket in it has to fit in the
+/// 107 bytes the kernel has for one.
+const MAX_STATE: usize = 90;
+
 /// The folder in the state that is the program's own, and so no service's
 /// name.
 pub const OWN: &str = "own";
@@ -190,6 +194,9 @@ impl Config {
         accounts: impl Fn() -> Result<Accounts, String>,
     ) -> Result<Config, String> {
         let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
+        if written.state.as_os_str().len() > MAX_STATE {
+            return Err(format!("state: its path is over {MAX_STATE} bytes"));
+        }
         let mut folders: Vec<Own> = vec![("state".into(), written.state.clone())];
         let mut services = BTreeMap::new();
         if let Some(Depot { store, share, user }) = written.depot {
@@ -474,6 +481,14 @@ mod tests {
             let e = parse(text).unwrap_err();
             assert!(e.contains(why), "{text}: {e}");
         }
+        let long = format!("/{}", "s".repeat(MAX_STATE - 1));
+        let of = |state: &str| parse(&format!("state = '{state}'\n[depot]\nstore = '/s'"));
+        assert!(of(&long).is_ok());
+        assert!(
+            of(&format!("{long}s"))
+                .unwrap_err()
+                .contains("over 90 bytes")
+        );
     }
 
     #[test]

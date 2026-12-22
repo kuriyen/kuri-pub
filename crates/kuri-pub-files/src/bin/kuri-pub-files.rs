@@ -7,13 +7,16 @@
 //! kuri-pub-files publish CONFIG KIND NAME VERSION TREE OUT CHANNEL
 //! kuri-pub-files mark FOLDER
 //! kuri-pub-files unmark FOLDER NAME
+//! kuri-pub-files check CONFIG
+//! kuri-pub-files status CONFIG
+//! kuri-pub-files end CONFIG
 //! ```
 //!
 //! CONFIG is the file the crate's `config` module describes. The first time,
 //! leave a ticket from the gateway's `pair back-end` in its `state` as
 //! `own/gateway.ticket` ([`kuri_pub_client::resident`]).
 //!
-//! The others are the installer's, for before it first runs:
+//! The next ones are the installer's, for before it first runs:
 //! - `prepare` makes the folders that are not there, and has each service try
 //!   its own.
 //! - `publish` puts the version of OUT's files, built from the source TREE,
@@ -22,6 +25,11 @@
 //! - `mark` leaves a mark in FOLDER and prints its name and its text, by
 //!   which the installer tells whether a share is that folder; `unmark`
 //!   removes it.
+//!
+//! The last ones are for while it runs:
+//! - `check` reads the configuration, and changes nothing.
+//! - `status` says how it and its services stand.
+//! - `end` ends it.
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -38,19 +46,33 @@ fn main() {
 mod linux {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use kuri_pub::{Channel, Kind, Name, Version};
     use kuri_pub_files::child::{self, Release};
     use kuri_pub_files::config::{Config, OWN};
     use kuri_pub_files::keeper::Keeper;
+    use kuri_pub_files::local::{self, Answer, Ask, Desk, Now};
     use kuri_pub_files::mark;
     use kuri_pub_files::service::Files;
+    use tokio::time::{Instant, sleep};
 
     const USAGE: &str = "usage: kuri-pub-files CONFIG
        kuri-pub-files prepare CONFIG
        kuri-pub-files publish CONFIG KIND NAME VERSION TREE OUT CHANNEL
        kuri-pub-files mark FOLDER
-       kuri-pub-files unmark FOLDER NAME";
+       kuri-pub-files unmark FOLDER NAME
+       kuri-pub-files check CONFIG
+       kuri-pub-files status CONFIG
+       kuri-pub-files end CONFIG";
+
+    /// The words that are commands, and so no file's name.
+    const COMMANDS: [&str; 7] = [
+        "prepare", "publish", "mark", "unmark", "check", "status", "end",
+    ];
+
+    /// How long a program that was told to end is waited for.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     pub fn run() -> Result<(), String> {
         let args: Result<Vec<String>, _> = std::env::args_os()
@@ -69,17 +91,25 @@ mod linux {
                 Ok(())
             }
             // One of the words by itself is a mistake, not a file.
-            ["prepare" | "publish" | "mark" | "unmark"] => Err(USAGE.into()),
-            [config] => wait_for(keep(open(config)?)),
+            [word] if COMMANDS.contains(&word) => Err(USAGE.into()),
+            [config] => stay(config),
             ["prepare", config] => {
-                let (_, keeper) = open(config)?;
+                let keeper = Keeper::open(read(config)?.0)?;
                 wait_for(async move { keeper.prepare().await })
             }
             ["publish", config, ref release @ ..] => {
                 let release = release_of(release)?;
-                let (_, keeper) = open(config)?;
+                let keeper = Keeper::open(read(config)?.0)?;
                 wait_for(async move { keeper.publish(release).await })
             }
+            ["check", config] => {
+                let (config, _) = read(config)?;
+                let services: Vec<_> = config.services.keys().map(|s| s.as_str()).collect();
+                println!("it can run: {}", services.join(", "));
+                Ok(())
+            }
+            ["status", config] => wait_for(status(read(config)?.1)),
+            ["end", config] => wait_for(end(read(config)?.1)),
             ["mark", dir] => {
                 let left = mark::leave(Path::new(dir));
                 let left = left.map_err(|e| format!("{dir}: {e}"))?;
@@ -93,16 +123,16 @@ mod linux {
         }
     }
 
-    fn wait_for(it: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+    fn wait_for<T>(it: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         let threads = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
         threads.block_on(it)
     }
 
-    /// The program's own folder, and its services, none of them started.
-    fn open(config: &str) -> Result<(PathBuf, Keeper), String> {
+    /// The configuration, and the program's own folder in its state.
+    fn read(config: &str) -> Result<(Config, PathBuf), String> {
         let config = Config::read(Path::new(config))?;
         let own = config.state.join(OWN);
-        Ok((own, Keeper::open(config)?))
+        Ok((config, own))
     }
 
     fn release_of(args: &[&str]) -> Result<Release, String> {
@@ -121,13 +151,91 @@ mod linux {
         })
     }
 
-    async fn keep((own, keeper): (PathBuf, Keeper)) -> Result<(), String> {
-        let keeper = Arc::new(keeper);
+    /// Keeps the services until this program is told to end.
+    fn stay(config: &str) -> Result<(), String> {
+        let (config, own) = read(config)?;
+        let keeper = Arc::new(Keeper::open(config)?);
+        wait_for(keep(own, keeper.clone()))?;
+        // The kernel lets go of the state, once this process is gone: whoever
+        // waits for that then knows that it is.
+        std::mem::forget(keeper);
+        Ok(())
+    }
+
+    async fn keep(own: PathBuf, keeper: Arc<Keeper>) -> Result<(), String> {
+        let desk = Desk::new(keeper.clone());
+        let listening = desk.listen(&own)?;
         keeper.begin().await;
         let files = Files(keeper.clone());
         let serve = |node: kuri_link::NodeBuilder| node.serve(kuri_pub::files::APP, files);
-        let result = kuri_pub_client::resident::run_alone(&own, serve).await;
+        let registered = |is| desk.registered(is);
+        let result = kuri_pub_client::resident::run_alone_telling(&own, serve, registered).await;
+        drop(listening);
         keeper.end().await;
         result
+    }
+
+    /// Says how the program that runs stands, and fails if none does.
+    async fn status(own: PathBuf) -> Result<(), String> {
+        let Some(now) = local::standing(&own).await? else {
+            return Err("it does not run".into());
+        };
+        for line in said(&now) {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    fn said(now: &Now) -> Vec<String> {
+        let reached = |is| {
+            if is {
+                "registered with the gateway"
+            } else {
+                "not connected to the gateway"
+            }
+        };
+        let mut all = vec![format!("this program: {}", reached(now.registered))];
+        for service in &now.services {
+            let is = match (service.paired, service.up) {
+                (false, _) => "not started by setup",
+                (true, false) => "it ended, and is started again",
+                (true, true) => reached(service.registered),
+            };
+            all.push(format!("{}: {is}", service.service));
+        }
+        all
+    }
+
+    /// Whether it is so that none runs, where none answers.
+    fn none_runs(own: &Path) -> Result<(), String> {
+        if Keeper::is_free(own)? {
+            return Ok(());
+        }
+        Err("something has its state and does not answer: ask again in a minute".into())
+    }
+
+    /// Ends the program that runs, if one does, and waits until it has.
+    async fn end(own: PathBuf) -> Result<(), String> {
+        match local::ask(&own, &Ask::End).await? {
+            // There is nothing left to end.
+            None => return none_runs(&own),
+            Some(Answer::Done(_)) => {}
+            Some(other) => return Err(refused(other)),
+        }
+        let until = Instant::now() + PATIENCE;
+        while !Keeper::is_free(&own)? {
+            if Instant::now() > until {
+                return Err(format!("it has not ended in {} s", PATIENCE.as_secs()));
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    fn refused(answer: Answer) -> String {
+        match answer {
+            Answer::Failed(why) => why,
+            other => format!("it answers {other:?}"),
+        }
     }
 }

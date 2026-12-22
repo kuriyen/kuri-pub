@@ -68,7 +68,7 @@ pub async fn run(
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
     reached: impl Fn(Home),
 ) -> Result<(), String> {
-    both(state, serve, Some(&reached)).await
+    both(state, serve, Some(&reached), &|_| {}).await
 }
 
 /// [`run`] for a program that serves and calls nothing: it has no client, no
@@ -77,13 +77,25 @@ pub async fn run_alone(
     state: &Path,
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
 ) -> Result<(), String> {
-    both(state, serve, None).await
+    run_alone_telling(state, serve, |_| {}).await
+}
+
+/// [`run_alone`], telling `registered` whether the gateway has it, each time
+/// that changes: for a program that has to know whether another it started is
+/// reached. Until it is told, it is not.
+pub async fn run_alone_telling(
+    state: &Path,
+    serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
+    registered: impl Fn(bool),
+) -> Result<(), String> {
+    both(state, serve, None, &registered).await
 }
 
 async fn both(
     state: &Path,
     serve: impl FnOnce(NodeBuilder) -> NodeBuilder,
     reached: Option<&dyn Fn(Home)>,
+    told: &dyn Fn(bool),
 ) -> Result<(), String> {
     std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     let key = |name| {
@@ -194,6 +206,7 @@ async fn both(
                     break Ok(());
                 }
                 let now = registration.borrow_and_update().clone();
+                told(matches!(now, Registration::Registered));
                 eprintln!("{}", registered(&now));
             }
             found = async { dialing.as_mut().expect("dialing").await }, if dialing.is_some() => {

@@ -10,6 +10,8 @@ use kuri_link::{Gateway, PairedAs, PeerSet, Person, Value};
 use kuri_pub::files::{APP, SERVICES, STOP, Standing};
 use kuri_pub::{Channel, Code, Kind, Name};
 use kuri_pub_client::Pub;
+use kuri_pub_files::config::Config;
+use kuri_pub_files::keeper::Keeper;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn setup_starts_the_depot_and_it_stays_until_setup_stops_it() {
@@ -273,6 +275,25 @@ fn a_mark_tells_which_folder_a_share_is() {
     assert!(!command(&["unmark", at, "../x"]).0);
     let (well, _, said) = command(&["mark"]);
     assert!(!well && said.contains("usage"), "{said}");
+}
+
+/// What setup asks just as the program ends would start a service that nothing
+/// stops, and that has the store when the next program wants it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_started_by_one_that_has_ended() {
+    let home = Home::new().await;
+    let keeper = Keeper::open(Config::read(&home.config()).unwrap()).unwrap();
+    let another = || Keeper::open(Config::read(&home.config()).unwrap());
+    assert!(another().unwrap_err().contains("runs already"));
+    assert!(!Keeper::is_free(&home.at("state/own")).unwrap());
+    keeper.end().await;
+    let late = keeper.start("depot", home.ticket()).await.unwrap_err();
+    assert_eq!(late.code, Code::Storage, "{late}");
+    // It is there still.
+    assert!(!Keeper::is_free(&home.at("state/own")).unwrap());
+    drop(keeper);
+    assert!(Keeper::is_free(&home.at("state/own")).unwrap());
+    assert!(another().is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

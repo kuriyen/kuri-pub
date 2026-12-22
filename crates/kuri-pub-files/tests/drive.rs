@@ -15,6 +15,7 @@ use kuri_pub::drive::{
     PlaceRule,
 };
 use kuri_pub::files::{APP, SERVICES, Standing};
+use kuri_pub_files::local::standing as standing_here;
 
 /// The whole of where the home's folders are, with the program's among them.
 const DRIVE: &str = "[drive]\nroots = ['{at}']\n";
@@ -127,6 +128,72 @@ async fn setup_starts_the_drive_and_its_owner_shares_a_folder() {
     );
     let (_a, drive) = home.as_(ana(), drive::APP).await;
     assert_eq!(names(&drive, &family.place).await, ["letter.txt"]);
+}
+
+/// Each with a process and a key of its own, so that one that ends takes
+/// nothing else with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_depot_and_the_drive_run_side_by_side() {
+    let home = Home::with(DRIVE).await;
+    let config = home.config();
+    let status = || command(&["status", config.to_str().unwrap()]);
+    assert!(!status().0, "nothing runs");
+    let program = home.paired();
+    let (_setup, files) = home.as_(setup(), APP).await;
+    let (_, said, _) = status();
+    assert_eq!(
+        said,
+        "this program: registered with the gateway\n\
+         depot: not started by setup\ndrive: not started by setup\n"
+    );
+    for service in ["depot", "drive"] {
+        let begun = begin_the(service, &files, home.ticket()).await.unwrap();
+        assert!(begun.up, "{begun:?}");
+    }
+    let keys: Vec<_> = all_standing(&files).await;
+    assert_ne!(keys[0].key, keys[1].key);
+    until("both are registered", || {
+        let (well, said, _) = status();
+        well && said.matches("registered with the gateway").count() == 3
+    });
+    let both = children_of(program.child.id());
+    assert_eq!(both.len(), 2);
+    signal("-KILL", both[0]);
+    // One that is gone is not reached either, whatever it said last.
+    let own = home.at("state/own");
+    let ended = loop {
+        let now = standing_here(&own).await.unwrap().unwrap();
+        if let Some(ended) = now.services.into_iter().find(|s| !s.up) {
+            break ended;
+        }
+    };
+    assert!(ended.paired && !ended.registered, "{ended:?}");
+    until("it is started again", || {
+        let now = children_of(program.child.id());
+        now.len() == 2 && !now.contains(&both[0])
+    });
+    assert!(children_of(program.child.id()).contains(&both[1]));
+    until("both are registered", || {
+        status().1.matches("registered with the gateway").count() == 3
+    });
+    // While the gateway is away they stay, and it is seen that they are not
+    // reached.
+    let both = children_of(program.child.id());
+    let _folders = home.goes_off().await;
+    until("they are not connected", || {
+        status().1.matches("not connected to the gateway").count() == 3
+    });
+    assert_eq!(children_of(program.child.id()), both);
+    let end = command(&["end", config.to_str().unwrap()]);
+    assert!(end.0, "{}", end.2);
+    assert!(both.iter().all(|pid| !is_there(*pid)));
+    assert!(!status().0);
+    assert!(command(&["end", config.to_str().unwrap()]).0, "and again");
+    // One that has begun and does not listen yet has not ended.
+    let lock = std::fs::File::open(own.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let (well, _, said) = command(&["end", config.to_str().unwrap()]);
+    assert!(!well && said.contains("ask again in a minute"), "{said}");
 }
 
 #[test]
