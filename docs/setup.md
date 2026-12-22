@@ -430,9 +430,9 @@ The household page lets an owner:
 
 **Pairing a device** is a change like any other. Setup writes the ticket
 it asked the gateway for into kuri-dot, for a person and a role. The ticket
-itself allows nothing. When the
-device redeems it, the gateway tells setup through the control socket,
-and setup writes the device into kuri-dot, so the household page lists it
+itself allows nothing. When a
+device has redeemed it, setup learns so through the gateway's control
+socket and writes the device into kuri-dot, so the household page lists it
 and every later change reaches it. Only then does setup give the device
 what its role and person have, so one that kuri-dot does not hold can use
 nothing. Removing a person, or a role they may
@@ -479,6 +479,113 @@ never a default. A device paired by hand also names its role with
 `--role`, and gets `preview`, the narrowest, if it does not. That is how
 the core's tools are paired: `kuri-pub-upload`, for one, is paired as an
 owner's `app`.
+
+## The setup service
+
+The crate `kuri-pub-setup` is setup as a program, `kuri-pub-setup CONFIG`.
+It runs on the gateway's machine, as the gateway's user, since it reaches
+the gateway through the control socket in the gateway's own directory.
+CONFIG is a TOML file: that directory, one for setup's own files, the apps
+the builder may change, and the addresses of the pages (the crate's
+`config` module describes each key). Who lives in the home, and what each
+may use, is never in it.
+
+It is two nodes, each with its own key: a back end behind the gateway that
+serves `pub-setup`, and a client, the service `setup`, that calls kuri-dot
+and the services. It has the gateway issue the ticket of each itself, at
+every start, so no one ever carries one to it.
+
+### How it keeps everyone in step
+
+- **The log first, to its end.** The gateway is told nothing until setup
+  has read the household's log up to its newest change, and is then
+  brought straight to that one. Brought to an older one on the way, a
+  gateway that has just started would serve a device removed since.
+- **What is to be true, not what changed.** Each time, the gateway is told
+  all that each device may use, and the whole household. Saying it twice
+  does no harm, and an answer that was lost costs nothing.
+- **The gateway is asked, and not believed to be where it was.**
+  - Setup asks every two seconds where its copy stands. A gateway that has
+    started again is given the household again.
+  - Whose a device is, the gateway says, each time setup is about to say
+    what it may use. A phone that redeems a ticket made for someone else
+    is theirs from then on, before the household holds it as theirs. So a
+    device the gateway holds as anything but what the household says may
+    use nothing.
+  - While a ticket is out, setup asks every second whether it was
+    redeemed, and by which device. A device that was another person's is
+    removed and paired, two changes.
+- **An answer that did not come says nothing.** A change whose write
+  kuri-dot did not answer may have been made. Setup writes it again after
+  the same number, which kuri-dot answers with the number it has. If it
+  still cannot tell, the owner is told so, and the gateway is told nothing
+  until the log can say.
+- **Nothing is shown as done before setup has it on disk.**
+
+What setup keeps is one file: the household up to some change, which
+services have yet to forget whom, and how far the gateway has been brought.
+It is written whole beside the one before, brought to the disk, and then
+takes its name, so a crash at any point leaves one of the two. It is no
+one's only copy. If it is lost, setup reads the log from its start and asks
+for each `forget` once more, and a service that has answered one answers it
+again without doing anything.
+
+### Its methods
+
+`pub-setup` is a Kuri Link app (`kuri_pub_setup::contract` is this in
+code). Every method is an owner method, `household` too, since who lives in
+the home and what they have are for its owners to see:
+
+| Method | Args | What it does |
+|---|---|---|
+| `household` | none | everyone, with their devices, their tickets and what they were given; the services and which run; the pages' addresses; how far the changes are done, and what each other one waits for |
+| `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
+| `remove_person` | `{person}` | removes them, and all that was theirs |
+| `set_minor` | `{person, minor}` | says whether they are under age |
+| `set_owner` | `{person, owner}` | makes them an owner, or no longer one |
+| `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it |
+| `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back |
+| `pair` | `{person, role, agent?, origin?}` | a ticket for one device, and for a page the link that opens it |
+| `withdraw` | `{ticket}` | a ticket not yet redeemed can no longer be |
+| `unpair` | `{device}` | removes a device |
+
+- **Who is answered.** A person the claims say is an owner, on a device
+  paired as `app` or `setup`. The household is then asked as well, at the
+  moment the change is made, whether they still are one.
+- **What a change answers** is `{number, done}`, as soon as it is done, or
+  a few seconds after the log holds it if it is not done by then. That is
+  no failure: `household` says which service it waits for, and why.
+- **A refusal** is `<code>: <detail>`. kuri-dot's own are passed on. Setup
+  adds `not_owner`; `gateway`, when the gateway refused or could not be
+  asked, and nothing was changed; `unanswered`, when the log did not
+  answer, and the change may have been made or not; and `storage`, as
+  kuri-dot does, when this request changed nothing, because the log could
+  not be read or its disk failed. Asking again is safe after any of them.
+- **An agent** is paired with the role `agent` and a name of its own, for
+  the person it acts for. What it may use follows from what that person was
+  given, as a device's does.
+
+**From its own machine.** `kuri-pub-setup CONFIG METHOD [ARGS]` asks the
+setup that runs with CONFIG for a method, with ARGS as JSON, through a
+socket in setup's directory that only setup's own user can open. It asks as
+no person, and no owner has to be there yet. This is how the installer
+writes the first owner and pairs their first device, and the way back in
+for an owner who has lost every device.
+
+### What it needs of the others
+
+- **kuri-dot**, on the app `dot`, both methods for the service `setup`
+  alone:
+  - `household.read {after}` answers `{newest, entries}`, the entries
+    after a number, `{number, change}`, oldest first and as many as fit;
+  - `household.write {after, change}` answers `{number}`. After a number
+    that is no longer the newest it refuses with `moved`, unless the same
+    change is what was written there.
+- **Every service**, on each of its apps, `forget {person, number}`, for
+  the service `setup` alone. Until a service has it, a change that takes it
+  from someone waits for that service, though their devices have lost it.
+- **The gateway** must let setup say what a device may use before it is
+  given the household again, and pair agents: Kuri Link after 0.7.0.
 
 ## Adding a service
 
@@ -730,8 +837,9 @@ to nothing else.
 ## What this changes, by repository
 
 - **kuri-dot:** the household as account data, a numbered log only setup
-  writes: persons, `minor` and `owner`, devices with their roles, and
-  which services each person has; names never given twice.
+  writes: persons, `minor` and `owner`, devices with their roles, agents
+  with their names, and which services each person has; names never given
+  twice.
 - **Kuri Link:**
   - pairing names what it grants (on a branch);
   - a numbered copy of the household on disk, brought up to date by setup

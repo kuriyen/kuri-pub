@@ -163,6 +163,34 @@ none of that. It also says how the machine starts it at boot, with systemd or
 without, and puts a newer version of itself in its place, going back by itself
 if that one does not come up.
 
+## Running setup (proposed)
+
+```text
+kuri-pub-setup CONFIG
+kuri-pub-setup CONFIG METHOD [ARGS]
+```
+
+pub's setup is where a home's owners say who lives there, whose each device
+is, and who may use which service ([docs/setup.md](docs/setup.md)). The
+crate `kuri-pub-setup` writes every change into the household's log, which
+kuri-dot keeps, brings the home's gateway to it, and has each service forget
+whoever lost it. A change is shown as done once all of that is, and one that
+was interrupted is finished after a restart. Owners reach it from their own
+devices, behind the gateway, as `pub-setup`. It runs beside the gateway, as
+the same user, and needs one newer than Kuri Link 0.7.0. CONFIG, a TOML
+file, names its own directory, the gateway's, and the addresses of the
+pages; the crate's `config` module describes every key.
+
+The second form asks the setup that is running, from its own machine. In a
+new home no one has a device to ask from yet, so its first owner and their
+first phone are added this way. `pair` prints a ticket, which the phone
+scans once it is drawn as a QR code:
+
+```text
+kuri-pub-setup setup.toml add_person '{"person": "ana", "minor": false, "owner": true}'
+kuri-pub-setup setup.toml pair '{"person": "ana", "role": "app"}'
+```
+
 ## Running a follower (proposed)
 
 ```text
