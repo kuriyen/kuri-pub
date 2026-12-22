@@ -63,6 +63,37 @@ impl fmt::Debug for ApiKey {
     }
 }
 
+/// A password the bridge made for a Kavita user. As a key, it is never shown.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    /// A new one, of 192 random bits.
+    pub fn new() -> Result<Password, Error> {
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| Error::Unexpected(format!("no randomness for a password: {e}")))?;
+        Ok(Password(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+    }
+
+    /// One [`Password::new`] made, as it was written down.
+    pub(crate) fn read(text: &str) -> Option<Password> {
+        let whole = text.len() == 48 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        whole.then(|| Password(text.to_owned()))
+    }
+
+    /// The password itself, for where it is written down or signs in.
+    pub(crate) fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(…)")
+    }
+}
+
 /// What went wrong with a call to Kavita. Nothing here holds a URL, a key
 /// or a token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +221,12 @@ struct Member {
     identity_provider: Option<i32>,
 }
 
+/// What Kavita answers who signs in, of which the bridge needs the token.
+#[derive(Deserialize)]
+struct SignedIn {
+    token: String,
+}
+
 /// A library as an admin sees it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,15 +261,6 @@ pub fn marker(name: &str) -> String {
 
 /// The name of the key the bridge makes for a person.
 pub const KEY_NAME: &str = "kuri-pub-library";
-
-/// A password no one is told: the person never signs in to Kavita
-/// themselves, and an admin who wants them to resets it there.
-fn throwaway_password() -> Result<String, Error> {
-    let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| Error::Unexpected(format!("no randomness for a password: {e}")))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
 
 /// The confirmation token in an invite's link, as Kavita encoded it there.
 fn invite_token(link: &str) -> Option<String> {
@@ -414,6 +442,83 @@ impl Kavita {
                 .bearer_auth(token)
         })
         .await
+    }
+
+    /// Whether Kavita has an admin. One that has none makes one of whoever
+    /// asks ([`Kavita::register`]).
+    pub async fn has_admin(&self) -> Result<bool, Error> {
+        let reply = self.http.get(self.url("Admin/exists")).send();
+        checked(reply.await.map_err(unreachable)?)?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))
+    }
+
+    /// Makes `name` the first admin of a Kavita that has none; their token.
+    /// Kavita refuses it once there is one.
+    pub async fn register(
+        &self,
+        name: &str,
+        email: &str,
+        password: &Password,
+    ) -> Result<String, Error> {
+        let reply = self
+            .http
+            .post(self.url("Account/register"))
+            .json(&serde_json::json!({
+                "username": name,
+                "email": email,
+                "password": password.secret(),
+            }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let user: SignedIn = checked(reply)?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        Ok(user.token)
+    }
+
+    /// The token of the user `name`, or `None` if `password` is not theirs.
+    pub async fn sign_in(&self, name: &str, password: &Password) -> Result<Option<String>, Error> {
+        let reply = self
+            .http
+            .post(self.url("Account/login"))
+            .json(&serde_json::json!({ "username": name, "password": password.secret() }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let user: SignedIn = match checked(reply) {
+            Ok(reply) => reply
+                .json()
+                .await
+                .map_err(|e| Error::Unexpected(clean(e)))?,
+            Err(Error::Refused) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(Some(user.token))
+    }
+
+    /// The key named [`KEY_NAME`] of the user whose token `user` is, made if
+    /// they have none: a user has one key by a name, and Kavita tells it to
+    /// them again.
+    pub async fn key_of(&self, user: &str) -> Result<ApiKey, Error> {
+        #[derive(Deserialize)]
+        struct Key {
+            name: String,
+            key: String,
+        }
+        let reply = self.http.get(self.url("Account/auth-keys"));
+        let reply = reply.bearer_auth(user).send().await.map_err(unreachable)?;
+        let keys: Vec<Key> = checked(reply)?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        match keys.into_iter().find(|key| key.name == KEY_NAME) {
+            Some(key) => Ok(ApiKey::new(key.key)),
+            None => self.new_key(user).await,
+        }
     }
 
     /// Every library, as `admin` (an admin's session) sees them.
@@ -706,12 +811,10 @@ impl Kavita {
         self.delete_user(admin, &username).await
     }
 
-    /// Confirms the user invited at `mark` under `name`; their token.
+    /// Confirms the user invited at `mark` under `name`; their token. Their
+    /// password no one is told: the person never signs in to Kavita
+    /// themselves, and an admin who wants them to resets it there.
     async fn confirm(&self, name: &str, mark: &str, token: &str) -> Result<String, Error> {
-        #[derive(Deserialize)]
-        struct Confirmed {
-            token: String,
-        }
         let reply = self
             .http
             .post(self.url("Account/confirm-email"))
@@ -719,12 +822,12 @@ impl Kavita {
                 "email": mark,
                 "username": name,
                 "token": token,
-                "password": throwaway_password()?,
+                "password": Password::new()?.secret(),
             }))
             .send()
             .await
             .map_err(unreachable)?;
-        let user: Confirmed = checked(reply)?
+        let user: SignedIn = checked(reply)?
             .json()
             .await
             .map_err(|e| Error::Unexpected(clean(e)))?;

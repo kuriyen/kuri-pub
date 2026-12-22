@@ -135,7 +135,8 @@ impl People {
     /// The persons whose keys are `persons`, on `kavita`, of whom nothing is
     /// written down and to whom no one is added.
     pub(crate) fn new(kavita: Kavita, persons: Persons) -> People {
-        People::with(kavita, persons, Admin::default(), Rulebook::default())
+        let admin = Admin::open(kavita.clone(), None).expect("no file to read");
+        People::with(kavita, persons, admin, Rulebook::default())
     }
 
     /// The persons in `files`, on `kavita`.
@@ -150,7 +151,7 @@ impl People {
             eprintln!("kuri-pub-library: {e}: asking Kavita again what each person was given");
             Given::new()
         });
-        let admin = Admin::open(&files)?;
+        let admin = Admin::open(kavita.clone(), Some(files.clone()))?;
         let rules = Rulebook::open(files.rules.clone())?;
         let mut people = People::with(kavita, persons, admin, rules);
         let users = given

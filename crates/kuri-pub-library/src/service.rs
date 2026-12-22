@@ -77,8 +77,8 @@ impl Bridge {
     }
 
     /// A bridge to `kavita` that goes on from what `files` hold: the persons
-    /// it answers, the admin it makes and changes their users as, if there is
-    /// a key of one, and who reads what.
+    /// it answers, the admin it makes and changes their users as, if it knows
+    /// one, and who reads what.
     pub fn open(kavita: Kavita, files: Files, cache: Cache, width: u32) -> Result<Bridge, String> {
         let people = People::open(kavita.clone(), files)?;
         Ok(Bridge::of(people, kavita, cache, width))
@@ -991,6 +991,10 @@ impl Service for Bridge {
                     reply(self.rules().await)
                 }
                 library::SET_RULES => reply(self.set_rules(args(value)?).await),
+                library::CHECK => {
+                    let Empty {} = args(value)?;
+                    reply(self.check().await)
+                }
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })

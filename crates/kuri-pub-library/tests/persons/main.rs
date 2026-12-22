@@ -3,6 +3,7 @@
 //! is made one, with an admin's key, and changed when what the household or
 //! the rules say of them does.
 
+mod admin;
 mod kavita;
 mod owners;
 

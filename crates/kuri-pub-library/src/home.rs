@@ -1,27 +1,42 @@
-//! What the home's owners decide of the library (docs/library.md, "The
-//! contract"): who reads what.
+//! What the home's owners decide of the library, and what its setup asks of
+//! it (docs/library.md, "The contract"): who reads what, the age ratings,
+//! the libraries and their folders, and whether it is all there.
 //!
 //! None of it is asked as a person. The bridge does it as the admin of
-//! Kavita it knows.
+//! Kavita it knows, and makes itself one first if Kavita has none.
+
+use std::time::Duration;
 
 use kuri_link::{AppError, Caller};
 use kuri_pub::access::{self, Method, MethodKind};
-use kuri_pub::library::{AgeRating, LibraryRule, Readers, Rules, SetRulesArgs};
+use kuri_pub::library::{
+    AgeRating, Checked, LibraryRule, Need, Needed, Readers, Rules, SetRulesArgs,
+};
 use kuri_pub::{Code, Fault};
 
-use crate::admin::NoAdmin;
+use crate::admin::{NoAdmin, REFUSED, UNKNOWN};
 use crate::kavita::{self, Session, Shelf};
 use crate::service::{Bridge, failed, storage};
 
+/// How long [`Bridge::check`] waits for Kavita: whoever asks waits as well.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What a reader is told of a library that is not set up.
+const NOT_READY: &str = "the library is not set up yet: an owner does that on the setup page";
+
 impl Bridge {
-    /// Refuses `method` to whoever may not call it. One the table does not have
-    /// is no one's.
+    /// Refuses `method` to whoever may not call it, and a reader's to
+    /// everyone until the library is set up. One the table does not have is no
+    /// one's.
     pub(crate) fn admits(&self, caller: &Caller, method: &str) -> Result<(), AppError> {
         let Some(method) = Method::of(access::LIBRARY, method) else {
             return Err(AppError::NoSuchMethod(method.to_owned()));
         };
         let refused = |why: &str| Err(failed(Fault::new(Code::ReadOnly, why)));
         match method.kind {
+            MethodKind::Read | MethodKind::Member if !self.ready() => {
+                Err(failed(Fault::new(Code::NotReady, NOT_READY)))
+            }
             MethodKind::Read | MethodKind::Member => Ok(()),
             MethodKind::Owner if !access::decides(&caller.claims) => {
                 refused("this is an owner's to say, in the app or on the setup page")
@@ -35,6 +50,47 @@ impl Bridge {
                 refused("a service of the home asks this, and no one else")
             }
         }
+    }
+
+    /// Whether anyone can read: someone does already, or anyone who asks can
+    /// be made a reader of something.
+    fn ready(&self) -> bool {
+        self.people.anyone().is_some()
+            || (self.people.admin.known().is_some() && self.people.rules.now().give_any())
+    }
+
+    /// Whether the library answers and is set up. An admin Kavita has none of
+    /// is made first.
+    pub async fn check(&self) -> Result<Checked, Fault> {
+        let asked = tokio::time::timeout(PATIENCE, self.server()).await;
+        let silent = |e: &str| (None, Some(need(Needed::Server, e)));
+        let (server, needs) = match asked {
+            Err(_) => silent("the library's server does not answer; it may be starting"),
+            Ok(Err(NoAdmin::Kavita(e))) => silent(&e.to_string()),
+            Ok(Err(no @ NoAdmin::State(_))) => return Err(no.into()),
+            Ok(Err(NoAdmin::Unknown)) => (None, Some(need(Needed::Admin, UNKNOWN))),
+            Ok(Err(NoAdmin::Refused)) => (None, Some(need(Needed::Admin, REFUSED))),
+            Ok(Ok(version)) => (Some(version), None),
+        };
+        let without = || {
+            let gives = self.people.rules.now().give_any();
+            (!gives).then(|| {
+                let first = "no library is given to anyone yet: pick a folder of the books share \
+                             for one, or say who reads those there are";
+                need(Needed::Library, first)
+            })
+        };
+        Ok(Checked {
+            ready: self.ready(),
+            server,
+            needs: needs.or_else(without),
+        })
+    }
+
+    /// Kavita's version, as its admin is told it.
+    async fn server(&self) -> Result<String, NoAdmin> {
+        let admin = self.people.admin.session().await?;
+        Ok(self.kavita.version(&admin).await?)
     }
 
     /// Who reads each library, and what a minor is kept from.
@@ -136,6 +192,31 @@ impl Bridge {
         Ok(())
     }
 
+    /// Finds the admin to act as, and makes them if Kavita has none, however
+    /// long Kavita takes to answer; logs which it was.
+    pub fn finding_admin(&self) -> impl Future<Output = ()> + Send + 'static {
+        let admin = self.people.admin.clone();
+        async move {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                match admin.session().await {
+                    Ok(_) => return,
+                    Err(NoAdmin::Kavita(e)) => {
+                        eprintln!("kuri-pub-library: looking for Kavita's admin: {e}");
+                    }
+                    Err(NoAdmin::State(e)) => {
+                        return eprintln!("kuri-pub-library: Kavita's admin: {e}");
+                    }
+                    Err(NoAdmin::Unknown | NoAdmin::Refused) => {
+                        return eprintln!("kuri-pub-library: {UNKNOWN}");
+                    }
+                }
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
+
     /// Kavita's version, asked as whoever the bridge knows, if anyone; logged
     /// if it is not the one the bridge is tested with.
     pub async fn check_version(&self) -> Result<Option<String>, Fault> {
@@ -164,6 +245,13 @@ impl Bridge {
             .filter(|library| library.id.is_none())
             .map(|library| library.name)
             .collect())
+    }
+}
+
+fn need(what: Needed, detail: &str) -> Need {
+    Need {
+        what,
+        detail: detail.to_owned(),
     }
 }
 

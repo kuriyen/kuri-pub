@@ -10,10 +10,11 @@
 //! `state`. The first time, leave there `gateway.ticket`, from the gateway's
 //! `pair back-end`: it pairs once, is replaced by the address it gave, and
 //! is removed; so the same command line serves every start, and it names no
-//! host. Before the first start, put an admin's Kavita key in `admin` (mode
-//! 0600), and the bridge makes each person a Kavita user the first time
-//! their device asks; or put each person in `persons` (mode 0600) by hand.
-//! Who reads what is an owner's to say, in the app.
+//! host. In front of a Kavita that has no admin yet, the bridge makes itself
+//! one; for one that has, put an admin's Kavita key in `admin` (mode 0600), or
+//! each person in `persons` (mode 0600) by hand. It makes each person it does
+//! not know a Kavita user the first time their device asks. The rest is an
+//! owner's to say, in the app.
 
 use std::path::Path;
 use std::time::Duration;
@@ -44,7 +45,8 @@ async fn run() -> Result<(), String> {
     };
     let config = Config::read(Path::new(&path))?;
     if let Err(e) = state::open(&config.state) {
-        // What is in it is closed all the same, or not read.
+        // What is in it is closed all the same, or not read; and no admin is
+        // made to be kept in it.
         eprintln!("kuri-pub-library: others may look into its state: {e}");
     }
     let files = Files::of(&config.state);
@@ -99,6 +101,8 @@ async fn run() -> Result<(), String> {
         Err(_) => eprintln!("kuri-pub-library: Kavita did not say what it is within 10 s"),
     }
     let names: Vec<String> = bridge.readers().iter().map(|p| p.to_string()).collect();
+    // For as long as Kavita takes: it may be starting for the first time.
+    tokio::spawn(bridge.finding_admin());
 
     let key_path = config.kept("backend.key");
     let key = kuri_link::load_or_create_key(&key_path)

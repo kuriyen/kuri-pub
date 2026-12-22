@@ -1,7 +1,7 @@
 //! What the bridge keeps between starts, each in a file of its own in its
 //! state (docs/library.md, "Running it").
 //!
-//! Some of them hold keys, and the rest say who reads what:
+//! Some of them hold keys, one a password, and the rest say who reads what:
 //! so the state is the bridge's own user's and no one else may look into it,
 //! and each file besides is made for its owner alone. A file is written whole
 //! beside the one it replaces and takes its name in one step, so what is read
@@ -22,6 +22,8 @@ pub struct Files {
     pub persons: PathBuf,
     /// The key of the admin of Kavita the bridge acts as.
     pub admin: PathBuf,
+    /// The password of that admin, if the bridge made them.
+    pub password: PathBuf,
     /// What each user the bridge made was last given.
     pub given: PathBuf,
     /// Who reads what ([`crate::rules::Rules`]).
@@ -34,6 +36,7 @@ impl Files {
         Files {
             persons: state.join("persons"),
             admin: state.join("admin"),
+            password: state.join("admin-password"),
             given: state.join("given"),
             rules: state.join("rules"),
         }
@@ -42,7 +45,13 @@ impl Files {
     /// Removes what a write of one of them left beside it when the bridge
     /// stopped in the middle: it may hold a key.
     pub fn clear_unfinished(&self) -> Result<(), String> {
-        for file in [&self.persons, &self.admin, &self.given, &self.rules] {
+        for file in [
+            &self.persons,
+            &self.admin,
+            &self.password,
+            &self.given,
+            &self.rules,
+        ] {
             config::clear_unfinished(file)?;
         }
         Ok(())

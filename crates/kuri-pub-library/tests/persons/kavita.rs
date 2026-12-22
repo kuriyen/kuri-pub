@@ -306,7 +306,48 @@ fn answer(
                 _ => bad,
             }
         }
+        ("GET", "/api/Admin/exists") => ok(fake.admin.is_some().into()),
+        ("POST", "/api/Account/register") if fake.admin.is_none() => {
+            let said = |key: &str| json[key].as_str().unwrap_or("").to_owned();
+            fake.admin = Some(Admin {
+                name: said("username"),
+                email: said("email"),
+                password: said("password"),
+                ..Admin::default()
+            });
+            ok(serde_json::json!({ "username": said("username"), "token": "token-admin" }))
+        }
+        ("POST", "/api/Account/login") => match &fake.admin {
+            Some(a) if json["username"] == a.name && json["password"] == a.password => {
+                ok(serde_json::json!({ "username": a.name, "token": "token-admin" }))
+            }
+            _ => ("401 Unauthorized", b"\"no\"".to_vec()),
+        },
         (_, _) if who == "-" => ("401 Unauthorized", b"\"no\"".to_vec()),
+        ("GET", "/api/Server/server-info-slim") if who == "admin" => {
+            ok(serde_json::json!({ "kavitaVersion": "0.9.1.4" }))
+        }
+        ("GET", "/api/Account/auth-keys") => {
+            let keys = match &fake.admin {
+                Some(admin) if who == "admin" => admin.keys.clone(),
+                _ => BTreeMap::new(),
+            };
+            let keys = keys.iter().zip(1..);
+            let keys = keys
+                .map(|((name, key), id)| serde_json::json!({ "id": id, "name": name, "key": key }));
+            ok(keys.collect())
+        }
+        ("POST", "/api/Account/create-auth-key") if who == "admin" => {
+            let name = json["name"].as_str().unwrap_or("").to_owned();
+            let keys = &mut fake.admin.as_mut().unwrap().keys;
+            if fake.no_key || keys.contains_key(&name) {
+                return bad;
+            }
+            fake.made += 1;
+            let key = format!("MADE-SECRET-ADMIN-{}", fake.made);
+            keys.insert(name.clone(), key.clone());
+            ok(serde_json::json!({ "id": fake.made, "name": name, "key": key }))
+        }
         ("GET", "/api/Metadata/age-ratings") => ok(serde_json::json!([
             { "value": 0, "title": "Unknown" },
             { "value": 1, "title": "Rating Pending" },

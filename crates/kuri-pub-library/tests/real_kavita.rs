@@ -7,12 +7,17 @@
 //! Kavita people read from: it makes and deletes users there. It needs two
 //! libraries there, named `One` and `Two`. With a series in `One`, it also looks that a reader's own lists
 //! outlive a change of what they may read.
+//!
+//! `KURI_PUB_REAL_KAVITA_FRESH` names another, that has just been put up and
+//! has no admin: the bridge makes itself one there, so it is good for one run.
 
 use std::path::Path;
 
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
-use kuri_pub::library::{Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs};
+use kuri_pub::library::{
+    Needed, Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs,
+};
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config;
 use kuri_pub_library::kavita::{self, Access, ApiKey, Kavita, Session};
@@ -308,4 +313,34 @@ async fn a_key_that_cannot_be_kept_takes_the_user_away(r: &Real) {
             .any(|(u, e)| *u == name || *e == kavita::marker(&name)),
         "{name} confirmed, then deleted"
     );
+}
+
+/// The bridge makes itself an admin, and goes on with the same one wherever
+/// it stopped.
+#[tokio::test]
+async fn a_real_kavita_that_has_no_admin() {
+    let Ok(at) = std::env::var("KURI_PUB_REAL_KAVITA_FRESH") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    state::open(&state).unwrap();
+    let files = Files::of(&state);
+    let key = || config::read_admin(&files.admin).unwrap().unwrap();
+    for stopped in [false, true] {
+        let before = stopped.then(key);
+        if stopped {
+            std::fs::remove_file(&files.admin).unwrap();
+        }
+        let checked = start(&at, dir.path(), &files).check().await.unwrap();
+        assert_eq!(checked.server.as_deref(), Some(kavita::TESTED_VERSION));
+        assert_eq!(checked.needs.unwrap().what, Needed::Library);
+        assert!(before.is_none_or(|before| before == key()), "the same key");
+    }
+    // Another bridge does not know them.
+    let other = dir.path().join("other");
+    state::open(&other).unwrap();
+    let other = start(&at, dir.path(), &Files::of(&other));
+    let checked = other.check().await.unwrap();
+    assert_eq!(checked.needs.unwrap().what, Needed::Admin);
 }

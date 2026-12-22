@@ -270,13 +270,29 @@ bo       4567ef01-…
 ### Kavita's admin
 
 The bridge makes users, changes them, rates series and makes libraries as an
-admin of Kavita:
+admin of Kavita, and that is the bridge's own:
 
-- Give the bridge one admin's Kavita API key, in `admin` in its state, on a
-  line of its own (`chmod 600`, as `persons`).
+- **A Kavita that has just been put up has no admin**, and makes one of
+  whoever asks first. The bridge asks when it starts, and again until Kavita
+  answers. It makes `pub.library`, a name no person can have, with a password
+  it makes, and then a key in that admin's name. So put Kavita up where no
+  one else reaches it before the bridge does: on loopback, or on a network
+  of the two containers.
+- The password, in `admin-password`, and the key, in `admin`, stay in the
+  bridge's state. No one is told either; no device and no other program needs
+  one. Each is written down before the next step needs it, and each step
+  looks first at what is there, so a bridge stopped anywhere goes on from
+  there. If others may look into the state and the bridge cannot close it to
+  them, it makes no admin.
+- **A Kavita that has an admin the bridge does not know** is not taken over.
+  `check` says `admin` is needed, and an owner's method is refused with
+  `not_ready`, and both say what to do: give the bridge a fresh Kavita of its
+  own, or put an API key of that admin's in `admin`, on a line of its own
+  (`chmod 600`). The second is found with the next `check`, without a
+  restart.
 
-`persons` and `admin` are the most valuable secrets the
-bridge keeps, and the second weighs the most: `persons` lets one read what
+`persons`, `admin` and `admin-password` are the most valuable secrets the
+bridge keeps, and the last two weigh the most: `persons` lets one read what
 each person may, but the admin is all of Kavita, every user and every library,
 so a bridge broken into with it gives away the whole library server. The
 bridge closes its state to everyone else (0700), and starts only if each of
@@ -458,7 +474,7 @@ closes to everyone else:
 | Name | What it is |
 |---|---|
 | `backend.key`, `gateway` | its own key, and the gateway's address |
-| `admin` | Kavita's admin ([above](#kavitas-admin)) |
+| `admin`, `admin-password` | Kavita's admin ([above](#kavitas-admin)) |
 | `persons` | each person's Kavita key |
 | `rules` | who reads what, as an owner said |
 | `given` | what each user the bridge made was last given |

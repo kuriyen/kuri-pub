@@ -35,7 +35,8 @@
 //! narrower), and never shows a key.
 //!
 //! The file `admin` in the state holds one Kavita admin user's API key, on a
-//! line of its own, kept as `persons` is. With
+//! line of its own, kept as `persons` is. The bridge writes it when it makes
+//! itself an admin, or someone puts one there by hand. With
 //! it, the bridge makes a Kavita user for a person it has no key for, the
 //! first time that person's device asks, and adds them to `persons` itself. It
 //! weighs more than `persons`: whoever holds it holds the whole of Kavita.
@@ -58,7 +59,7 @@ use kuri_link::Person;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::kavita::{Access, ApiKey};
+use crate::kavita::{Access, ApiKey, Password};
 
 /// What the bridge last gave each Kavita user it made.
 pub type Given = BTreeMap<Person, Access>;
@@ -264,6 +265,30 @@ pub fn write_admin(path: &Path, key: &ApiKey) -> Result<(), String> {
         return Err(format!("{}: the admin's key is not one", path.display()));
     }
     keep(path, &format!("{}\n", key.secret()))
+}
+
+/// Reads the password of the admin the bridge made from the file at `path`,
+/// if there is one, as [`read_admin`] reads their key.
+pub fn read_password(path: &Path) -> Result<Option<Password>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = read_private(path)?;
+    Password::read(text.trim())
+        .map(Some)
+        .ok_or_else(|| format!("{}: not a password the bridge made", path.display()))
+}
+
+/// Writes the password of the admin the bridge is about to make at `path`,
+/// for good once this returns. An error never shows it.
+pub fn write_password(path: &Path, password: &Password) -> Result<(), String> {
+    keep(path, &format!("{}\n", password.secret()))
+}
+
+/// Refuses to put a secret where the file at `path` goes, if others may look
+/// into the directory.
+pub fn check_state(path: &Path) -> Result<(), String> {
+    check_private(path.parent().unwrap_or(Path::new(".")))
 }
 
 /// Adds `person` with `key` to the persons file at `path`, made if it is
@@ -616,6 +641,40 @@ mod tests {
             assert_ne!(text, READERS);
             assert!(Config::parse(&text).is_err(), "{to}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_is_read_as_it_was_written_and_only_if_it_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (admin, word) = (dir.path().join("admin"), dir.path().join("admin-password"));
+        assert_eq!(read_admin(&admin).unwrap(), None);
+        assert!(read_password(&word).unwrap().is_none());
+        let (key, password) = (
+            ApiKey::new("KEY-A-0123456789abcdef"),
+            Password::new().unwrap(),
+        );
+        write_admin(&admin, &key).unwrap();
+        write_password(&word, &password).unwrap();
+        assert_eq!(read_admin(&admin).unwrap(), Some(key));
+        assert_eq!(read_password(&word).unwrap(), Some(password.clone()));
+        let shown = format!("{password:?}");
+        assert!(!shown.contains(password.secret()), "{shown}");
+        // One that is not a key at all, or not a password of the bridge's.
+        let broken = ApiKey::new("SECRET-KEY-0123456\nbo SECRET-KEY-6543210");
+        let e = write_admin(&admin, &broken).unwrap_err();
+        assert!(!e.contains("SECRET"), "{e}");
+        assert!(read_admin(&admin).unwrap().is_some(), "as it was");
+        for path in [&admin, &word] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        assert!(read_admin(&admin).unwrap_err().contains("0600"));
+        assert!(read_password(&word).unwrap_err().contains("0600"));
+        std::fs::set_permissions(&word, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&word, "SECRET").unwrap();
+        let e = read_password(&word).unwrap_err();
+        assert!(!e.contains("SECRET"), "{e}");
     }
 
     #[cfg(unix)]
