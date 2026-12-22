@@ -11,7 +11,7 @@
 
 use ciborium::Value;
 
-use crate::{build, drive, forget, library, methods, preview, tinker, told};
+use crate::{build, drive, files, forget, library, methods, preview, tinker, told};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -141,6 +141,15 @@ pub const TINKER: &[Method] = &[
     method(told::TOLD, Service, &[BUILDER]),
 ];
 
+/// The methods of the program that runs services where the files are, of the
+/// app [`files::APP`]. No device has any of them: an owner adds a service in
+/// setup, and setup does the rest.
+pub const FILES: &[Method] = &[
+    method(files::SERVICES, Service, &[SETUP]),
+    method(files::START, Service, &[SETUP]),
+    method(files::STOP, Service, &[SETUP]),
+];
+
 /// Whether `claims`, those of a person's device, say the person is an owner
 /// of the household. What they leave out, say twice, or say as anything but
 /// true is not said.
@@ -202,6 +211,7 @@ mod tests {
             (BUILD, &[build::BASE], &[build::SOURCE, build::MAKE]),
             (PREVIEW, &[preview::LOOK], &[]),
             (TINKER, &tinker::CALLS, &[tinker::FOLLOW]),
+            (FILES, &files::CALLS, &[]),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -232,6 +242,10 @@ mod tests {
                 _ => (Owner, &[][..]),
             };
             assert_eq!((method.kind, method.services), whose);
+        }
+        // Which services run where the files are.
+        for method in FILES {
+            assert_eq!((method.kind, method.services), (Service, &[SETUP][..]));
         }
         // The builder makes candidates and moves nothing.
         for name in ["publish", "set_channel", "deliver"] {

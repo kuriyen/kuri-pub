@@ -9,7 +9,7 @@
 use ciborium::Value;
 use serde::de::DeserializeOwned;
 
-use crate::{build, chat, drive, forget, library, methods, preview, tinker, told};
+use crate::{build, chat, drive, files, forget, library, methods, preview, tinker, told};
 
 /// What some method is asked with. The table below says which, and a service
 /// reads no other type as arguments.
@@ -41,7 +41,8 @@ macro_rules! arguments {
 }
 
 arguments! {
-    methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, drive::PLACES;
+    methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, drive::PLACES,
+        files::SERVICES;
 
     methods::ListArgs: methods::LIST;
     methods::VersionsArgs: methods::VERSIONS;
@@ -77,6 +78,9 @@ arguments! {
     drive::RestoreArgs: drive::RESTORE;
 
     preview::LookArgs: preview::LOOK;
+
+    files::StartArgs: files::START;
+    files::StopArgs: files::STOP;
 
     tinker::FollowArgs: tinker::FOLLOW;
     tinker::SayArgs: tinker::SAY;
@@ -126,6 +130,7 @@ mod tests {
             ("build", access::BUILD),
             ("preview", access::PREVIEW),
             ("tinker", access::TINKER),
+            ("files", access::FILES),
         ];
         // Two that a module of their own names: `forget` is one method,
         // whatever app is asked, and `told` one in each of its two.
@@ -157,6 +162,7 @@ mod tests {
             ("chat", include_str!("chat.rs")),
             ("preview", include_str!("preview.rs")),
             ("tinker", include_str!("tinker.rs")),
+            ("files", include_str!("files.rs")),
             ("forget", include_str!("forget.rs")),
             ("told", include_str!("told.rs")),
         ];

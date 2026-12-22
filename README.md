@@ -147,6 +147,19 @@ each with who may read and who may change it, behind the gateway as
 `pub-drive`. Nothing is replaced without being seen first, and nothing
 removed or replaced is lost: it goes to the place's trash.
 
+## Running the services where the files are (proposed)
+
+```text
+kuri-pub-files CONFIG
+```
+
+On the machine that has the files, this one program runs the services that
+change them, each as a process of its own, and starts and stops them as the
+home's setup asks through the gateway ([docs/files.md](docs/files.md)). It
+runs the depot today; the drive is to follow. CONFIG, a TOML file, says which
+services there are, which folders each has and which user it runs as; setup can
+change none of that.
+
 ## Running a follower (proposed)
 
 ```text

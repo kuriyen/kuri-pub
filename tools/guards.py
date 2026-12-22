@@ -18,6 +18,8 @@ the log on each append, of the snapshot before it replaces the old one).
 Failed appends are injected in the index's own unit tests. Nor the arm in
 `Share::place` that sends only `no_hard_links` errors to the rename: no
 filesystem a test can make refuses hard links. `no_hard_links` is tested.
+Nor that `kuri-pub-files` starts a service as another user, which only root
+can do.
 """
 import os, signal, subprocess, sys, pathlib
 
@@ -66,6 +68,7 @@ CRATES = {
     6: (pathlib.Path("crates/kuri-pub-preview/src"), cargo("-p", "kuri-pub-preview")),
     7: (pathlib.Path("crates/kuri-pub-tinker/src"), cargo("-p", "kuri-pub-tinker")),
     8: (pathlib.Path("crates/kuri-pub-preview/src/page"), cargo("-p", "kuri-pub-preview", "--", "--ignored")),
+    9: (pathlib.Path("crates/kuri-pub-files/src"), cargo("-p", "kuri-pub-files")),
 }
 IN_A_BROWSER = {8}
 M = [
@@ -447,6 +450,28 @@ M = [
  ("tree: read header canonical", "tree.rs", "    if header(&entry).is_none_or(|canonical| canonical != *h) {", "    if header(&entry).is_some_and(|_| false) {", 0),
  ("tree: read empty destination", "tree.rs", "    if fs::read_dir(dest)?.next().is_some() {", "    if false {", 0),
  ("tree: read keeps exec bit", "tree.rs", "                if entry.executable {\n                    fs::set_permissions", "                if false {\n                    fs::set_permissions", 0),
+ ("files: setup alone", "service.rs", "if !service.is_some_and(|s| serves.is_some_and(|m| m.serves(s.as_str()))) {", "if false {", 9),
+ ("files: a ticket is read first", "service.rs", "if ticket.parse::<Ticket>().is_err() {", "if false {", 9),
+ ("files: arguments not known", "service.rs", "kuri_pub::args::read(args).map_err(|e| Fault::new(Code::BadName, format!(\"{method}: {e}\")))", "kuri_link::from_value(args).map_err(|e| Fault::new(Code::BadName, format!(\"{method}: {e}\")))", 9),
+ ("files: one pairing at a time", "keeper.rs", "        if it.paired() {\n            return Err(", "        if false {\n            return Err(", 9),
+ ("files: a pairing that failed leaves nothing", "keeper.rs", "            now.stop().await;\n            it.unpair()?;\n", "            now.stop().await;\n", 9),
+ ("files: a stop drops the pairing", "keeper.rs", "            running.stop().await;\n        }\n        it.unpair()?;\n        Ok(it.standing())", "            running.stop().await;\n        }\n        Ok(it.standing())", 9),
+ ("files: a stop drops the key", "keeper.rs", "for name in [TICKET, GATEWAY, KEY] {", "for name in [TICKET, GATEWAY] {", 9),
+ ("files: only a paired one is begun", "keeper.rs", "if it.at.join(GATEWAY).exists() || it.at.join(TICKET).exists() {", "if true {", 9),
+ ("files: a paired one is begun", "keeper.rs", "if it.at.join(GATEWAY).exists() || it.at.join(TICKET).exists() {", "if it.at.join(TICKET).exists() {", 9),
+ ("files: one program for a state", "keeper.rs", "                return Err(said(&lock, &\"this program runs already\"));", "", 9),
+ ("files: state closed to others", "keeper.rs", "if is.permissions().mode() & 0o077 & !mode != 0 {", "if false {", 9),
+ ("files: the key only while paired", "keeper.rs", "key: paired.then(|| self.key()).flatten(),", "key: self.key().or(Some(String::new())),", 9),
+ ("files: a service ends with its pipe", "child.rs", "        let _ = kill_process(getpid(), Signal::TERM);\n", "", 9),
+ ("files: a ticket is not quoted", "child.rs", ".map_err(|_| format!(\"{AS_SERVICE} is for this program itself, not for a person\"))", ".map_err(|e| e.to_string())", 9),
+ ("files config: a service at least", "config.rs", "if services.is_empty() {", "if false {", 9),
+ ("files config: whole paths", "config.rs", "if !path.is_absolute() || !path.components().all(plain) {", "if false {", 9),
+ ("files config: no way up", "config.rs", "if !path.is_absolute() || !path.components().all(plain) {", "if !path.is_absolute() {", 9),
+ ("files config: folders apart", "config.rs", "        apart(&folders)?;\n", "", 9),
+ ("files config: neither in the other", "config.rs", "real[n].starts_with(&real[m]) || real[m].starts_with(&real[n])", "real[m].starts_with(&real[n])", 9),
+ ("files config: apart by links too", "config.rs", "map(|(_, path)| resolved(path))", "map(|(_, path)| path.clone())", 9),
+ ("files config: not root", "config.rs", "if found.uid == 0 {", "if false {", 9),
+ ("files config: the whole name of a user", "config.rs", "fields.next() == Some(&user);", "fields.next().is_some_and(|n| n.starts_with(&*user));", 9),
  ("tree: directory mode pinned", "tree.rs", "        executable: matches!(kind, EntryKind::Dir) || mode_field == \"0000755\",", "        executable: mode_field == \"0000755\",", 0),
 ]
 only = sys.argv[1:]

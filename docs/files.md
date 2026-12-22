@@ -1,0 +1,88 @@
+# The services where the files are (proposed)
+
+Two of pub's services change files: the depot, which keeps what pub publishes, and the drive. Both run on the machine that has the files, since a change made over NFS or SMB cannot be made safely (setup.md, "The machines"). That may be the install machine, or a NAS that is too old or too small for containers.
+
+`kuri-pub-files` runs them there. It is one static binary, which the installer puts on that machine and starts at every boot. The home's setup then starts and stops the services through it, over Kuri Link, so nothing after the install needs a shell on that machine.
+
+It runs the depot today. The drive joins it when its places are the owner's to add in the app (drive.md).
+
+## What setup may ask
+
+On the Kuri Link app `pub-files` (`kuri_pub::files` is this in code):
+
+| Method | Args | Answers |
+|---|---|---|
+| `call services` | none | `[Standing]`: how each service this machine can run stands |
+| `call start` | `{service, ticket}` | `Standing`, once the service has paired with the gateway by that back end's ticket, or could not |
+| `call stop` | `{service}` | `Standing`: the service has ended, and its pairing is dropped |
+
+`Standing` is `{service, paired: bool, key?, up: bool, said?: [text]}`:
+- `paired`: it has a pairing with the gateway. Such a service runs, after a restart of the machine too, until it is stopped.
+- `key`: what the gateway knows it by, as long as it is paired.
+- `up`: its process is there now.
+- `said`: its last 20 lines, for a person who wants to know why it does not run.
+
+**Only setup.** All three are service methods for `setup` (setup.md, "Kinds of method"). A device has none of them, an owner's neither: an owner adds a service on the setup page.
+
+**A call names a service and nothing else.** Which services there are, which folders each has and which user it runs as are in the configuration on that machine, which the installer wrote from what the owner agreed to. So whoever took setup over could stop the depot. They could not have a service serve a folder it was not given.
+
+**Adding a service:** setup has the gateway issue a back end's ticket, and calls `start` with it. An answer with `paired: false` is no fault of the call's: `said` has the reason, and nothing is left of the attempt.
+
+**Removing one**, in this order:
+1. Setup asks `services` for its `key`, and unpairs that key at the gateway.
+2. Setup calls `stop`.
+
+The other way round the key is lost, and the gateway refuses the next one: an app belongs to the back end that registered it first, until that one is unpaired. What the service keeps besides its pairing stays where it is, the depot's store say, and so do the files it serves.
+
+Faults are kuri-pub's `code: detail`:
+- `not_found`: this machine runs no service of that name.
+- `conflict`: it has a pairing already. Remove it first.
+- `bad_name`: what was sent is no ticket, or the arguments have a field that is not known.
+- `storage`: the program's own folder cannot be read or written.
+- `read_only`: someone other than setup asked.
+
+## How a service runs
+
+**Each is a process of its own**, with a key and a pairing of its own. So one that fails takes no other with it, and removing one unpairs only that one.
+
+**As a user of its own**, where the program runs as root and the configuration names one. The process is started in none of root's groups, and never as root. Without a `user` it runs as the program's own.
+
+**It is started again when it ends**, after 1 second, then after twice as long each time it ends soon again, up to a minute. A stop in the middle loses nothing: the depot survives it as it survives a power cut.
+
+**It does not outlive the program.** A service notices when the program that started it is gone, however it went, and ends by itself. Otherwise the store would stay locked and the next depot could not open it.
+
+**There is one record of what runs.** A service with a pairing runs, one without does not. Nothing else says so, and so nothing can say otherwise.
+
+## Setting it up
+
+The installer does this (setup.md, "The first install"). By hand, to try it:
+
+```toml
+# files.toml
+state = "/var/lib/kuri-pub-files"
+
+[depot]
+store = "/srv/pub/store"
+share = "/srv/pub/mods"
+user = "pub-depot"
+```
+
+```sh
+kuri-pub-files files.toml
+```
+
+- `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that others can look into.
+- `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose they are.
+- The state, the store and the share are to be apart: none is, holds or is inside another. The whole home reads the share, so a key in it would be no key, and a store in it would show everyone the candidates made for one person.
+- Every path is written whole, from `/`. A key the file does not know is refused.
+
+The first time, leave a ticket from the gateway's `pair back-end` at `state/own/gateway.ticket`. The program pairs, removes it, and needs none again.
+
+It needs Linux, from 3.10 on, with `/proc` mounted, and neither a container nor a package.
+
+## Not yet
+
+- **The drive.** Its section in the configuration names the roots its places may be in, and the program tells it to keep out of the state, the store and the share.
+- **Starting at boot.** The installer has to set that up in the way of the machine it finds.
+- **The check of the share** by which the installer learns which folder the install machine reads the books from (setup.md, "The machines").
+- **A newer version of the program** is put in place over SSH today. An update through setup is still to be designed.

@@ -19,10 +19,19 @@ use crate::folder::{App, Folder};
 use crate::{APPS, samples};
 
 /// The apps with no samples, and why.
-const LEFT_OUT: [(&str, &str); 1] = [(
-    "pub-build",
-    "no page speaks it: a person's agent does, in this repository's own code",
-)];
+const LEFT_OUT: [(&str, &str); 2] = [
+    (
+        "pub-build",
+        "no page speaks it: a person's agent does, in this repository's own code",
+    ),
+    (
+        "pub-files",
+        "no page speaks it: setup does, in this repository's own code",
+    ),
+];
+
+/// The crates that serve those.
+const LEFT_OUT_CRATES: [&str; 2] = ["kuri-pub-build", "kuri-pub-files"];
 
 /// The faults only an app left out answers with.
 const LEFT_OUT_CODES: [Code; 1] = [Code::NotPatchable];
@@ -198,7 +207,7 @@ fn every_service_names_its_methods_by_the_contract() {
         .iter()
         .flat_map(|app| app.served_by)
         .copied()
-        .chain(["kuri-pub-build"])
+        .chain(LEFT_OUT_CRATES)
         .map(str::to_owned)
         .collect();
     assert_eq!(serving, known, "each is served_by of an app, or left out");
@@ -209,7 +218,7 @@ fn every_service_names_its_methods_by_the_contract() {
 #[test]
 fn every_service_reads_its_arguments_in_one_way() {
     let served_by = APPS.iter().flat_map(|app| app.served_by).copied();
-    for service in served_by.chain(["kuri-pub-build"]) {
+    for service in served_by.chain(LEFT_OUT_CRATES) {
         for (path, code) in sources(&crates().join(service).join("src")) {
             for other in [".deserialized", "kuri_link::from_value"] {
                 assert!(!code.contains(other), "{}: {other}", path.display());

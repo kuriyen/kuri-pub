@@ -1,0 +1,423 @@
+//! The services' processes: started, started again when they end, and stopped.
+//!
+//! **Whether a service runs** is not written down beside whether it is
+//! paired: one that has a pairing runs, one that has none does not. What a
+//! pairing leaves is the gateway's address in the service's folder, so there
+//! is one record, and none that could say otherwise.
+//!
+//! The state:
+//!
+//! | Path | What |
+//! |---|---|
+//! | `own/` | this program's own key and address |
+//! | `own/lock` | held while it runs: two would start each service twice |
+//! | `depot/` | the depot's key and address; its store is where the configuration says |
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::{File, TryLockError};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use kuri_pub::files::Standing;
+use kuri_pub::{Code, Fault};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::child::{AS_SERVICE, GATEWAY, KEY, TICKET, Told};
+use crate::config::{Config, Name, OWN, Service};
+
+/// How long a service may take to pair. A gateway that is there answers in a
+/// second or two.
+const PAIRING: Duration = Duration::from_secs(30);
+/// How long a service that is told to end may take before it is made to.
+const ENDING: Duration = Duration::from_secs(10);
+/// The wait before a service that ended is started again; twice as long each
+/// time it ends soon again.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+/// The longest such wait, and how long a service has to have run for the next
+/// one to be the first again.
+const LAST_WAIT: Duration = Duration::from_secs(60);
+/// How many of the last lines a service said are kept, and how long one is.
+const LINES: usize = 20;
+const LINE: usize = 500;
+
+/// The services this machine can run.
+#[derive(Debug)]
+pub struct Keeper {
+    services: BTreeMap<Name, Kept>,
+    /// Lets go of the state when this does.
+    _lock: File,
+}
+
+/// One service.
+#[derive(Debug)]
+struct Kept {
+    it: Arc<It>,
+    /// Held while the service is started or stopped.
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+#[derive(Debug)]
+struct It {
+    name: Name,
+    /// Its own folder.
+    at: PathBuf,
+    service: Service,
+    up: AtomicBool,
+    said: Mutex<VecDeque<String>>,
+}
+
+/// The task that keeps a service's process.
+#[derive(Debug)]
+struct Running {
+    /// Told to stop once this is dropped.
+    stop: watch::Sender<()>,
+    /// How many of its processes have ended.
+    ended: watch::Receiver<u32>,
+    task: JoinHandle<()>,
+}
+
+impl Running {
+    async fn stop(self) {
+        drop(self.stop);
+        let _ = self.task.await;
+    }
+}
+
+fn storage(at: &Path, e: &io::Error) -> Fault {
+    Fault::new(Code::Storage, format!("{}: {e}", at.display()))
+}
+
+/// Makes the folder `at`, open to no one else, unless it is there.
+fn make(at: &Path, mode: u32) -> io::Result<()> {
+    match std::fs::DirBuilder::new().mode(mode).create(at) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
+    }
+}
+
+impl Keeper {
+    /// Takes the state of `config`, which no other such program may have.
+    /// Nothing runs yet.
+    pub fn open(config: Config) -> Result<Keeper, String> {
+        let Config { state, services } = config;
+        let said = |at: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+        // A service that runs as another user has to get to its own folder in
+        // here; what is in it is that user's alone.
+        let others = services.values().any(|s| s.user.is_some());
+        let mode = if others { 0o711 } else { 0o700 };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(mode)
+            .create(&state)
+            .map_err(|e| said(&state, &e))?;
+        let is = std::fs::metadata(&state).map_err(|e| said(&state, &e))?;
+        if is.permissions().mode() & 0o077 & !mode != 0 {
+            let why = format!("others may look into it: make it {mode:o}");
+            return Err(said(&state, &why));
+        }
+        let own = state.join(OWN);
+        make(&own, 0o700).map_err(|e| said(&own, &e))?;
+        let lock = own.join("lock");
+        let held = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(|e| said(&lock, &e))?;
+        match held.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(said(&lock, &"this program runs already"));
+            }
+            Err(TryLockError::Error(e)) => return Err(said(&lock, &e)),
+        }
+        let services = services.into_iter().map(|(name, service)| {
+            let it = It {
+                name,
+                at: state.join(name.as_str()),
+                service,
+                up: AtomicBool::new(false),
+                said: Mutex::default(),
+            };
+            let kept = Kept {
+                it: Arc::new(it),
+                running: tokio::sync::Mutex::default(),
+            };
+            (name, kept)
+        });
+        Ok(Keeper {
+            services: services.collect(),
+            _lock: held,
+        })
+    }
+
+    /// Starts each service that has a pairing, or a ticket for one that was
+    /// left in its folder.
+    pub async fn begin(&self) {
+        for kept in self.services.values() {
+            let it = &kept.it;
+            if it.at.join(GATEWAY).exists() || it.at.join(TICKET).exists() {
+                *kept.running.lock().await = Some(it.clone().keep(None));
+            }
+        }
+    }
+
+    /// Stops all of them, each to be started again when this program is.
+    pub async fn end(&self) {
+        let mut ending = Vec::new();
+        for kept in self.services.values() {
+            if let Some(running) = kept.running.lock().await.take() {
+                ending.push(tokio::spawn(running.stop()));
+            }
+        }
+        for one in ending {
+            let _ = one.await;
+        }
+    }
+
+    /// How each stands.
+    pub fn services(&self) -> Vec<Standing> {
+        self.services.values().map(|s| s.it.standing()).collect()
+    }
+
+    fn named(&self, service: &str) -> Result<&Kept, Fault> {
+        let mut all = self.services.iter();
+        let found = all.find(|(name, _)| name.as_str() == service);
+        found.map(|(_, kept)| kept).ok_or_else(|| {
+            let why = format!("no service {service:?} can run on this machine");
+            Fault::new(Code::NotFound, why)
+        })
+    }
+
+    /// Pairs `service` by `ticket` and starts it.
+    pub async fn start(&self, service: &str, ticket: String) -> Result<Standing, Fault> {
+        let Kept { it, running } = self.named(service)?;
+        let mut running = running.lock().await;
+        if it.paired() {
+            return Err(Fault::new(
+                Code::Conflict,
+                format!("{service} has a pairing: stop it first"),
+            ));
+        }
+        // One that a ticket was left for by hand, and that did not pair.
+        if let Some(running) = running.take() {
+            running.stop().await;
+        }
+        it.unpair()?;
+        it.make_folder().map_err(|e| storage(&it.at, &e))?;
+        let mut now = it.clone().keep(Some(ticket));
+        let ended = now.ended.wait_for(|ended| *ended > 0);
+        let paired = async {
+            while !it.paired() {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            () = paired => {}
+            _ = ended => {}
+            () = sleep(PAIRING) => it.say(format!("it did not pair in {} seconds", PAIRING.as_secs())),
+        }
+        // It may have paired and ended at once, by its store's fault say. Then
+        // it is kept: the ticket is used up.
+        if it.paired() {
+            *running = Some(now);
+        } else {
+            now.stop().await;
+            it.unpair()?;
+        }
+        Ok(it.standing())
+    }
+
+    /// Stops `service` and drops its pairing.
+    pub async fn stop(&self, service: &str) -> Result<Standing, Fault> {
+        let Kept { it, running } = self.named(service)?;
+        let mut running = running.lock().await;
+        if let Some(running) = running.take() {
+            running.stop().await;
+        }
+        it.unpair()?;
+        Ok(it.standing())
+    }
+}
+
+impl It {
+    /// Whether it has paired: it keeps the address before it removes the
+    /// ticket, so with both there it would pair again.
+    fn paired(&self) -> bool {
+        self.at.join(GATEWAY).exists() && !self.at.join(TICKET).exists()
+    }
+
+    /// Drops what a pairing leaves, the key too: the next one is another
+    /// node's, so nothing the gateway kept of this one is that one's.
+    fn unpair(&self) -> Result<(), Fault> {
+        for name in [TICKET, GATEWAY, KEY] {
+            let at = self.at.join(name);
+            match std::fs::remove_file(&at) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(storage(&at, &e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn make_folder(&self) -> io::Result<()> {
+        make(&self.at, 0o700)?;
+        if let Some(user) = self.service.user {
+            std::os::unix::fs::chown(&self.at, Some(user.uid), Some(user.gid))?;
+        }
+        Ok(())
+    }
+
+    /// The key the gateway knows it by.
+    fn key(&self) -> Option<String> {
+        let at = self.at.join(KEY);
+        // One that is not there is not to be made here.
+        let key = at.exists().then(|| kuri_link::load_or_create_key(&at));
+        Some(key?.ok()?.public().to_string())
+    }
+
+    fn standing(&self) -> Standing {
+        let paired = self.paired();
+        Standing {
+            service: self.name.to_string(),
+            paired,
+            key: paired.then(|| self.key()).flatten(),
+            up: self.up.load(Ordering::Relaxed),
+            said: self.lines().iter().cloned().collect(),
+        }
+    }
+
+    fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says a line of the service's, or of what became of it, on this
+    /// program's own standard error, and keeps it for setup.
+    fn say(&self, line: String) {
+        eprintln!("{}: {line}", self.name);
+        let mut lines = self.lines();
+        if lines.len() == LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line);
+    }
+
+    /// Keeps a process of it there until the task is told to stop. The first
+    /// one is given `ticket` to pair with.
+    fn keep(self: Arc<It>, mut ticket: Option<String>) -> Running {
+        let (stop, mut stopped) = watch::channel(());
+        let (ends, ended) = watch::channel(0);
+        let task = tokio::spawn(async move {
+            let mut wait = FIRST_WAIT;
+            loop {
+                let since = Instant::now();
+                let end = match self.spawn(ticket.take()).await {
+                    Ok(child) => self.attend(child, &mut stopped).await,
+                    Err(e) => Some(format!("it could not be started: {e}")),
+                };
+                let Some(end) = end else {
+                    return;
+                };
+                if since.elapsed() >= LAST_WAIT {
+                    wait = FIRST_WAIT;
+                }
+                self.say(format!("{end}; again in {} s", wait.as_secs()));
+                ends.send_modify(|n| *n += 1);
+                tokio::select! {
+                    // Nothing is ever sent: it is dropped.
+                    _ = stopped.changed() => return,
+                    () = sleep(wait) => {}
+                }
+                wait = LAST_WAIT.min(wait * 2);
+            }
+        });
+        Running { stop, ended, task }
+    }
+
+    async fn spawn(&self, ticket: Option<String>) -> io::Result<Child> {
+        // Itself as it runs now, though its file was replaced since: both
+        // ends of the pipe are then of one version.
+        let mut command = Command::new("/proc/self/exe");
+        command
+            .arg0("kuri-pub-files")
+            .arg(AS_SERVICE)
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(user) = self.service.user {
+            // This leaves it in none of the program's own groups either.
+            command.uid(user.uid).gid(user.gid);
+        }
+        let mut child = command.spawn()?;
+        let told = Told {
+            state: self.at.clone(),
+            ticket,
+            settings: self.service.settings.clone(),
+        };
+        let mut line = serde_json::to_vec(&told)?;
+        line.push(b'\n');
+        let to = child.stdin.as_mut().expect("piped");
+        to.write_all(&line).await?;
+        Ok(child)
+    }
+
+    /// Hears what the process says until it ends, and answers how it did, or
+    /// nothing if it was told to.
+    async fn attend(
+        self: &Arc<It>,
+        mut child: Child,
+        stopped: &mut watch::Receiver<()>,
+    ) -> Option<String> {
+        self.up.store(true, Ordering::Relaxed);
+        // Taken out: waiting for a process closes what is left in it first,
+        // and that tells this one to end.
+        let here = child.stdin.take();
+        let heard = child.stderr.take().expect("piped");
+        let hearing = tokio::spawn(self.clone().hear(heard));
+        let end = tokio::select! {
+            end = child.wait() => Some(match end {
+                Ok(status) => format!("it ended: {status}"),
+                Err(e) => format!("it is lost: {e}"),
+            }),
+            _ = stopped.changed() => None,
+        };
+        if end.is_none() {
+            drop(here);
+            if timeout(ENDING, child.wait()).await.is_err() {
+                self.say(format!("it did not end in {} s", ENDING.as_secs()));
+                let _ = child.kill().await;
+            }
+        }
+        self.up.store(false, Ordering::Relaxed);
+        // What it said last. Not for ever: a process of its own might hold
+        // the pipe.
+        let _ = timeout(Duration::from_secs(1), hearing).await;
+        end
+    }
+
+    async fn hear(self: Arc<It>, from: ChildStderr) {
+        let mut from = BufReader::new(from);
+        loop {
+            let mut line = Vec::new();
+            let most = LINE as u64;
+            match (&mut from).take(most).read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            let line = String::from_utf8_lossy(&line);
+            self.say(line.trim_end().to_owned());
+        }
+    }
+}

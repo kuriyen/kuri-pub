@@ -41,6 +41,7 @@ pub mod chat;
 pub mod digest;
 pub mod drive;
 pub mod fault;
+pub mod files;
 pub mod forget;
 pub mod library;
 pub mod manifest;

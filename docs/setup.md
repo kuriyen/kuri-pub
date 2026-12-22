@@ -89,6 +89,8 @@ A home has one or two machines:
     runs as its own system user. Otherwise all three share one user, and
     the drive refuses any root that meets the file-side program's own
     folders: its state, the depot's store, the folder for delivered mods.
+  - It is `kuri-pub-files`; what setup asks of it and how it runs the
+    services is in `files.md`.
 
 The install machine reads the books over the network, read-only, through a
 share the file server already offers (NFS or SMB). Reading needs none of
