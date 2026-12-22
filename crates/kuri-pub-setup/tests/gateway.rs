@@ -12,9 +12,13 @@ mod programs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_link::{Node, NodeKey, Relays, TicketState};
+use kuri_link::{
+    AppError, BoxFuture, Caller, Node, NodeKey, PeerAddr, Registration, Relays, Service,
+    TicketState, Value,
+};
 use kuri_pub::access;
 use kuri_pub_setup::forgets::Forgets;
 use kuri_pub_setup::gateway::{
@@ -272,11 +276,57 @@ impl Both {
         redeemed
     }
 
+    /// The back end `node` redeems the ticket `n`; whether it could.
+    async fn redeem_back_end(&mut self, n: usize, node: &Node) -> bool {
+        let (ticket, name) = self.tickets[n].clone();
+        let _ = node.pair_gateway(&ticket).await;
+        let (key, now) = (node.id().to_string(), tokio::time::Instant::now());
+        let redeemed = self.model.redeem_back_end(&name, &key, now);
+        // What it serves it may say at any time from now on: see `serves`.
+        self.ask(&format!("ticket T{n}")).await;
+        redeemed
+    }
+
+    /// Waits until the gateway has said whether `node` serves its app, and
+    /// asks both who does.
+    async fn serves(&mut self, node: &Node, does: bool) {
+        let mut registration = node.registration().expect("behind a gateway");
+        let said = |now: &Registration| match now {
+            Registration::Registered => true,
+            Registration::Refused(why) => !does && why.to_string().contains("belongs to"),
+            _ => false,
+        };
+        let now = registration.wait_for(said).await.unwrap().clone();
+        assert_eq!(matches!(now, Registration::Registered), does, "{now:?}");
+        assert_eq!(self.model.serve(&node.id().to_string(), "pub"), does);
+        self.ask("status").await;
+    }
+
     fn start_again(&mut self) {
         drop(self.program.take());
         self.program = Some(programs::gateway(&self.dir));
         self.model.start_again();
     }
+}
+
+/// Answers nothing.
+struct Nothing;
+
+impl Service for Nothing {
+    fn call(
+        self: Arc<Self>,
+        _: Caller,
+        method: String,
+        _: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move { Err(AppError::NoSuchMethod(method)) })
+    }
+}
+
+/// A back end that serves pub to the gateway at `at`, once it has paired.
+async fn depot(at: &PeerAddr) -> Node {
+    let node = Node::builder().relays(Relays::None).serve("pub", Nothing);
+    node.behind_gateway(at.clone()).bind().await.unwrap()
 }
 
 /// What setup reads of an answer to `line`.
@@ -297,11 +347,22 @@ fn what_counts(line: &str, answer: Result<String, String>) -> String {
         "household" if line == "household" => answer.lines().next().unwrap().to_owned(),
         "ticket" => answer,
         "status" => {
-            let phones = answer.lines().skip_while(|l| !l.starts_with("phones ("));
-            let phones = phones.take_while(|l| !l.starts_with("back ends ("));
-            let mut phones: Vec<&str> = phones.collect();
-            phones.sort_unstable();
-            phones.join("\n")
+            // The apps, and which back end has each; what is paired.
+            let mut lists: Vec<Vec<String>> = Vec::new();
+            let mut counts = false;
+            for line in answer.lines() {
+                if !line.starts_with("  ") {
+                    let starts = ["apps (", "phones (", "back ends ("];
+                    counts = starts.iter().any(|start| line.starts_with(start));
+                    lists.push(Vec::new());
+                }
+                if let Some(list) = lists.last_mut().filter(|_| counts) {
+                    // Whether it is reached now is not the model's to know.
+                    list.push(line.replace(" offline by ", " served by "));
+                }
+            }
+            lists.iter_mut().for_each(|list| list.sort_unstable());
+            lists.concat().join("\n")
         }
         _ => "done".into(),
     }
@@ -403,6 +464,29 @@ async fn the_model_answers() {
         both.ask(&ask).await;
     }
 
+    // Back ends: the first to serve an app has it until it is unpaired.
+    let gateway = both.tickets[0].0.addr.clone();
+    let (first, second) = (depot(&gateway).await, depot(&gateway).await);
+    let keys = [&first, &second].map(|node| node.id().to_string());
+    both.ask("pair back-end").await;
+    assert!(!both.redeem(7, &other).await, "it is no phone's");
+    assert!(both.redeem_back_end(7, &first).await);
+    both.serves(&first, true).await;
+    both.ask("pair back-end").await;
+    assert!(both.redeem_back_end(8, &second).await);
+    both.serves(&second, false).await;
+    both.ask("pair back-end").await;
+    asks = vec![
+        "withdraw T9".into(),
+        "ticket T9".into(),
+        format!("unpair {}", keys[0]),
+        "status".into(),
+        format!("unpair {}", keys[0]),
+    ];
+    for ask in asks.drain(..) {
+        both.ask(&ask).await;
+    }
+
     both.start_again();
     assert!(both.ask("household").await.contains("held"));
     asks = vec![
@@ -416,7 +500,7 @@ async fn the_model_answers() {
         "household set 5 ana=owner bo=removed".into(),
         "household".into(),
         pair("ana"),
-        "ticket T7".into(),
+        "ticket T10".into(),
     ];
     for ask in asks.drain(..) {
         both.ask(&ask).await;
