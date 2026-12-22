@@ -1,5 +1,5 @@
 //! Setup's own methods: what an owner asks of it, from the setup page or the
-//! native app, as the Kuri Link app [`contract::APP`].
+//! native app, as the Kuri Link app [`setup::APP`].
 //!
 //! **Who** asks is what the gateway's claims say, as in every service: a
 //! person of the household, an owner, on a device paired as `app` or `setup`.
@@ -11,9 +11,9 @@
 //! household itself, as the change is made ([`Handle`]).
 //!
 //! Two methods are for anyone in the home. A device of a person may ask which
-//! apps it may use ([`contract::APPS`]), and is told of no one else's. Their
+//! apps it may use ([`setup::APPS`]), and is told of no one else's. Their
 //! app or setup page may ask for a ticket to look at what was made for them
-//! ([`contract::LOOK_TICKET`]), and gets one for no one else.
+//! ([`setup::LOOK_TICKET`]), and gets one for no one else.
 //!
 //! Whoever runs the machine setup is on asks the same through
 //! [`local`](crate::local), as no person at all: the installer has to write
@@ -25,15 +25,15 @@ use std::time::Duration;
 use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
 use kuri_pub::args::{self, Args};
 use kuri_pub::methods::Empty;
+use kuri_pub::setup::{
+    self, AddPersonArgs, Apps, DeviceArgs, DeviceItem, GiveArgs, Household, Issued, Made, Pages,
+    PairArgs, PersonArgs, PersonItem, ServiceArgs, ServiceItem, SetMinorArgs, SetOwnerArgs,
+    TicketArgs, TicketItem, WaitingItem,
+};
 use kuri_pub::{Code, Fault, access};
 use serde::Serialize;
 
 use crate::catalog::Catalog;
-use crate::contract::{
-    self, AddPersonArgs, Apps, DeviceArgs, DeviceItem, GiveArgs, Household, Issued, Made,
-    NOT_OWNER, Pages, PairArgs, PersonArgs, PersonItem, ServiceArgs, ServiceItem, SetMinorArgs,
-    SetOwnerArgs, TicketArgs, TicketItem, WaitingItem, fault,
-};
 use crate::household::{Change, Device, Role};
 use crate::runner::{Handle, Paired, View};
 
@@ -57,13 +57,13 @@ pub struct Setup {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
-    /// To [`APPS`](contract::APPS).
+    /// To [`APPS`](setup::APPS).
     Apps(Apps),
-    /// To [`HOUSEHOLD`](contract::HOUSEHOLD).
+    /// To [`HOUSEHOLD`](setup::HOUSEHOLD).
     Household(Household),
     /// To a change.
     Made(Made),
-    /// To [`PAIR`](contract::PAIR) and [`LOOK_TICKET`](contract::LOOK_TICKET).
+    /// To [`PAIR`](setup::PAIR) and [`LOOK_TICKET`](setup::LOOK_TICKET).
     Issued(Issued),
 }
 
@@ -90,7 +90,7 @@ impl Form for serde_json::Value {
 
 /// The owner who is calling, as the claims say.
 fn owner(caller: &Caller) -> Result<String, Fault> {
-    let refused = |why: &str| Err(fault(NOT_OWNER, why));
+    let refused = |why: &str| Err(Fault::new(Code::NotOwner, why));
     let Some(person) = caller.person() else {
         return refused("only a person's device may ask setup for anything");
     };
@@ -120,18 +120,18 @@ impl Setup {
         args: impl Form,
     ) -> Result<Reply, Fault> {
         let change = match method {
-            contract::HOUSEHOLD => {
+            setup::HOUSEHOLD => {
                 let Empty {} = read(args)?;
                 return Ok(Reply::Household(self.household(&self.handle.view())));
             }
-            contract::APPS | contract::LOOK_TICKET => {
+            setup::APPS | setup::LOOK_TICKET => {
                 return Err(Fault::new(
                     Code::NoPerson,
                     "only a device of a person may ask for this",
                 ));
             }
-            contract::PAIR => return self.pair(by, read(args)?).await.map(Reply::Issued),
-            contract::ADD_PERSON => {
+            setup::PAIR => return self.pair(by, read(args)?).await.map(Reply::Issued),
+            setup::ADD_PERSON => {
                 let AddPersonArgs {
                     person,
                     minor,
@@ -143,39 +143,39 @@ impl Setup {
                     owner,
                 }
             }
-            contract::REMOVE_PERSON => {
+            setup::REMOVE_PERSON => {
                 let PersonArgs { person } = read(args)?;
                 Change::RemovePerson { person }
             }
-            contract::SET_MINOR => {
+            setup::SET_MINOR => {
                 let SetMinorArgs { person, minor } = read(args)?;
                 Change::SetMinor { person, minor }
             }
-            contract::SET_OWNER => {
+            setup::SET_OWNER => {
                 let SetOwnerArgs { person, owner } = read(args)?;
                 Change::SetOwner { person, owner }
             }
-            contract::ADD_SERVICE => {
+            setup::ADD_SERVICE => {
                 let ServiceArgs { service } = read(args)?;
                 Change::AddService { service }
             }
-            contract::REMOVE_SERVICE => {
+            setup::REMOVE_SERVICE => {
                 let ServiceArgs { service } = read(args)?;
                 Change::RemoveService { service }
             }
-            contract::GIVE => {
+            setup::GIVE => {
                 let GiveArgs { person, service } = read(args)?;
                 Change::Grant { person, service }
             }
-            contract::TAKE_BACK => {
+            setup::TAKE_BACK => {
                 let GiveArgs { person, service } = read(args)?;
                 Change::Revoke { person, service }
             }
-            contract::WITHDRAW => {
+            setup::WITHDRAW => {
                 let TicketArgs { ticket } = read(args)?;
                 Change::WithdrawTicket { ticket }
             }
-            contract::UNPAIR => {
+            setup::UNPAIR => {
                 let DeviceArgs { device } = read(args)?;
                 let key: Result<kuri_link::PeerId, _> = device.parse();
                 let key = key.map_err(|e| {
@@ -254,6 +254,7 @@ impl Setup {
             agent,
             origin,
         } = args;
+        let role = Role::try_from(role).map_err(|e| Fault::new(Code::BadName, e.to_string()))?;
         let origin = self.origin(role, origin)?;
         let device = Device {
             person,
@@ -319,7 +320,7 @@ impl Setup {
                 devices: devices
                     .map(|(key, device)| DeviceItem {
                         device: key.clone(),
-                        role: device.role,
+                        role: device.role.into(),
                         agent: device.agent.clone(),
                         paired: !view.astray.contains(key),
                     })
@@ -327,7 +328,7 @@ impl Setup {
                 tickets: tickets
                     .map(|(name, ticket)| TicketItem {
                         ticket: name.clone(),
-                        role: ticket.pairs.role,
+                        role: ticket.pairs.role.into(),
                         agent: ticket.pairs.agent.clone(),
                         expires: millis(ticket.expires),
                     })
@@ -388,12 +389,12 @@ impl Service for Setup {
         args: Value,
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
-            if !contract::METHODS.iter().any(|m| m.name == method) {
+            if !access::PUB_SETUP.iter().any(|m| m.name == method) {
                 return Err(AppError::NoSuchMethod(method));
             }
             let answered = match method.as_str() {
-                contract::APPS => self.apps(&caller, args).await.map(Reply::Apps),
-                contract::LOOK_TICKET => self.look(&caller, args).await.map(Reply::Issued),
+                setup::APPS => self.apps(&caller, args).await.map(Reply::Apps),
+                setup::LOOK_TICKET => self.look(&caller, args).await.map(Reply::Issued),
                 _ => match owner(&caller) {
                     Ok(by) => self.answer(Some(&by), &method, args).await,
                     Err(e) => Err(e),
@@ -405,7 +406,7 @@ impl Service for Setup {
     }
 
     fn method_names(&self) -> Vec<String> {
-        let names = contract::METHODS.iter().map(|m| m.name);
+        let names = access::PUB_SETUP.iter().map(|m| m.name);
         names.map(str::to_owned).collect()
     }
 }

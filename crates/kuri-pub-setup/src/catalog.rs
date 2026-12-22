@@ -12,9 +12,8 @@ use std::collections::BTreeSet;
 use kuri_link::Scope;
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::FORGET;
-use kuri_pub::{drive, library, methods, preview, tinker};
+use kuri_pub::{drive, library, methods, preview, setup, tinker};
 
-use crate::contract;
 use crate::grants::{self, Served, Services};
 use crate::log;
 
@@ -123,7 +122,7 @@ impl Catalog {
     pub fn serving(&self, running: &BTreeSet<String>) -> Services {
         let mut serving = Services::from([(
             access::SETUP.to_owned(),
-            vec![served(contract::APP, contract::METHODS)],
+            vec![served(setup::APP, access::PUB_SETUP)],
         )]);
         for (name, served) in &self.0 {
             if running.contains(name) {
@@ -186,8 +185,10 @@ mod tests {
     }
 
     /// Tables of [`access`] that are no service's here, each with why.
-    const LEFT_OUT: [(&str, &str); 1] =
-        [("FILES", "it starts the services, and is none an owner adds")];
+    const LEFT_OUT: [(&str, &str); 2] = [
+        ("PUB_SETUP", "it is setup's own, which every home has"),
+        ("FILES", "it starts the services, and is none an owner adds"),
+    ];
 
     /// An app pub gains is given to no one until it is some service's here,
     /// and nothing else would say so: its own tests pair devices by hand. So
@@ -314,13 +315,13 @@ mod tests {
             (Role::Agent, false),
         ] {
             let scope = grants::device(role, Some(&ana), &serving);
-            for method in contract::METHODS {
+            for method in access::PUB_SETUP {
                 let may = match method.name {
-                    contract::APPS => role != Role::Agent,
-                    contract::LOOK_TICKET => [Role::App, Role::Setup].contains(&role),
+                    setup::APPS => role != Role::Agent,
+                    setup::LOOK_TICKET => [Role::App, Role::Setup].contains(&role),
                     _ => reaches,
                 };
-                assert_eq!(scope.allows(contract::APP, method.name), may, "{role}");
+                assert_eq!(scope.allows(setup::APP, method.name), may, "{role}");
             }
         }
         let bo = Holder::default();

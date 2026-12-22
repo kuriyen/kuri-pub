@@ -8,7 +8,7 @@
 //!
 //! CONFIG is the file [`kuri_pub_setup::config`] describes. The second form
 //! asks the setup that runs with CONFIG for METHOD, one of those in
-//! [`kuri_pub_setup::contract`], with ARGS, its arguments as JSON, and
+//! [`kuri_pub::setup`], with ARGS, its arguments as JSON, and
 //! prints what it answers as JSON. It asks as whoever runs this machine and
 //! as no person, which is how a home gets its first owner:
 //!

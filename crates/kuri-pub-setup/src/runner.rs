@@ -36,7 +36,6 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
-use crate::contract::{GATEWAY, NOT_OWNER, UNANSWERED, fault};
 use crate::forgets::Forget;
 use crate::gateway::{self, Control, Phones, Stands, TICKET_LIFE};
 use crate::grants::asks_for_previews;
@@ -194,8 +193,8 @@ impl Handle {
 }
 
 fn stopping() -> Fault {
-    fault(
-        UNANSWERED,
+    Fault::new(
+        Code::Unanswered,
         "setup is stopping; the change may have been made, or not",
     )
 }
@@ -677,8 +676,8 @@ where
             Change::Grant { service, .. }
                 if self.catalog.knows(service) && !self.catalog.is_given(service) =>
             {
-                return Err(fault(
-                    NOT_OWNER,
+                return Err(Fault::new(
+                    Code::NotOwner,
                     format!("{service} is for owners alone, and they all have it"),
                 ));
             }
@@ -722,7 +721,7 @@ where
         if owner {
             Ok(())
         } else {
-            Err(fault(NOT_OWNER, format!("{by} is not an owner")))
+            Err(Fault::new(Code::NotOwner, format!("{by} is not an owner")))
         }
     }
 
@@ -741,8 +740,8 @@ where
             ));
         };
         if device.role == Role::Setup && !resident.owner {
-            return Err(fault(
-                NOT_OWNER,
+            return Err(Fault::new(
+                Code::NotOwner,
                 format!("{person} is not an owner, so a setup page of theirs could set nothing up"),
             ));
         }
@@ -760,7 +759,7 @@ where
         let mut home = self.kept.home.clone();
         home.take(&issued("checked"))
             .map_err(|e| Fault::new(Code::BadName, e.to_string()))?;
-        let refused = |e: gateway::ControlError| fault(GATEWAY, e.to_string());
+        let refused = |e: gateway::ControlError| Fault::new(Code::Gateway, e.to_string());
         let ticket = gateway::issue(&self.gateway, &device, origin)
             .await
             .map_err(refused)?;
@@ -811,7 +810,7 @@ where
         // ticket withdrawn, it would be unpaired.
         if self.kept.home.tickets.values().any(|t| t.pairs == device) && !self.tickets().await {
             let why = "it did not say whether the ticket before was redeemed; ask again";
-            return Err(fault(GATEWAY, why));
+            return Err(Fault::new(Code::Gateway, why));
         }
         self.withdraw(None, &device.person, Role::Preview).await?;
         self.pair(None, device, origin).await
@@ -849,8 +848,8 @@ where
         // What the log had after the last try, by whichever reading.
         let mut taken = Vec::new();
         let unsure = |why: String| {
-            fault(
-                UNANSWERED,
+            Fault::new(
+                Code::Unanswered,
                 format!("{why}; the change may have been made, or not"),
             )
         };

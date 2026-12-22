@@ -18,6 +18,7 @@ mod folder;
 mod library;
 mod preview;
 mod pub_app;
+mod setup;
 mod tinker;
 mod whole;
 
@@ -27,12 +28,13 @@ use folder::{App, Folder};
 use kuri_pub::told::{TOLD, Told, ToldReply};
 
 /// Every app a page speaks to, each a folder in `samples/`.
-pub const APPS: [&App; 5] = [
+pub const APPS: [&App; 6] = [
     &pub_app::APP,
     &library::APP,
     &drive::APP,
     &tinker::APP,
     &preview::APP,
+    &setup::APP,
 ];
 
 /// 2026-01-01 08:00 UTC, in milliseconds since the Unix epoch.

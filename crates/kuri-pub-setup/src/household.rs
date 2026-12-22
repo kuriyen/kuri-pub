@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kuri_link::{PeerId, Person};
+use kuri_pub::setup;
 use serde::{Deserialize, Serialize};
 
 use crate::forgets::Forgets;
@@ -24,6 +25,10 @@ use crate::grants::Holder;
 
 /// What a device is paired as. It never changes: a device paired as one is
 /// removed, and paired again to be another.
+///
+/// It is in the log and in the gateway's words, and has no other but these: a
+/// device is given what its role may use, so one whose role this setup does
+/// not know is not let in as something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -55,6 +60,37 @@ impl Role {
 impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// As an owner is told it.
+impl From<Role> for setup::Role {
+    fn from(role: Role) -> setup::Role {
+        match role {
+            Role::App => setup::Role::App,
+            Role::Setup => setup::Role::Setup,
+            Role::Page => setup::Role::Page,
+            Role::Preview => setup::Role::Preview,
+            Role::Agent => setup::Role::Agent,
+        }
+    }
+}
+
+/// As an owner asks for it.
+impl TryFrom<setup::Role> for Role {
+    type Error = Unfit;
+
+    fn try_from(role: setup::Role) -> Result<Role, Unfit> {
+        Ok(match role {
+            setup::Role::App => Role::App,
+            setup::Role::Setup => Role::Setup,
+            setup::Role::Page => Role::Page,
+            setup::Role::Preview => Role::Preview,
+            setup::Role::Agent => Role::Agent,
+            setup::Role::Other => {
+                return unfit("a device is app, setup, page, preview or agent");
+            }
+        })
     }
 }
 

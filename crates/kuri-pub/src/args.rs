@@ -9,7 +9,7 @@
 use ciborium::Value;
 use serde::de::DeserializeOwned;
 
-use crate::{build, chat, drive, files, forget, library, methods, preview, tinker, told};
+use crate::{build, chat, drive, files, forget, library, methods, preview, setup, tinker, told};
 
 /// What some method is asked with. The table below says which, and a service
 /// reads no other type as arguments.
@@ -43,7 +43,7 @@ macro_rules! arguments {
 arguments! {
     methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, library::RULES,
         library::CHECK, library::FOLDERS, drive::PLACES, drive::ALL_PLACES, drive::ROOTS,
-        files::SERVICES;
+        files::SERVICES, setup::APPS, setup::LOOK_TICKET, setup::HOUSEHOLD;
 
     methods::ListArgs: methods::LIST;
     methods::VersionsArgs: methods::VERSIONS;
@@ -91,6 +91,16 @@ arguments! {
 
     files::StartArgs: files::START;
     files::StopArgs: files::STOP;
+
+    setup::AddPersonArgs: setup::ADD_PERSON;
+    setup::PersonArgs: setup::REMOVE_PERSON;
+    setup::SetMinorArgs: setup::SET_MINOR;
+    setup::SetOwnerArgs: setup::SET_OWNER;
+    setup::ServiceArgs: setup::ADD_SERVICE, setup::REMOVE_SERVICE;
+    setup::GiveArgs: setup::GIVE, setup::TAKE_BACK;
+    setup::PairArgs: setup::PAIR;
+    setup::TicketArgs: setup::WITHDRAW;
+    setup::DeviceArgs: setup::UNPAIR;
 
     tinker::FollowArgs: tinker::FOLLOW;
     tinker::SayArgs: tinker::SAY;
@@ -141,6 +151,7 @@ mod tests {
             ("preview", access::PREVIEW),
             ("tinker", access::TINKER),
             ("files", access::FILES),
+            ("setup", access::PUB_SETUP),
         ];
         // Two that a module of their own names: `forget` is one method,
         // whatever app is asked, and `told` one in each of its two.
@@ -173,6 +184,7 @@ mod tests {
             ("preview", include_str!("preview.rs")),
             ("tinker", include_str!("tinker.rs")),
             ("files", include_str!("files.rs")),
+            ("setup", include_str!("setup.rs")),
             ("forget", include_str!("forget.rs")),
             ("told", include_str!("told.rs")),
         ];

@@ -1,118 +1,115 @@
-//! What setup agrees on with who calls it, and with whom it calls: the
-//! methods of the Kuri Link app [`APP`], which the setup page and the native
-//! app on an owner's device reach it by. What it asks of every service is
-//! [`kuri_pub::forget`].
+//! The contract of the home's setup (docs/setup.md, "The setup service"), as
+//! the Kuri Link app [`APP`], which the setup page and the native app on an
+//! owner's device reach it by.
 //!
-//! Every method of [`APP`] is an owner's ([`METHODS`]), what only shows the
-//! household included, but for two that are for anyone in the home:
-//! [`APPS`] tells a device what it may use itself, and [`LOOK_TICKET`] lets
-//! its person look at what was made for them. A change is answered with
-//! [`Made`] as soon as it is done, or a few seconds after the household's log
-//! holds it. One not done by then is `done: false`, and [`HOUSEHOLD`] says
-//! what it waits for.
+//! Every method is an owner's ([`access::PUB_SETUP`](crate::access::PUB_SETUP)),
+//! what only shows the household included, but for two that are for anyone in
+//! the home: [`APPS`] tells a device what it may use itself, and
+//! [`LOOK_TICKET`] lets its person look at what was made for them. A change is
+//! answered with [`Made`] as soon as it is done, or a few seconds after the
+//! household's log holds it. One not done by then is `done: false`, and
+//! [`HOUSEHOLD`] says what it waits for.
 //!
-//! Arguments are a map, and one that setup does not know is refused with
-//! `bad_name`, as [`kuri_pub::args`] says. [`APPS`], [`LOOK_TICKET`] and
-//! [`HOUSEHOLD`] have none, which is an empty map or `null`.
+//! What it refuses with, beside what [`args`](crate::args) says of arguments:
 //!
-//! A refusal is a [`Fault`], `<code>: <detail>`, as every service of pub's
-//! answers. kuri-dot's own refusals are passed on with their codes:
-//! `bad_name`, `not_found`, `name_used`, `conflict`, `no_change`,
-//! `last_owner`, `minor_owner`.
+//! - [`Code::NotOwner`](crate::Code::NotOwner): the caller is not an owner, or
+//!   not on a device setup answers; or this is only for one.
+//! - [`Code::NoPerson`](crate::Code::NoPerson): what is asked is about the
+//!   calling device, and it is no one's in this home.
+//! - [`Code::Unanswered`](crate::Code::Unanswered): the household's log did not
+//!   answer, so a change may have been made or not. [`HOUSEHOLD`] says once it
+//!   is known.
+//! - [`Code::Gateway`](crate::Code::Gateway): the home's gateway refused, or
+//!   could not be asked. Nothing was changed.
+//! - [`Code::Storage`](crate::Code::Storage): the household's log could not be
+//!   read, or its disk failed. Nothing was changed.
 //!
-//! These types are to move to the contract crate, `kuri-pub`, with the
-//! tables of the other services.
+//! The rules of the household are the log's, and its refusals are passed on
+//! with their codes: `bad_name`, `not_found`, `name_used`, `conflict`,
+//! `no_change`, `last_owner`, `minor_owner`.
 
-use kuri_pub::access::{Method, MethodKind};
-use kuri_pub::args::Args;
-use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
-
-pub use crate::household::Role;
 
 /// The Kuri Link app setup serves.
 pub const APP: &str = "pub-setup";
 
-/// `call`: which apps the calling device may use; [`Apps`].
+/// Which apps the calling device may use: () → [`Apps`].
 pub const APPS: &str = "apps";
-/// `call`: a ticket that pairs the preview page, for the caller's own person
-/// and with what a preview of theirs may use; no arguments, [`Issued`]. One
-/// they asked for before and no one redeemed is withdrawn. `not_found` in a
-/// home that does not run the previewer, which comes with the builder, or has
-/// no address for the preview page.
+/// A ticket that pairs the preview page, for the caller's own person and with
+/// what a preview of theirs may use: () → [`Issued`]. One they asked for
+/// before and no one redeemed is withdrawn.
+/// [`Code::NotFound`](crate::Code::NotFound) in a home that does not run the
+/// previewer, which comes with the builder, or has no address for the preview
+/// page.
 pub const LOOK_TICKET: &str = "look_ticket";
-/// `call`: the household and where its changes stand; [`Household`].
+/// The household, and where its changes stand: () → [`Household`].
 pub const HOUSEHOLD: &str = "household";
-/// `call`: adds a person; [`AddPersonArgs`], [`Made`].
+/// Adds a person: [`AddPersonArgs`] → [`Made`].
 pub const ADD_PERSON: &str = "add_person";
-/// `call`: removes a person, and all that was theirs; [`PersonArgs`], [`Made`].
+/// Removes a person, and all that was theirs: [`PersonArgs`] → [`Made`].
 pub const REMOVE_PERSON: &str = "remove_person";
-/// `call`: says whether a person is under age; [`SetMinorArgs`], [`Made`].
+/// Says whether a person is under age: [`SetMinorArgs`] → [`Made`].
 pub const SET_MINOR: &str = "set_minor";
-/// `call`: makes a person an owner, or no longer one; [`SetOwnerArgs`],
-/// [`Made`].
+/// Makes a person an owner, or no longer one: [`SetOwnerArgs`] → [`Made`].
 pub const SET_OWNER: &str = "set_owner";
-/// `call`: the home runs a service from now on; [`ServiceArgs`], [`Made`].
+/// The home runs a service from now on: [`ServiceArgs`] → [`Made`].
 pub const ADD_SERVICE: &str = "add_service";
-/// `call`: the home stops running a service; [`ServiceArgs`], [`Made`].
+/// The home stops running a service: [`ServiceArgs`] → [`Made`].
 pub const REMOVE_SERVICE: &str = "remove_service";
-/// `call`: gives a person a service; [`GiveArgs`], [`Made`]. `not_owner` for
-/// one that owners alone use, who all have it.
+/// Gives a person a service: [`GiveArgs`] → [`Made`].
+/// [`Code::NotOwner`](crate::Code::NotOwner) for one that owners alone use, who
+/// all have it.
 pub const GIVE: &str = "give";
-/// `call`: takes a service back from a person; [`GiveArgs`], [`Made`].
+/// Takes a service back from a person: [`GiveArgs`] → [`Made`].
 pub const TAKE_BACK: &str = "take_back";
-/// `call`: a ticket that pairs one device; [`PairArgs`], [`Issued`].
+/// A ticket that pairs one device: [`PairArgs`] → [`Issued`].
 pub const PAIR: &str = "pair";
-/// `call`: withdraws a ticket not yet redeemed; [`TicketArgs`], [`Made`].
+/// Withdraws a ticket not yet redeemed: [`TicketArgs`] → [`Made`].
 pub const WITHDRAW: &str = "withdraw";
-/// `call`: unpairs a device; [`DeviceArgs`], [`Made`].
+/// Unpairs a device: [`DeviceArgs`] → [`Made`].
 pub const UNPAIR: &str = "unpair";
 
-/// Every method of [`APP`], each an owner's but two: who lives in the home,
-/// their devices and what each has are for owners alone to see.
-///
-/// [`LOOK_TICKET`] is a member's, since it writes a ticket and gives no one
-/// more than they have: a preview only reads, for the person who asked. But
-/// what holds it is not what holds members' methods. The setup page has it,
-/// which has none of those, since an owner asks there; and the app's page has
-/// it not, as code a change can reach is to pair nothing. So
-/// [`grants`](crate::grants) knows it by name.
-pub const METHODS: &[Method] = &[
-    Method {
-        name: APPS,
-        kind: MethodKind::Read,
-        services: &[],
-    },
-    Method {
-        name: LOOK_TICKET,
-        kind: MethodKind::Member,
-        services: &[],
-    },
-    owners(HOUSEHOLD),
-    owners(ADD_PERSON),
-    owners(REMOVE_PERSON),
-    owners(SET_MINOR),
-    owners(SET_OWNER),
-    owners(ADD_SERVICE),
-    owners(REMOVE_SERVICE),
-    owners(GIVE),
-    owners(TAKE_BACK),
-    owners(PAIR),
-    owners(WITHDRAW),
-    owners(UNPAIR),
+/// The methods, all of them calls.
+pub const CALLS: [&str; 14] = [
+    APPS,
+    LOOK_TICKET,
+    HOUSEHOLD,
+    ADD_PERSON,
+    REMOVE_PERSON,
+    SET_MINOR,
+    SET_OWNER,
+    ADD_SERVICE,
+    REMOVE_SERVICE,
+    GIVE,
+    TAKE_BACK,
+    PAIR,
+    WITHDRAW,
+    UNPAIR,
 ];
 
-const fn owners(name: &'static str) -> Method {
-    Method {
-        name,
-        kind: MethodKind::Owner,
-        services: &[],
-    }
+/// What a device is paired as. It never changes: a device paired as one is
+/// removed, and paired again to be another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// The native app on a person's phone or computer.
+    App,
+    /// The setup page, for its person.
+    Setup,
+    /// The app's web page, for its person.
+    Page,
+    /// The preview page.
+    Preview,
+    /// A program that acts for a person, and is no device of theirs.
+    Agent,
+    /// What this version of the contract does not know. Asked for, it is
+    /// refused.
+    #[serde(other)]
+    Other,
 }
 
-/// The reply to [`APPS`]. More may be said here later; a reader takes no
-/// notice of what it does not know.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The reply to [`APPS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Apps {
     /// By name, the Kuri Link apps of which the calling device may use
     /// anything, for the person it is paired for. [`APP`] is one of them for
@@ -121,7 +118,7 @@ pub struct Apps {
 }
 
 /// Arguments of [`ADD_PERSON`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddPersonArgs {
     /// Their name: 1 to 64 of `a-z`, `0-9` and `-`, the first no `-`, never
@@ -141,7 +138,7 @@ fn yes() -> bool {
 }
 
 /// Arguments of [`REMOVE_PERSON`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersonArgs {
     /// Their name.
@@ -149,7 +146,7 @@ pub struct PersonArgs {
 }
 
 /// Arguments of [`SET_MINOR`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetMinorArgs {
     /// Their name.
@@ -159,7 +156,7 @@ pub struct SetMinorArgs {
 }
 
 /// Arguments of [`SET_OWNER`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetOwnerArgs {
     /// Their name.
@@ -169,7 +166,7 @@ pub struct SetOwnerArgs {
 }
 
 /// Arguments of [`ADD_SERVICE`] and [`REMOVE_SERVICE`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceArgs {
     /// The service's name.
@@ -177,7 +174,7 @@ pub struct ServiceArgs {
 }
 
 /// Arguments of [`GIVE`] and [`TAKE_BACK`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GiveArgs {
     /// Their name.
@@ -187,7 +184,7 @@ pub struct GiveArgs {
 }
 
 /// Arguments of [`PAIR`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairArgs {
     /// Whom the device is for.
@@ -204,7 +201,7 @@ pub struct PairArgs {
 }
 
 /// Arguments of [`WITHDRAW`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TicketArgs {
     /// The ticket's name ([`Issued::name`]).
@@ -212,25 +209,15 @@ pub struct TicketArgs {
 }
 
 /// Arguments of [`UNPAIR`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceArgs {
     /// The device's key.
     pub device: String,
 }
 
-impl Args for AddPersonArgs {}
-impl Args for PersonArgs {}
-impl Args for SetMinorArgs {}
-impl Args for SetOwnerArgs {}
-impl Args for ServiceArgs {}
-impl Args for GiveArgs {}
-impl Args for PairArgs {}
-impl Args for TicketArgs {}
-impl Args for DeviceArgs {}
-
 /// The reply to a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     /// The change's number in the household's log.
     pub number: u64,
@@ -239,7 +226,8 @@ pub struct Made {
     pub done: bool,
 }
 
-/// The reply to [`PAIR`]: a ticket for one device, good for ten minutes.
+/// The reply to [`PAIR`] and [`LOOK_TICKET`]: a ticket for one device, good for
+/// ten minutes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issued {
     /// The number of the change that wrote it into the household's log.
@@ -271,7 +259,7 @@ impl std::fmt::Debug for Issued {
 }
 
 /// The reply to [`HOUSEHOLD`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Household {
     /// The number of the last change in the log.
     pub number: u64,
@@ -291,7 +279,7 @@ pub struct Household {
 }
 
 /// A person, in [`Household::persons`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonItem {
     /// Their name.
     pub person: String,
@@ -309,7 +297,7 @@ pub struct PersonItem {
 }
 
 /// A device, in [`PersonItem::devices`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceItem {
     /// Its key.
     pub device: String,
@@ -324,7 +312,7 @@ pub struct DeviceItem {
 }
 
 /// A ticket, in [`PersonItem::tickets`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketItem {
     /// Its name.
     pub ticket: String,
@@ -338,7 +326,7 @@ pub struct TicketItem {
 }
 
 /// A service, in [`Household::services`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceItem {
     /// Its name.
     pub service: String,
@@ -351,22 +339,18 @@ pub struct ServiceItem {
 
 /// The addresses of a home's pages, each page's first the one a link opens
 /// unless another is asked for. No two pages have a host name in common.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pages {
     /// The setup page's.
-    #[serde(default)]
     pub setup: Vec<String>,
     /// The app's page's.
-    #[serde(default)]
     pub page: Vec<String>,
     /// The preview's.
-    #[serde(default)]
     pub preview: Vec<String>,
 }
 
 /// What a change waits for, in [`Household::waiting`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingItem {
     /// The number of the change that is owed.
     pub number: u64,
@@ -379,39 +363,23 @@ pub struct WaitingItem {
     pub why: Option<String>,
 }
 
-/// The caller is not an owner, or not on a device setup answers.
-pub const NOT_OWNER: &str = "not_owner";
-/// The household's log did not answer, so a change may have been made or
-/// not. [`HOUSEHOLD`] says once it is known.
-pub const UNANSWERED: &str = "unanswered";
-/// The home's gateway refused, or could not be asked. Nothing was changed.
-pub const GATEWAY: &str = "gateway";
-
-/// A fault with `code`, one of pub's or one of this module's.
-pub(crate) fn fault(code: &str, detail: impl Into<String>) -> Fault {
-    Fault::new(Code::parse(code), detail)
-}
-
 #[cfg(test)]
 mod tests {
+    use ciborium::Value;
+
     use super::*;
+    use crate::args;
 
     /// Whoever leaves it out adds a minor.
     #[test]
     fn a_person_is_a_minor_until_said_otherwise() {
-        let args: AddPersonArgs = serde_json::from_str(r#"{"person": "bo"}"#).unwrap();
+        let only = Value::Map(vec![("person".into(), "bo".into())]);
+        let args: AddPersonArgs = args::read(only).unwrap();
         assert!(args.minor && !args.owner);
     }
 
     #[test]
-    fn a_later_answer_may_say_more() {
-        let later = r#"{"apps": ["pub"], "since": 3}"#;
-        let apps: Apps = serde_json::from_str(later).unwrap();
-        assert_eq!(apps.apps, ["pub"]);
-    }
-
-    #[test]
-    fn a_ticket_is_not_in_what_is_logged() {
+    fn a_ticket_is_not_in_what_is_printed() {
         let issued = Issued {
             number: 3,
             done: true,
@@ -422,18 +390,5 @@ mod tests {
         };
         let shown = format!("{issued:?}");
         assert!(!shown.contains("SECRET") && shown.contains("0a1b"));
-    }
-
-    #[test]
-    fn every_method_but_two_is_an_owners() {
-        for method in METHODS {
-            let kind = match method.name {
-                APPS => MethodKind::Read,
-                LOOK_TICKET => MethodKind::Member,
-                _ => MethodKind::Owner,
-            };
-            assert_eq!(method.kind, kind, "{}", method.name);
-            assert!(method.services.is_empty(), "{}", method.name);
-        }
     }
 }

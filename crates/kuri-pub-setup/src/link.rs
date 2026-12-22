@@ -18,13 +18,12 @@ use kuri_link::{
     CallError, Client, FaultCode, Node, NodeKey, PeerAddr, Registration, Relays, Ticket, Value,
 };
 use kuri_pub::forget::{FORGET, ForgetArgs};
-use kuri_pub::{Code, Fault, access};
+use kuri_pub::{Code, Fault, access, setup};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
-use crate::contract;
 use crate::forgets::Forget;
 use crate::gateway::{Command, Control, Socket};
 use crate::household::Change;
@@ -92,7 +91,7 @@ impl From<CallError> for Missed {
             CallError::Decode(why) => return Missed::Unreadable(why),
             e => return Missed::Unanswered(e.to_string()),
         };
-        let refused = |code: &str| Missed::Refused(contract::fault(code, fault.message.clone()));
+        let refused = |code: &str| Missed::Refused(Fault::new(Code::parse(code), &*fault.message));
         match fault.code {
             FaultCode::App => Missed::Refused(Fault::parse(&fault.message)),
             FaultCode::BadRequest => refused(Code::BadName.as_str()),
@@ -263,7 +262,7 @@ async fn served(key: &NodeKey, gateway: &Socket, setup: &Setup) -> Result<(), St
     let node = Node::builder()
         .secret_key(key.clone())
         .relays(Relays::None)
-        .serve(contract::APP, setup.clone())
+        .serve(setup::APP, setup.clone())
         .behind_gateway(ticket.addr.clone())
         .bind()
         .await

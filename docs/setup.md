@@ -586,9 +586,10 @@ again without doing anything.
 
 ### Its methods
 
-`pub-setup` is a Kuri Link app (`kuri_pub_setup::contract` is this in
-code). Every method but the first two is an owner method, `household` too,
-since who lives in the home and what they have are for its owners to see.
+`pub-setup` is a Kuri Link app (`kuri_pub::setup` is this in code, and
+`samples/pub-setup` has every question and answer as it is on the wire). Every
+method but the first two is an owner method, `household` too, since who lives
+in the home and what they have are for its owners to see.
 Arguments are read as every service of pub's reads them (`contract.md`): one
 that setup does not know is refused, with `bad_name`, and nothing is done.
 
@@ -633,8 +634,9 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 - **What a change answers** is `{number, done}`, as soon as it is done, or
   a few seconds after the log holds it if it is not done by then. That is
   no failure: `household` says which service it waits for, and why.
-- **A refusal** is `<code>: <detail>`. kuri-dot's own are passed on. Setup
-  adds `not_owner`; `gateway`, when the gateway refused or could not be
+- **A refusal** is `<code>: <detail>`. kuri-dot's own are passed on, as
+  `name_used`, `no_change`, `last_owner` and `minor_owner`. Setup adds
+  `not_owner`; `gateway`, when the gateway refused or could not be
   asked, and nothing was changed; `unanswered`, when the log did not
   answer, and the change may have been made or not; and `storage`, as
   kuri-dot does, when this request changed nothing, because the log could

@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kuri_link::Scope;
 use kuri_pub::access::{self, Method, MethodKind};
+use kuri_pub::setup;
 
-use crate::contract;
 use crate::household::Role;
 
 /// An app a service answers, and its methods.
@@ -45,7 +45,7 @@ pub struct Holder {
 impl Holder {
     /// Whether the household gives them `service`: every one, to an owner.
     /// Setup is no one's to give, and everyone has it: two of its methods are
-    /// for anyone ([`contract::METHODS`]), and the rest of it is an owner's.
+    /// for anyone ([`access::PUB_SETUP`]), and the rest of it is an owner's.
     pub fn was_given(&self, service: &str) -> bool {
         self.owner || self.given.contains(service) || service == access::SETUP
     }
@@ -65,14 +65,14 @@ pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope
     scope(
         services.iter().filter(|(name, _)| holder.has(name)),
         |served, method| match (served.app.as_str(), method.name) {
-            (contract::APP, contract::LOOK_TICKET) => asks_for_previews(role),
+            (setup::APP, setup::LOOK_TICKET) => asks_for_previews(role),
             _ => may(role, holder.owner, method.kind),
         },
     )
 }
 
 /// Whether a device with `role` may ask for a ticket to pair a preview for its
-/// person ([`contract::LOOK_TICKET`]). The two that ship with a release may,
+/// person ([`setup::LOOK_TICKET`]). The two that ship with a release may,
 /// and never a page, as code a change can reach is to pair nothing.
 pub fn asks_for_previews(role: Role) -> bool {
     matches!(role, Role::App | Role::Setup)
@@ -83,12 +83,12 @@ pub fn asks_for_previews(role: Role) -> bool {
 /// whoever sets the home up, and not for what anyone may ask it.
 pub fn apps(role: Role, holder: Option<&Holder>, services: &Services) -> Option<BTreeSet<String>> {
     let scope = device(role, holder, services);
-    if !scope.allows(contract::APP, contract::APPS) {
+    if !scope.allows(setup::APP, setup::APPS) {
         return None;
     }
     let of_use = |served: &&Served| {
         served.methods.iter().any(|m| {
-            let for_anyone = served.app == contract::APP && m.kind != MethodKind::Owner;
+            let for_anyone = served.app == setup::APP && m.kind != MethodKind::Owner;
             !for_anyone && scope.allows(&served.app, m.name)
         })
     };
@@ -266,8 +266,8 @@ mod tests {
     fn a_device_is_told_the_apps_it_may_use() {
         let mut services = home();
         let setup = Served {
-            app: contract::APP.into(),
-            methods: contract::METHODS,
+            app: setup::APP.into(),
+            methods: access::PUB_SETUP,
         };
         services.insert(access::SETUP.into(), vec![setup]);
         let (ana, bo) = (holder(true, &[]), holder(false, &["drive", "builder"]));

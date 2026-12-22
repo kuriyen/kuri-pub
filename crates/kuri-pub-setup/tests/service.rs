@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::{AppError, Caller, NodeKey, Origin, Service, Ticket, Value, from_value, to_value};
-use kuri_pub::Fault;
+use kuri_pub::setup::{self, Household, Issued, Made, Pages};
+use kuri_pub::{Fault, access};
 use kuri_pub_setup::catalog::Catalog;
-use kuri_pub_setup::contract::{self, Household, Issued, Made, Pages};
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
-use kuri_pub_setup::household::Change;
+use kuri_pub_setup::household::{Change, Role};
 use kuri_pub_setup::log::{Log, LogError, Page};
 use kuri_pub_setup::runner::{Forgetful, Runner};
 use kuri_pub_setup::service::Setup;
@@ -176,7 +176,7 @@ impl Home {
         let ana = json!({"person": "ana", "minor": false, "owner": true});
         let made = home
             .setup
-            .answer(None, contract::ADD_PERSON, ana)
+            .answer(None, setup::ADD_PERSON, ana)
             .await
             .unwrap();
         let done = Made {
@@ -260,20 +260,20 @@ impl Home {
         role: &str,
     ) -> Result<serde_json::Value, String> {
         let caller = from(device, person, role);
-        self.call(caller, contract::APPS, json!({})).await
+        self.call(caller, setup::APPS, json!({})).await
     }
 
     /// The ticket to look at what was made for them that `device` is given,
     /// asking in the same way.
     async fn look(&self, device: &str, person: &str, role: &str) -> Result<Issued, String> {
         let caller = from(device, person, role);
-        self.call(caller, contract::LOOK_TICKET, json!({})).await
+        self.call(caller, setup::LOOK_TICKET, json!({})).await
     }
 
     /// A device of `person`'s with `role`, paired; its key.
     async fn paired(&self, person: &str, role: &str, seed: u8) -> String {
         let args = json!({"person": person, "role": role});
-        let issued: Issued = self.ana(contract::PAIR, args).await.unwrap();
+        let issued: Issued = self.ana(setup::PAIR, args).await.unwrap();
         let device = self.redeem(&issued.ticket, seed);
         self.settled().await;
         device
@@ -300,14 +300,17 @@ impl Home {
         let household = self.household().await;
         let person = household.persons.iter().find(|p| p.person == person);
         let person = person.unwrap();
-        let roles = person.devices.iter().map(|d| d.role.to_string());
+        let roles = person.devices.iter().map(|d| {
+            let role = Role::try_from(d.role).unwrap();
+            role.to_string()
+        });
         let mut roles: Vec<String> = roles.collect();
         roles.sort();
         (roles, person.tickets.len())
     }
 
     async fn household(&self) -> Household {
-        self.ana(contract::HOUSEHOLD, json!({})).await.unwrap()
+        self.ana(setup::HOUSEHOLD, json!({})).await.unwrap()
     }
 
     fn newest(&self) -> u64 {
@@ -366,12 +369,12 @@ async fn only_an_owner_at_their_app_or_setup_page_is_answered() {
         ),
     ];
     for (who, says) in refused {
-        for method in contract::METHODS {
+        for method in access::PUB_SETUP {
             let args = json!({"person": "ana", "service": "drive", "role": "app"});
             let answer = home.call::<Value>(claims(says.clone()), method.name, args);
             let refused = answer.await.unwrap_err();
             let code = match method.name {
-                contract::APPS | contract::LOOK_TICKET => "no_person: ",
+                setup::APPS | setup::LOOK_TICKET => "no_person: ",
                 _ => "not_owner: ",
             };
             assert!(refused.starts_with(code), "{who}: {refused}");
@@ -380,7 +383,7 @@ async fn only_an_owner_at_their_app_or_setup_page_is_answered() {
     assert_eq!(home.newest(), 1);
     for role in ["app", "setup"] {
         let args = json!({});
-        let answer = home.call::<Household>(owners("ana", role), contract::HOUSEHOLD, args);
+        let answer = home.call::<Household>(owners("ana", role), setup::HOUSEHOLD, args);
         assert_eq!(answer.await.unwrap().persons.len(), 1);
     }
     let setup = Arc::new(home.setup.clone());
@@ -393,12 +396,12 @@ async fn only_an_owner_at_their_app_or_setup_page_is_answered() {
 async fn a_device_is_told_which_apps_it_may_use() {
     let home = Home::new().await;
     for (person, service) in [("bo", "drive"), ("cy", "library")] {
-        home.make(contract::ADD_SERVICE, json!({"service": service}))
+        home.make(setup::ADD_SERVICE, json!({"service": service}))
             .await;
-        home.make(contract::ADD_PERSON, json!({"person": person}))
+        home.make(setup::ADD_PERSON, json!({"person": person}))
             .await;
         let given = json!({"person": person, "service": service});
-        home.make(contract::GIVE, given).await;
+        home.make(setup::GIVE, given).await;
     }
     let mut devices = Vec::new();
     for (seed, (person, role, apps)) in (1..).zip([
@@ -410,7 +413,7 @@ async fn a_device_is_told_which_apps_it_may_use() {
         ("cy", "app", "pub-library"),
     ]) {
         let args = json!({"person": person, "role": role});
-        let issued: Issued = home.ana(contract::PAIR, args).await.unwrap();
+        let issued: Issued = home.ana(setup::PAIR, args).await.unwrap();
         let device = home.redeem(&issued.ticket, seed);
         // Asked at once, before setup has heard that it was redeemed.
         let told = home.told(&device, person, role).await.unwrap();
@@ -434,13 +437,13 @@ async fn a_device_is_told_which_apps_it_may_use() {
         assert!(why.starts_with("no_person: "), "{person} {role}: {why}");
     }
     // Nor is whoever runs this machine, who is no device.
-    for method in [contract::APPS, contract::LOOK_TICKET] {
+    for method in [setup::APPS, setup::LOOK_TICKET] {
         let answer = home.setup.answer(None, method, json!({})).await;
         assert_eq!(answer.unwrap_err().code.as_str(), "no_person");
     }
 
     home.make(
-        contract::TAKE_BACK,
+        setup::TAKE_BACK,
         json!({"person": "bo", "service": "drive"}),
     )
     .await;
@@ -451,7 +454,7 @@ async fn a_device_is_told_which_apps_it_may_use() {
     let asks = ["pub-setup/apps", "pub-setup/look_ticket"].map(str::to_owned);
     assert_eq!(may_use, asks.into());
 
-    home.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
+    home.make(setup::REMOVE_PERSON, json!({"person": "bo"}))
         .await;
     assert!(home.told(bo, "bo", "app").await.is_err());
     assert!(!home.world.lock().gateway.devices().contains_key(bo));
@@ -464,13 +467,12 @@ async fn a_device_is_told_which_apps_it_may_use() {
 async fn a_home_with_previews() -> Home {
     let home = Home::with(vec![PREVIEW.into()]).await;
     for service in ["builder", "previewer", "drive"] {
-        home.make(contract::ADD_SERVICE, json!({"service": service}))
+        home.make(setup::ADD_SERVICE, json!({"service": service}))
             .await;
     }
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
     let given = json!({"person": "bo", "service": "drive"});
-    home.make(contract::GIVE, given).await;
+    home.make(setup::GIVE, given).await;
     home
 }
 
@@ -534,7 +536,7 @@ async fn no_other_device_pairs_a_preview() {
     assert!(!may_use.contains("pub-setup/look_ticket"), "{may_use:?}");
     assert_eq!(home.newest(), newest);
 
-    home.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
+    home.make(setup::REMOVE_PERSON, json!({"person": "bo"}))
         .await;
     let why = home.look(&app, "bo", "app").await.unwrap_err();
     assert!(why.starts_with("no_person: "), "{why}");
@@ -552,7 +554,7 @@ async fn a_home_without_a_preview_page_says_so() {
     ] {
         let home = Home::with(preview).await;
         for service in runs {
-            home.make(contract::ADD_SERVICE, json!({"service": service}))
+            home.make(setup::ADD_SERVICE, json!({"service": service}))
                 .await;
         }
         let app = home.paired("ana", "app", 1).await;
@@ -611,9 +613,9 @@ async fn a_removed_phone_leaves_no_ticket_to_look() {
     let page = home.paired("bo", "page", 2).await;
     let issued = home.look(&bo, "bo", "app").await.unwrap();
     // A page asks for none, so nothing goes with it.
-    home.make(contract::UNPAIR, json!({"device": page})).await;
+    home.make(setup::UNPAIR, json!({"device": page})).await;
     assert_eq!(home.devices("bo").await, (vec!["app".into()], 1));
-    home.make(contract::UNPAIR, json!({"device": bo})).await;
+    home.make(setup::UNPAIR, json!({"device": bo})).await;
     assert_eq!(home.devices("bo").await, (Vec::new(), 0));
     assert_eq!(home.withdrawn(), [issued.name.as_str()]);
 }
@@ -627,10 +629,9 @@ async fn the_gateway_is_told_nothing_before_the_end_of_the_log() {
     // A ticket that is still out where the first page ends, and a phone that
     // is only in the last.
     let phone = json!({"person": "ana", "role": "app"});
-    let issued: Issued = home.ana(contract::PAIR, phone).await.unwrap();
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
-    home.make(contract::WITHDRAW, json!({"ticket": issued.name}))
+    let issued: Issued = home.ana(setup::PAIR, phone).await.unwrap();
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
+    home.make(setup::WITHDRAW, json!({"ticket": issued.name}))
         .await;
     let phone = home.paired("ana", "app", 1).await;
     let had = home.world.lock().gateway.may_use(&phone).clone();
@@ -667,10 +668,10 @@ async fn the_gateway_is_told_nothing_before_the_end_of_the_log() {
 #[tokio::test(start_paused = true)]
 async fn a_setup_started_anew_says_what_everyone_may_use() {
     let home = Home::new().await;
-    home.make(contract::ADD_SERVICE, json!({"service": "builder"}))
+    home.make(setup::ADD_SERVICE, json!({"service": "builder"}))
         .await;
     let helper = json!({"person": "ana", "role": "agent", "agent": "helper"});
-    let issued: Issued = home.ana(contract::PAIR, helper).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, helper).await.unwrap();
     let helper = home.redeem(&issued.ticket, 1);
     home.settled().await;
     let apps = |home: &Home| -> BTreeSet<String> {
@@ -697,12 +698,12 @@ async fn a_setup_started_anew_says_what_everyone_may_use() {
 async fn everyones_assistant_can_have_the_same_name() {
     let home = Home::new().await;
     let bo = json!({"person": "bo", "minor": false, "owner": false});
-    home.make(contract::ADD_PERSON, bo).await;
-    home.make(contract::ADD_SERVICE, json!({"service": "builder"}))
+    home.make(setup::ADD_PERSON, bo).await;
+    home.make(setup::ADD_SERVICE, json!({"service": "builder"}))
         .await;
     for (person, seed, makes) in [("ana", 1, true), ("bo", 2, false)] {
         let assistant = json!({"person": person, "role": "agent", "agent": "tinker"});
-        let issued: Issued = home.ana(contract::PAIR, assistant).await.unwrap();
+        let issued: Issued = home.ana(setup::PAIR, assistant).await.unwrap();
         let key = home.redeem(&issued.ticket, seed);
         home.settled().await;
         let world = home.world.lock();
@@ -721,7 +722,7 @@ async fn no_one_is_forgotten_while_the_gateway_does_not_answer() {
     home.paired("bo", "app", 1).await;
     home.world.lock().deaf = true;
     let drive = json!({"person": "bo", "service": "drive"});
-    let made: Made = home.ana(contract::TAKE_BACK, drive).await.unwrap();
+    let made: Made = home.ana(setup::TAKE_BACK, drive).await.unwrap();
     assert!(!made.done);
     {
         let mut world = home.world.lock();
@@ -747,7 +748,7 @@ async fn no_one_is_forgotten_while_the_gateway_does_not_answer() {
 async fn a_device_that_is_gone_again_is_no_ones() {
     let home = Home::new().await;
     let phone = json!({"person": "ana", "role": "app"});
-    let issued: Issued = home.ana(contract::PAIR, phone).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, phone).await.unwrap();
     let device = home.redeem(&issued.ticket, 1);
     let unpair = format!("unpair {device}");
     home.world.lock().gateway.answer(&unpair).unwrap();
@@ -761,24 +762,24 @@ async fn a_device_that_is_gone_again_is_no_ones() {
 #[tokio::test(start_paused = true)]
 async fn the_assistant_is_an_owners_for_as_long_as_they_are_one() {
     let home = a_home_with_previews().await;
-    home.make(contract::ADD_SERVICE, json!({"service": "tinker"}))
+    home.make(setup::ADD_SERVICE, json!({"service": "tinker"}))
         .await;
     let adult = json!({"person": "bo", "minor": false});
-    home.make(contract::SET_MINOR, adult).await;
+    home.make(setup::SET_MINOR, adult).await;
     let (tinker, builder) = ("tinker", "builder");
     for person in ["ana", "bo"] {
         let given = json!({"person": person, "service": tinker});
-        assert_eq!(home.refused(contract::GIVE, given).await, "not_owner");
+        assert_eq!(home.refused(setup::GIVE, given).await, "not_owner");
     }
     let services = home.household().await.services;
     let to_give = |name| services.iter().any(|s| s.service == name && s.given);
     assert!(!to_give(tinker) && to_give(builder));
     // What their assistant may do for them is given.
     let given = json!({"person": "bo", "service": builder});
-    home.make(contract::GIVE, given).await;
+    home.make(setup::GIVE, given).await;
 
     let mut phone = json!({"person": "bo", "owner": true});
-    home.make(contract::SET_OWNER, phone.clone()).await;
+    home.make(setup::SET_OWNER, phone.clone()).await;
     let app = home.paired("bo", "app", 1).await;
     let talks = |home: &Home| {
         let world = home.world.lock();
@@ -787,7 +788,7 @@ async fn the_assistant_is_an_owners_for_as_long_as_they_are_one() {
     assert!(talks(&home));
     assert_eq!(home.world.lock().forget, [""; 0]);
     phone["owner"] = json!(false);
-    home.make(contract::SET_OWNER, phone).await;
+    home.make(setup::SET_OWNER, phone).await;
     assert!(!talks(&home));
     // Nor were they given the previewer. The rest they keep.
     let mut forget = home.world.lock().forget.clone();
@@ -799,14 +800,13 @@ async fn the_assistant_is_an_owners_for_as_long_as_they_are_one() {
 #[tokio::test(start_paused = true)]
 async fn one_who_cannot_be_forgotten_keeps_no_one_else_waiting() {
     let home = a_home_with_previews().await;
-    home.make(contract::ADD_PERSON, json!({"person": "cy"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "cy"})).await;
     let given = json!({"person": "cy", "service": "drive"});
-    home.make(contract::GIVE, given).await;
+    home.make(setup::GIVE, given).await;
     home.world.lock().stuck = Some("bo".into());
     for person in ["bo", "cy"] {
         let drive = json!({"person": person, "service": "drive"});
-        let made: Made = home.ana(contract::TAKE_BACK, drive).await.unwrap();
+        let made: Made = home.ana(setup::TAKE_BACK, drive).await.unwrap();
         assert!(!made.done);
     }
     tokio::time::sleep(Duration::from_secs(300)).await;
@@ -828,30 +828,28 @@ async fn one_who_cannot_be_forgotten_keeps_no_one_else_waiting() {
 async fn a_device_paired_again_by_hand_is_told_nothing() {
     let home = Home::new().await;
     let args = json!({"person": "ana", "role": "app"});
-    let issued: Issued = home.ana(contract::PAIR, args).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, args).await.unwrap();
     let device = home.redeem(&issued.ticket, 1);
     let ana = home.told(&device, "ana", "app").await.unwrap();
     assert_eq!(ana, json!({"apps": ["pub-setup"]}));
     let unpair = format!("unpair {device}");
     home.world.lock().gateway.answer(&unpair).unwrap();
     // The next change finds out.
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
     assert!(home.told(&device, "ana", "app").await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_owner_is_shown_the_household() {
     let home = Home::new().await;
-    home.make(contract::ADD_SERVICE, json!({"service": "drive"}))
+    home.make(setup::ADD_SERVICE, json!({"service": "drive"}))
         .await;
     // Under age and no owner, unless said otherwise.
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
-    home.make(contract::GIVE, json!({"person": "bo", "service": "drive"}))
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
+    home.make(setup::GIVE, json!({"person": "bo", "service": "drive"}))
         .await;
     let phone = json!({"person": "bo", "role": "app"});
-    let issued: Issued = home.ana(contract::PAIR, phone).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, phone).await.unwrap();
     assert!(issued.done && issued.link.is_none());
     let bo = &home.household().await.persons[1];
     assert_eq!(
@@ -878,21 +876,20 @@ async fn an_owner_is_shown_the_household() {
 
     // Its key may be said in capitals, as the gateway takes it.
     let device = key.to_uppercase();
-    home.make(contract::UNPAIR, json!({"device": device})).await;
+    home.make(setup::UNPAIR, json!({"device": device})).await;
     assert!(home.household().await.persons[1].devices.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_change_that_waits_says_for_what() {
     let home = Home::new().await;
-    home.make(contract::ADD_SERVICE, json!({"service": "drive"}))
+    home.make(setup::ADD_SERVICE, json!({"service": "drive"}))
         .await;
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
     let drive = json!({"person": "bo", "service": "drive"});
-    home.make(contract::GIVE, drive.clone()).await;
+    home.make(setup::GIVE, drive.clone()).await;
     home.world.lock().deaf = true;
-    let made: Made = home.ana(contract::TAKE_BACK, drive).await.unwrap();
+    let made: Made = home.ana(setup::TAKE_BACK, drive).await.unwrap();
     assert!(!made.done);
     let household = home.household().await;
     assert_eq!(household.done, made.number - 1);
@@ -914,14 +911,14 @@ async fn a_change_that_waits_says_for_what() {
 async fn who_is_no_owner_any_more_changes_nothing() {
     let home = Home::new().await;
     let bo = json!({"person": "bo", "minor": false, "owner": true});
-    home.make(contract::ADD_PERSON, bo).await;
+    home.make(setup::ADD_PERSON, bo).await;
     let owner = json!({"person": "bo", "owner": false});
-    home.make(contract::SET_OWNER, owner).await;
+    home.make(setup::SET_OWNER, owner).await;
     let before = home.newest();
     for (method, args) in [
-        (contract::ADD_PERSON, json!({"person": "cy"})),
-        (contract::SET_OWNER, json!({"person": "bo", "owner": true})),
-        (contract::PAIR, json!({"person": "bo", "role": "app"})),
+        (setup::ADD_PERSON, json!({"person": "cy"})),
+        (setup::SET_OWNER, json!({"person": "bo", "owner": true})),
+        (setup::PAIR, json!({"person": "bo", "role": "app"})),
     ] {
         let answer = home.call::<Value>(owners("bo", "setup"), method, args);
         assert!(answer.await.unwrap_err().starts_with("not_owner: "));
@@ -933,22 +930,16 @@ async fn who_is_no_owner_any_more_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_setup_page_is_for_an_owner_alone() {
     let home = Home::new().await;
-    home.make(
-        contract::ADD_PERSON,
-        json!({"person": "bo", "minor": false}),
-    )
-    .await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo", "minor": false}))
+        .await;
     let page = json!({"person": "bo", "role": "setup"});
-    assert_eq!(
-        home.refused(contract::PAIR, page.clone()).await,
-        "not_owner"
-    );
+    assert_eq!(home.refused(setup::PAIR, page.clone()).await, "not_owner");
     // As an owner bo may have one. A ticket not redeemed goes first when bo
     // stops being one.
-    home.make(contract::SET_OWNER, json!({"person": "bo", "owner": true}))
+    home.make(setup::SET_OWNER, json!({"person": "bo", "owner": true}))
         .await;
-    let issued: Issued = home.ana(contract::PAIR, page).await.unwrap();
-    home.make(contract::SET_OWNER, json!({"person": "bo", "owner": false}))
+    let issued: Issued = home.ana(setup::PAIR, page).await.unwrap();
+    home.make(setup::SET_OWNER, json!({"person": "bo", "owner": false}))
         .await;
     let ticket = issued.name;
     let withdrawn = Change::WithdrawTicket {
@@ -965,9 +956,9 @@ async fn a_setup_page_is_for_an_owner_alone() {
 async fn the_last_owner_keeps_their_ticket() {
     let home = Home::new().await;
     let page = json!({"person": "ana", "role": "setup"});
-    let issued: Issued = home.ana(contract::PAIR, page).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, page).await.unwrap();
     let owner = json!({"person": "ana", "owner": false});
-    assert_eq!(home.refused(contract::SET_OWNER, owner).await, "last_owner");
+    assert_eq!(home.refused(setup::SET_OWNER, owner).await, "last_owner");
     assert_eq!(home.withdrawn(), [""; 0]);
     home.settled().await;
     let ana = &home.household().await.persons[0];
@@ -992,12 +983,12 @@ async fn a_link_opens_the_page_its_ticket_is_for() {
         }
         // The model of the gateway knows one origin, so its answer is no
         // ticket for the others; what it was asked is what counts.
-        let _ = home.ana::<Issued>(contract::PAIR, args).await;
+        let _ = home.ana::<Issued>(setup::PAIR, args).await;
         let asked = home.asked("pair ").pop().unwrap();
         assert!(asked.contains(&format!("--origin {opens} ")), "{asked}");
     }
     let page = json!({"person": "ana", "role": "setup"});
-    let issued: Issued = home.ana(contract::PAIR, page).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, page).await.unwrap();
     let link = format!("https://setup.example/#{}", issued.ticket);
     assert_eq!(issued.link.unwrap(), link);
     let asked = home.asked("pair ");
@@ -1008,7 +999,7 @@ async fn a_link_opens_the_page_its_ticket_is_for() {
         json!({"person": "ana", "role": "app", "origin": "https://pub.example"}),
         json!({"person": "ana", "role": "preview"}),
     ] {
-        assert_eq!(home.refused(contract::PAIR, args).await, "bad_name");
+        assert_eq!(home.refused(setup::PAIR, args).await, "bad_name");
     }
     assert_eq!(home.asked("pair "), asked);
 }
@@ -1024,17 +1015,14 @@ async fn what_is_no_name_is_refused_before_the_gateway_is_asked() {
         json!({"person": "ana", "role": "service"}),
         json!({"role": "app"}),
     ] {
-        assert_eq!(home.refused(contract::PAIR, args).await, "bad_name");
+        assert_eq!(home.refused(setup::PAIR, args).await, "bad_name");
     }
     let nobody = json!({"person": "bo", "role": "app"});
-    assert_eq!(home.refused(contract::PAIR, nobody).await, "not_found");
+    assert_eq!(home.refused(setup::PAIR, nobody).await, "not_found");
     let other = json!({"service": "dive"});
-    assert_eq!(
-        home.refused(contract::ADD_SERVICE, other).await,
-        "not_found"
-    );
+    assert_eq!(home.refused(setup::ADD_SERVICE, other).await, "not_found");
     let key = json!({"device": "not a key"});
-    assert_eq!(home.refused(contract::UNPAIR, key).await, "bad_name");
+    assert_eq!(home.refused(setup::UNPAIR, key).await, "bad_name");
     // The first is a name to the log. It is not written there, since setup
     // could not take it in again.
     let newest = home.newest();
@@ -1047,7 +1035,7 @@ async fn what_is_no_name_is_refused_before_the_gateway_is_asked() {
         "",
     ] {
         let named = json!({"person": person});
-        for method in [contract::ADD_PERSON, contract::REMOVE_PERSON] {
+        for method in [setup::ADD_PERSON, setup::REMOVE_PERSON] {
             let code = home.refused(method, named.clone()).await;
             assert_eq!(code, "bad_name", "{method} {person:?}");
         }
@@ -1069,14 +1057,14 @@ async fn an_argument_setup_does_not_know_is_refused() {
         caller
     };
     let (newest, asked) = (home.newest(), home.asked(""));
-    for method in contract::METHODS.iter().map(|m| m.name) {
+    for method in access::PUB_SETUP.iter().map(|m| m.name) {
         let args = json!({"only_if": "nobody was added"});
         let refused = home.call::<Value>(caller(), method, args.clone()).await;
         let refused = refused.unwrap_err();
         assert!(refused.starts_with("bad_name: "), "{method}: {refused}");
         assert!(refused.contains("`only_if`"), "{method}: {refused}");
         // From this machine too, but for what only a device asks.
-        if ![contract::APPS, contract::LOOK_TICKET].contains(&method) {
+        if ![setup::APPS, setup::LOOK_TICKET].contains(&method) {
             let refused = home.setup.answer(None, method, args).await.unwrap_err();
             assert!(refused.to_string().contains("`only_if`"), "{refused}");
         }
@@ -1084,11 +1072,11 @@ async fn an_argument_setup_does_not_know_is_refused() {
     assert_eq!((home.newest(), home.asked("")), (newest, asked));
     // Without any, `null` does as well as an empty map.
     for args in [json!(null), json!({})] {
-        for method in [contract::HOUSEHOLD, contract::APPS, contract::LOOK_TICKET] {
+        for method in [setup::HOUSEHOLD, setup::APPS, setup::LOOK_TICKET] {
             let answered = home.call::<Value>(caller(), method, args.clone()).await;
             assert!(answered.is_ok(), "{method} {args}: {answered:?}");
         }
-        let answered = home.setup.answer(None, contract::HOUSEHOLD, args).await;
+        let answered = home.setup.answer(None, setup::HOUSEHOLD, args).await;
         assert!(answered.is_ok(), "{answered:?}");
     }
 }
@@ -1098,15 +1086,14 @@ async fn an_argument_setup_does_not_know_is_refused() {
 #[tokio::test(start_paused = true)]
 async fn an_unpaired_device_stays_unpaired() {
     let home = Home::new().await;
-    home.make(contract::ADD_PERSON, json!({"person": "bo"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
     let phone = |person: &str| json!({"person": person, "role": "app"});
-    let issued: Issued = home.ana(contract::PAIR, phone("bo")).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, phone("bo")).await.unwrap();
     let device = home.redeem(&issued.ticket, 2);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let issued: Issued = home.ana(contract::PAIR, phone("ana")).await.unwrap();
+    let issued: Issued = home.ana(setup::PAIR, phone("ana")).await.unwrap();
     home.redeem(&issued.ticket, 2);
-    home.make(contract::UNPAIR, json!({"device": device})).await;
+    home.make(setup::UNPAIR, json!({"device": device})).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     let household = home.household().await;
     assert!(household.persons.iter().all(|p| p.devices.is_empty()));
@@ -1119,31 +1106,27 @@ async fn what_the_log_did_not_answer_is_not_said_to_be_so() {
     let bo = json!({"person": "bo"});
     // Written, though the answer was lost.
     home.world.lock().writes = Writes::Unheard;
-    home.make(contract::ADD_PERSON, bo.clone()).await;
+    home.make(setup::ADD_PERSON, bo.clone()).await;
     // Nor were those that would have shown it at once.
     home.world.lock().writes = Writes::Unheard;
     home.world.lock().unread = 3;
-    home.make(contract::ADD_PERSON, json!({"person": "dee"}))
-        .await;
+    home.make(setup::ADD_PERSON, json!({"person": "dee"})).await;
     // Its disk is full: nothing was changed, and that is said.
     home.world.lock().writes = Writes::Full;
     let cy = json!({"person": "cy"});
-    assert_eq!(
-        home.refused(contract::ADD_PERSON, cy.clone()).await,
-        "storage"
-    );
+    assert_eq!(home.refused(setup::ADD_PERSON, cy.clone()).await, "storage");
     // Not answered at all, it may arrive yet.
     home.world.lock().writes = Writes::Unanswered;
-    let refused = home.refused(contract::ADD_PERSON, cy.clone()).await;
+    let refused = home.refused(setup::ADD_PERSON, cy.clone()).await;
     assert_eq!(refused, "unanswered");
     // Nor is a ticket left that could still be redeemed.
     let phone = json!({"person": "bo", "role": "app"});
-    assert_eq!(home.refused(contract::PAIR, phone).await, "unanswered");
+    assert_eq!(home.refused(setup::PAIR, phone).await, "unanswered");
     let last = home.asked("withdraw ").pop();
     let name = last.expect("withdrawn").replace("withdraw", "ticket");
     assert_eq!(home.world.lock().gateway.answer(&name).unwrap(), "gone\n");
     home.world.lock().writes = Writes::Well;
-    home.make(contract::ADD_PERSON, cy).await;
+    home.make(setup::ADD_PERSON, cy).await;
     let household = home.household().await;
     let names: BTreeSet<&str> = household
         .persons
@@ -1158,7 +1141,7 @@ async fn what_the_log_did_not_answer_is_not_said_to_be_so() {
 async fn the_machine_asks_through_a_socket() {
     let home = Home::new().await;
     let state = home.dir.path();
-    let none = local::ask(state, contract::HOUSEHOLD, json!({})).await;
+    let none = local::ask(state, setup::HOUSEHOLD, json!({})).await;
     assert!(none.unwrap_err().contains("no setup runs"));
     // One left by a setup that was stopped short is in no one's way.
     drop(local::listen(state).unwrap());
@@ -1168,11 +1151,11 @@ async fn the_machine_asks_through_a_socket() {
     assert_eq!(mode.permissions().mode() & 0o777, 0o600);
     tokio::spawn(local::serve(listener, home.setup.clone()));
     let bo = json!({"person": "bo"});
-    let made = local::ask(state, contract::ADD_PERSON, bo.clone()).await;
+    let made = local::ask(state, setup::ADD_PERSON, bo.clone()).await;
     assert_eq!(made.unwrap(), json!({"number": 2, "done": true}));
-    let again = local::ask(state, contract::ADD_PERSON, bo).await;
+    let again = local::ask(state, setup::ADD_PERSON, bo).await;
     assert!(again.unwrap_err().starts_with("name_used: "));
-    let household = local::ask(state, contract::HOUSEHOLD, json!({})).await;
+    let household = local::ask(state, setup::HOUSEHOLD, json!({})).await;
     assert_eq!(household.unwrap()["persons"][1]["person"], "bo");
     let other = local::ask(state, "delete", json!({})).await;
     assert!(other.unwrap_err().contains("no method delete"));

@@ -13,9 +13,10 @@ Rust code.
 | [`pub-drive`](pub-drive) | the home's files | [drive.md](../docs/drive.md) |
 | [`pub-tinker`](pub-tinker) | the conversation with the assistant | [tinker.md](../docs/tinker.md) |
 | [`pub-preview`](pub-preview) | a candidate, shown to its person | [preview.md](../docs/preview.md) |
+| [`pub-setup`](pub-setup) | who lives in the home, and what each may use | [setup.md](../docs/setup.md) |
 
-`pub-build`, which asks for a change to an app, has no samples: no page speaks
-it.
+`pub-build`, which asks for a change to an app, and `pub-files`, which runs the
+services where the files are, have no samples: no page speaks them.
 
 ## The files
 

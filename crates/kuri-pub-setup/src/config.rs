@@ -33,10 +33,9 @@ use std::path::{Path, PathBuf};
 
 use kuri_link::WebOrigin;
 use kuri_pub::build::app_for;
+use kuri_pub::setup::Pages;
 use kuri_pub::{Kind, Name};
 use serde::Deserialize;
-
-use crate::contract::Pages;
 
 /// The largest configuration file read.
 pub const MAX_CONFIG: u64 = 64 * 1024;
@@ -49,7 +48,16 @@ struct Written {
     #[serde(default)]
     apps: Vec<String>,
     #[serde(default)]
-    pages: Pages,
+    pages: Addresses,
+}
+
+/// [`Pages`], as the file has them.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Addresses {
+    setup: Vec<String>,
+    page: Vec<String>,
+    preview: Vec<String>,
 }
 
 /// The configuration, as read and checked.
@@ -112,7 +120,16 @@ impl Config {
         let text = std::fs::read_to_string(path).map_err(|e| at(&e))?;
         let written: Written = toml::from_str(&text).map_err(|e| at(&e))?;
         let apps: Result<Vec<String>, String> = written.apps.iter().map(|a| app(a)).collect();
-        let mut pages = written.pages;
+        let Addresses {
+            setup,
+            page,
+            preview,
+        } = written.pages;
+        let mut pages = Pages {
+            setup,
+            page,
+            preview,
+        };
         let mut hosts = BTreeMap::new();
         for (page, addresses) in [
             ("setup", &mut pages.setup),

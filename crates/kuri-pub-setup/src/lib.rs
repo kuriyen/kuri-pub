@@ -6,7 +6,6 @@
 
 pub mod catalog;
 pub mod config;
-pub mod contract;
 pub mod forgets;
 pub mod gateway;
 pub mod grants;

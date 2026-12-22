@@ -70,13 +70,31 @@ pub enum Code {
     /// From a service whose own setup is not done yet, and `pub-drive` until
     /// it was told the library's folders: it answers nothing else before.
     NotReady,
+    /// From `pub-setup`: the caller is not an owner, or not on a device that
+    /// an owner decides from; or what is asked is only for an owner.
+    NotOwner,
+    /// From `pub-setup`: the household's log did not answer, so the change may
+    /// have been made or not.
+    Unanswered,
+    /// From `pub-setup`: the home's gateway refused, or could not be asked,
+    /// and nothing was changed.
+    Gateway,
+    /// From `pub-setup`, and the household's own rule, as the next three: the
+    /// name was given to someone once, and is never given again.
+    NameUsed,
+    /// From `pub-setup`: it is so already.
+    NoChange,
+    /// From `pub-setup`: the household would be left without an owner.
+    LastOwner,
+    /// From `pub-setup`: an owner is an adult.
+    MinorOwner,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 21] = [
+pub const CODES: [Code; 28] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -98,6 +116,13 @@ pub const CODES: [Code; 21] = [
     Code::NoConversation,
     Code::NotApart,
     Code::NotReady,
+    Code::NotOwner,
+    Code::Unanswered,
+    Code::Gateway,
+    Code::NameUsed,
+    Code::NoChange,
+    Code::LastOwner,
+    Code::MinorOwner,
 ];
 
 impl Code {
@@ -125,6 +150,13 @@ impl Code {
             Code::NoConversation => "no_conversation",
             Code::NotApart => "not_apart",
             Code::NotReady => "not_ready",
+            Code::NotOwner => "not_owner",
+            Code::Unanswered => "unanswered",
+            Code::Gateway => "gateway",
+            Code::NameUsed => "name_used",
+            Code::NoChange => "no_change",
+            Code::LastOwner => "last_owner",
+            Code::MinorOwner => "minor_owner",
             Code::Unknown(code) => code,
         }
     }

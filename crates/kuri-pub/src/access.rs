@@ -11,7 +11,7 @@
 
 use ciborium::Value;
 
-use crate::{build, drive, files, forget, library, methods, preview, tinker, told};
+use crate::{build, drive, files, forget, library, methods, preview, setup, tinker, told};
 
 /// What a method is for, which says what kind of device may call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -172,6 +172,33 @@ pub const FILES: &[Method] = &[
     method(files::STOP, Service, &[SETUP]),
 ];
 
+/// The methods by which an owner sets the home up, of the app [`setup::APP`].
+/// Who lives in the home, their devices and what each has are for owners alone
+/// to see, so all but two are an owner's.
+///
+/// [`setup::APPS`] tells a device of its own. [`setup::LOOK_TICKET`] is a
+/// member's, since it writes a ticket and gives no one more than they have: a
+/// preview only reads, for the person who asked. But not every device that may
+/// call members' methods may call it, nor only those. The setup page may, which
+/// has none of theirs, since an owner asks there; and the app's page may not,
+/// as code a change can reach is to pair nothing. So setup knows it by name.
+pub const PUB_SETUP: &[Method] = &[
+    method(setup::APPS, Read, &[]),
+    method(setup::LOOK_TICKET, Member, &[]),
+    method(setup::HOUSEHOLD, Owner, &[]),
+    method(setup::ADD_PERSON, Owner, &[]),
+    method(setup::REMOVE_PERSON, Owner, &[]),
+    method(setup::SET_MINOR, Owner, &[]),
+    method(setup::SET_OWNER, Owner, &[]),
+    method(setup::ADD_SERVICE, Owner, &[]),
+    method(setup::REMOVE_SERVICE, Owner, &[]),
+    method(setup::GIVE, Owner, &[]),
+    method(setup::TAKE_BACK, Owner, &[]),
+    method(setup::PAIR, Owner, &[]),
+    method(setup::WITHDRAW, Owner, &[]),
+    method(setup::UNPAIR, Owner, &[]),
+];
+
 /// Whether `claims`, those of a person's device, say the person is an owner
 /// of the household. What they leave out, say twice, or say as anything but
 /// true is not said.
@@ -243,6 +270,7 @@ mod tests {
             (PREVIEW, &[preview::LOOK, forget::FORGET], &[]),
             (TINKER, &tinker::CALLS, &[tinker::FOLLOW]),
             (FILES, &files::CALLS, &[]),
+            (PUB_SETUP, &setup::CALLS, &[]),
         ] {
             let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
             assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
@@ -284,6 +312,17 @@ mod tests {
             let method = Method::of(LIBRARY, name).unwrap();
             let whose = (method.kind, method.services);
             assert_eq!(whose, (Service, &[SETUP][..]), "{name}");
+        }
+        // Setup shows and changes who has what, for owners. The two others
+        // are of the caller's own.
+        for method in PUB_SETUP {
+            let kind = match method.name {
+                setup::APPS => Read,
+                setup::LOOK_TICKET => Member,
+                _ => Owner,
+            };
+            let name = method.name;
+            assert_eq!((method.kind, method.services), (kind, &[][..]), "{name}");
         }
         // Which services run where the files are.
         for method in FILES {

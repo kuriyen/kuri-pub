@@ -230,12 +230,12 @@ Kuri Link gives an application one fault, `App`, with a text message. kuri-pub's
 
 **Arguments a service cannot read** are a mistake of the client's, and asking the same again does not help: a field is missing, is of another type, or is one the service does not know. There are two answers to them:
 
-- `bad_name`, from the depot, the assistant's app, the previewer and the builder. The depot's `publish` and `offer` say `bad_manifest` instead, and any of its methods `unsupported_alg` where a digest has another `alg` (§1).
+- `bad_name`, from the depot, the assistant's app, the previewer, the builder, setup and the program that runs services where the files are. The depot's `publish` and `offer` say `bad_manifest` instead, and any of its methods `unsupported_alg` where a digest has another `alg` (§1).
 - Kuri Link's own fault `bad_request`, from the library and the drive, and from the depot to `on_behalf`. Its message is for people as it stands, with no code of ours in it.
 
 `bad_name`, `bad_manifest`, `bad_range`, `not_found`, `conflict`, `missing_blobs`, `digest_mismatch`, `size_mismatch`, `channel_moved`, `too_large`, `unsupported_alg`, `storage`, `no_share`.
 
-The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and they and the depot (§3.1) `read_only`; both add `not_apart` and `not_ready` too; library.md and drive.md say what they mean there. The builder's and the previewer's (`pub-preview`) answer `read_only` to whoever asks them to `forget` and is not setup. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. The crate's enum has them too, so one parser reads both apps' faults.
+The builder's apps (`pub-build:KIND:NAME`, one per app) have codes of their own, `not_patchable` and `busy`, and answer `no_person`; builder.md says what they mean. The library's and the drive's apps (`pub-library`, `pub-drive`) add `no_person`, and they and the depot (§3.1) `read_only`; both add `not_apart` and `not_ready` too; library.md and drive.md say what they mean there. The builder's and the previewer's (`pub-preview`) answer `read_only` to whoever asks them to `forget` and is not setup. The assistant's app (`pub-tinker`) adds `not_linked` and `no_conversation`; tinker.md says what they mean. Setup's app (`pub-setup`) adds `not_owner`, `unanswered` and `gateway`, and passes on the household's own `name_used`, `no_change`, `last_owner` and `minor_owner`; setup.md says what they mean. The crate's enum has them all, so one parser reads every app's faults.
 
 `storage` says that the depot could not read or write its own disk. A facade answers it too while it cannot reach its depot, or when the depot turns the facade away: for the client, the depot's storage is out of reach.
 

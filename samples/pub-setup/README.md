@@ -1,0 +1,50 @@
+# `pub-setup`
+
+By which an owner sets the home up: who lives in it, their devices, and what
+each may use ([setup.md](../../docs/setup.md), "Its methods").
+
+Every method has arguments and a reply, and there is no stream. `apps`,
+`household` and `look_ticket` ask for nothing. All but `apps` and `look_ticket`
+are for owners alone, on the setup page or in the native app; on any other
+device the gateway refuses them before setup hears of it.
+
+**Who lives in the home** is in `household.reply.cbor`: an owner, an adult and
+a minor, by `person`, the name everything goes by. So a list of people to pick
+from, for a place of the drive say, is `persons`. A name is never given to
+another person, not even after its own was removed.
+
+**A device** has a `role`, one of `app`, `setup`, `page`, `preview` and
+`agent`, and an `agent` has a name as well. Show one of another role as one you
+do not know (`later.household.reply.role.cbor`). One with `paired` false can
+use nothing: the gateway does not hold it as what it is here.
+
+**A ticket** in `tickets` was issued and not redeemed yet. What is there is its
+name, by which `withdraw` takes it back, and which pairs nothing. The ticket
+itself is only in the answer to `pair` and `look_ticket`, once, and with it
+`link`, for a page: open the one or show the other as a QR code, and write
+neither down nor send it anywhere. Whoever has it can use it, until `expires`.
+
+**A service** of the home `runs` or does not. `given` says whether it can be
+given to someone. One that cannot is for owners alone, who all have it. An
+owner has every service that runs; what is in their `services` they would keep
+if they stopped being one.
+
+**A change** is answered with its `number`, and with `done`. One that is not
+`done` is no failure: it is made, and waits. `household` says for whom, in
+`waiting`: the service that has yet to forget the person, and `why` it has not,
+once it was asked. Every change up to the `done` of `household` is done. Ask
+for `household` again to see it move.
+
+`trouble` is a sentence for people, and there only while something keeps setup
+from going on.
+
+| Sample | Shows |
+|---|---|
+| `apps.reply.none.cbor` | the calling device may use nothing yet |
+| `household.reply.cbor` | a device of each role, two tickets that are out, a service that does not run, and one that has yet to forget someone |
+| `household.reply.first.cbor` | before the first owner. `preview` has no address: this home has no preview page |
+| `household.reply.trouble.cbor` | setup cannot go on, and says why |
+| `add_person.args.owner.cbor` | an owner is an adult. Left out, `minor` is true and `owner` false |
+| `pair.args.page.cbor`, `pair.reply.page.cbor` | for a page: `origin` is one of its addresses in `pages`, the first of them if it is left out, and the answer has the `link` |
+| `pair.args.agent.cbor` | for the assistant, which acts for the person |
+| `take_back.reply.waits.cbor` | the service has not forgotten the person yet |
