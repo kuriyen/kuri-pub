@@ -10,8 +10,17 @@ use kuri_link::{NodeKey, Pairing, PeerAddr, PeerSet};
 use kuri_pub_setup::household::{Device, Role};
 use tokio::time::Instant;
 
-/// The origin every page of the model home is opened at.
+/// Where the setup page of the model home is opened.
 pub const ORIGIN: &str = "https://setup.example";
+
+/// Where the page of a device paired as `role` is.
+fn origin(role: Role) -> &'static str {
+    match role {
+        Role::Page => "https://pub.example",
+        Role::Preview => "https://preview.example",
+        _ => ORIGIN,
+    }
+}
 
 /// How long a ticket can be redeemed.
 const LIFE: Duration = Duration::from_secs(10 * 60);
@@ -160,14 +169,18 @@ impl Gateway {
                 "--role",
                 role,
                 "--origin",
-                ORIGIN,
+                at,
                 "--person",
                 person,
                 "--nothing",
             ] => {
                 let roles = [Role::Setup, Role::Page, Role::Preview];
                 let role = roles.into_iter().find(|r| r.as_str() == *role);
-                self.issue(person, role.ok_or("no such role")?, None)
+                let role = role.ok_or("no such role")?;
+                if *at != origin(role) {
+                    return Err(format!("the {role} is not at {at}"));
+                }
+                self.issue(person, role, None)
             }
             ["pair", "agent", name, "--person", person, "--nothing"] => {
                 if !self.members.contains_key(*person) {
@@ -275,7 +288,7 @@ fn what(device: &Device) -> String {
     match (device.role, &device.agent) {
         (_, Some(name)) => format!("{person}'s agent {name}"),
         (Role::App, None) => format!("{person}'s app"),
-        (role, None) => format!("{person}'s {role} at {ORIGIN}"),
+        (role, None) => format!("{person}'s {role} at {}", origin(role)),
     }
 }
 

@@ -83,6 +83,8 @@ pub struct View {
     /// The devices of the household that the gateway does not hold as what
     /// they are there, and that may use nothing.
     pub astray: BTreeSet<String>,
+    /// By device, the apps it may use; none of one that may not ask which.
+    pub apps: BTreeMap<String, BTreeSet<String>>,
     /// What services have yet to forget, each with why it has not, if it
     /// was asked.
     pub owed: Vec<(Forget, Option<String>)>,
@@ -595,7 +597,12 @@ where
             .into_iter()
             .filter_map(Option::as_deref)
             .collect();
+        let serving = self.catalog.serving(&self.kept.home.services);
+        let mut apps = self.kept.apps(&serving);
+        // Whose those are is not what the household says.
+        apps.retain(|device, _| !self.astray.contains(device));
         let view = View {
+            apps,
             home: self.kept.home.clone(),
             number: self.kept.number(),
             done: self.done,

@@ -127,7 +127,8 @@ mod tests {
     }
 
     /// Setup's own methods are an owner's from the first change on, and are
-    /// on no page the builder may change.
+    /// on no page the builder may change. Anyone's device may ask it what it
+    /// may use, and that is all.
     #[test]
     fn an_owner_always_reaches_setup() {
         let serving = Catalog::new([]).serving(&running(&[]));
@@ -144,11 +145,19 @@ mod tests {
         ] {
             let scope = grants::device(role, Some(&ana), &serving);
             for method in contract::METHODS {
-                assert_eq!(scope.allows(contract::APP, method.name), reaches, "{role}");
+                let may = match method.name {
+                    contract::APPS => role != Role::Agent,
+                    _ => reaches,
+                };
+                assert_eq!(scope.allows(contract::APP, method.name), may, "{role}");
             }
         }
         let bo = Holder::default();
-        assert!(grants::device(Role::App, Some(&bo), &serving).is_none());
+        for role in [Role::App, Role::Page, Role::Preview] {
+            let scope = grants::device(role, Some(&bo), &serving);
+            assert_eq!(scope.rules().collect::<Vec<_>>(), ["pub-setup/apps"]);
+        }
+        assert!(grants::device(Role::Setup, Some(&bo), &serving).is_none());
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //! every service.
 //!
 //! Every method of [`APP`] is an owner's ([`METHODS`]), what only shows the
-//! household included. A change is answered with [`Made`] as soon as it is
-//! done, or a few seconds after the household's log holds it. One not done by
-//! then is `done: false`, and [`HOUSEHOLD`] says what it waits for.
+//! household included, but for [`APPS`], which tells any device of a person
+//! what it may use itself. A change is answered with [`Made`] as soon as it
+//! is done, or a few seconds after the household's log holds it. One not done
+//! by then is `done: false`, and [`HOUSEHOLD`] says what it waits for.
 //!
 //! A refusal is a [`Fault`], `<code>: <detail>`, as every service of pub's
 //! answers. kuri-dot's own refusals are passed on with their codes:
@@ -25,6 +26,8 @@ pub use crate::household::Role;
 /// The Kuri Link app setup serves.
 pub const APP: &str = "pub-setup";
 
+/// `call`: which apps the calling device may use; [`Apps`].
+pub const APPS: &str = "apps";
 /// `call`: the household and where its changes stand; [`Household`].
 pub const HOUSEHOLD: &str = "household";
 /// `call`: adds a person; [`AddPersonArgs`], [`Made`].
@@ -51,9 +54,14 @@ pub const WITHDRAW: &str = "withdraw";
 /// `call`: unpairs a device; [`DeviceArgs`], [`Made`].
 pub const UNPAIR: &str = "unpair";
 
-/// Every method of [`APP`], each an owner's: who lives in the home, their
-/// devices and what each has are for owners alone to see.
+/// Every method of [`APP`], each an owner's but [`APPS`]: who lives in the
+/// home, their devices and what each has are for owners alone to see.
 pub const METHODS: &[Method] = &[
+    Method {
+        name: APPS,
+        kind: MethodKind::Read,
+        services: &[],
+    },
     owners(HOUSEHOLD),
     owners(ADD_PERSON),
     owners(REMOVE_PERSON),
@@ -98,7 +106,17 @@ pub struct ForgetArgs {
     pub number: u64,
 }
 
-/// Arguments of [`HOUSEHOLD`]: none.
+/// The reply to [`APPS`]. More may be said here later; a reader takes no
+/// notice of what it does not know.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Apps {
+    /// By name, the Kuri Link apps of which the calling device may use
+    /// anything, for the person it is paired for. [`APP`] is one of them
+    /// where it may do more there than ask this.
+    pub apps: Vec<String>,
+}
+
+/// Arguments of [`APPS`] and [`HOUSEHOLD`]: none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoArgs {}
 
@@ -363,6 +381,13 @@ mod tests {
     }
 
     #[test]
+    fn a_later_answer_may_say_more() {
+        let later = r#"{"apps": ["pub"], "since": 3}"#;
+        let apps: Apps = serde_json::from_str(later).unwrap();
+        assert_eq!(apps.apps, ["pub"]);
+    }
+
+    #[test]
     fn a_ticket_is_not_in_what_is_logged() {
         let issued = Issued {
             number: 3,
@@ -377,9 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn every_method_is_an_owners() {
+    fn every_method_but_one_is_an_owners() {
         for method in METHODS {
-            assert_eq!(method.kind, MethodKind::Owner, "{}", method.name);
+            let kind = match method.name {
+                APPS => MethodKind::Read,
+                _ => MethodKind::Owner,
+            };
+            assert_eq!(method.kind, kind, "{}", method.name);
             assert!(method.services.is_empty(), "{}", method.name);
         }
         assert!(FORGETS[0].serves(access::SETUP) && FORGETS[0].kind == MethodKind::Service);

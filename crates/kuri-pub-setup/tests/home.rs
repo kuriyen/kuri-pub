@@ -25,7 +25,7 @@ use kuri_link::{
     Ticket, Value, from_value, to_value,
 };
 use kuri_pub::access::{self, Method, MethodKind};
-use kuri_pub_setup::contract::{self, FORGET, ForgetArgs, Household, Issued, Made};
+use kuri_pub_setup::contract::{self, Apps, FORGET, ForgetArgs, Household, Issued, Made};
 use kuri_pub_setup::gateway::{Control, Socket};
 use kuri_pub_setup::log::{ReadArgs, WriteArgs, Written};
 use serde::de::DeserializeOwned;
@@ -212,6 +212,12 @@ impl Phone {
         }
     }
 
+    /// The apps setup says it may use.
+    async fn told(&self) -> BTreeSet<String> {
+        let Apps { apps } = self.ask(contract::APPS, json!({})).await;
+        apps.into_iter().collect()
+    }
+
     async fn household(&self) -> Household {
         self.ask(contract::HOUSEHOLD, json!({})).await
     }
@@ -251,6 +257,15 @@ fn of(apps: &[&str], kinds: &[MethodKind]) -> BTreeSet<String> {
             .map(move |m| format!("{app}/{}", m.name))
     });
     methods.collect()
+}
+
+/// The apps of which a device that can use `can` can use anything, besides
+/// asking setup for this.
+fn names(can: &BTreeSet<String>) -> BTreeSet<String> {
+    let asks = format!("{}/{}", contract::APP, contract::APPS);
+    let methods = can.iter().filter(|method| **method != asks);
+    let apps = methods.map(|method| method.split_once('/').unwrap().0.to_owned());
+    apps.collect()
 }
 
 /// Waits until `what` holds.
@@ -382,25 +397,31 @@ async fn a_household() {
     let mut ana = Phone::new().await;
     ana.redeem(&issued).await;
     let mut all = of(&["pub-drive"], &[Read, Member, Owner]);
-    all.extend(of(&[contract::APP], &[Owner]));
+    all.extend(of(&[contract::APP], &[Read, Owner]));
     soon("ana's phone can use what an owner may", async || {
         ana.can().await == all
     })
     .await;
+    assert_eq!(ana.told().await, names(&all));
 
-    // Bo is added, and pairs a phone: it can use nothing yet.
+    // Bo is added, and pairs a phone: it can ask what it may use, which is
+    // nothing yet.
+    let asks = of(&[contract::APP], &[Read]);
     ana.make(contract::ADD_PERSON, json!({"person": "bo"}))
         .await;
     let mut bo = Phone::new().await;
     let phone = json!({"person": "bo", "role": "app"});
     ana.pair(&mut bo, phone.clone()).await;
-    assert_eq!(bo.can().await, BTreeSet::new());
+    assert_eq!(bo.can().await, asks);
+    assert_eq!(bo.told().await, BTreeSet::new());
 
     // Given the drive, it can use the drive, and no more.
     let drive_is = json!({"person": "bo", "service": "drive"});
     ana.make(contract::GIVE, drive_is.clone()).await;
-    let bos = of(&["pub-drive"], &[Read, Member]);
+    let mut bos = of(&["pub-drive"], &[Read, Member]);
+    bos.extend(asks.clone());
     assert_eq!(bo.can().await, bos);
+    assert_eq!(bo.told().await, names(&bos));
     assert!(drive.knows("bo"));
 
     // Taken back while the drive cannot forget anyone, it is lost at once,
@@ -408,7 +429,8 @@ async fn a_household() {
     drive.fails(true);
     let made: Made = ana.ask(contract::TAKE_BACK, drive_is.clone()).await;
     assert!(!made.done);
-    assert_eq!(bo.can().await, BTreeSet::new());
+    assert_eq!(bo.can().await, asks);
+    assert_eq!(bo.told().await, BTreeSet::new());
     let household = ana.household().await;
     let waits = &household.waiting[0];
     assert_eq!((waits.number, waits.person.as_str()), (made.number, "bo"));
@@ -416,7 +438,7 @@ async fn a_household() {
     // Given back meanwhile, it is not had before the drive has forgotten bo.
     let made: Made = ana.ask(contract::GIVE, drive_is.clone()).await;
     assert!(!made.done);
-    assert_eq!(bo.can().await, BTreeSet::new());
+    assert_eq!(bo.can().await, asks);
     assert!(drive.knows("bo"));
     drive.fails(false);
     soon("the drive forgets bo", async || {
@@ -473,16 +495,19 @@ async fn a_household() {
     let link = issued.link.unwrap();
     assert!(link.starts_with("https://pub.example/#"));
     let run = ["pub-drive", BUILD];
-    assert_eq!(page.can().await, of(&run, &[Read, Member]));
+    let mut pages = of(&run, &[Read, Member]);
+    pages.extend(asks);
+    assert_eq!(page.can().await, pages);
+    assert_eq!(page.told().await, names(&pages));
     let mut page = Phone::new().await;
     ana.pair(&mut page, json!({"person": "ana", "role": "setup"}))
         .await;
     let mut steps = of(&run, &[Read, Owner]);
-    steps.extend(of(&[contract::APP], &[Owner]));
+    steps.extend(of(&[contract::APP], &[Read, Owner]));
     assert_eq!(page.can().await, steps);
 
-    // Bo's phone reaches no method of setup's. Were it let to one by hand,
-    // setup would refuse it.
+    // Bo's phone reaches no owner's method of setup's. Were it let to one by
+    // hand, setup would refuse it.
     let scope = format!("scope {} --app {}", bo.key(), contract::APP);
     control.ask(&scope).await.unwrap();
     let asked = bo.asks::<Household>(contract::HOUSEHOLD, json!({}));
@@ -496,6 +521,7 @@ async fn a_household() {
     let status = control.ask("status").await.unwrap();
     assert!(!status.contains(&bo.key()) && !status.contains(&agent.key()));
     assert!(!drive.knows("bo"));
+    assert!(bo.asks::<Apps>(contract::APPS, json!({})).await.is_err());
     for device in [&bo, &agent] {
         if let Ok(drive) = device.app("pub-drive").await {
             assert!(drive.call("places", Value::Null).await.is_err());

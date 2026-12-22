@@ -401,6 +401,11 @@ A device is paired with a role, never with every app:
 | service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
 | agent | the assistant, acting for one person | never | never | never; only the agent methods of the apps it may change |
 
+Setup itself is not a service anyone is given. Whatever a person has or has
+not, their devices may ask setup which apps they may use (`apps`, below), so
+the everyday page knows which tabs to draw; only the setup page of someone
+who is no owner may not. The rest of setup's methods are owner methods.
+
 An owner is given every service the home runs, as long as they are an
 owner, on every device, by role. A service an owner gave a person by name,
 themselves included, is theirs whether or not they are an owner.
@@ -540,11 +545,12 @@ again without doing anything.
 ### Its methods
 
 `pub-setup` is a Kuri Link app (`kuri_pub_setup::contract` is this in
-code). Every method is an owner method, `household` too, since who lives in
-the home and what they have are for its owners to see:
+code). Every method but `apps` is an owner method, `household` too, since who
+lives in the home and what they have are for its owners to see:
 
 | Method | Args | What it does |
 |---|---|---|
+| `apps` | none | which apps the calling device may use; a read method |
 | `household` | none | everyone, with their devices, their tickets and what they were given; the services and which run; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
@@ -559,6 +565,17 @@ the home and what they have are for its owners to see:
 - **Who is answered.** A person the claims say is an owner, on a device
   paired as `app` or `setup`. The household is then asked as well, at the
   moment the change is made, whether they still are one.
+- **`apps` is for every device of a person**, and answers with that
+  device's own and no one else's: `{"apps": ["pub", "pub-drive"]}`, the
+  names of the Kuri Link apps of which it may use anything, for its role
+  and its person. `pub-setup` is among them only for a device that may do
+  more there than ask this. A device that has nothing yet is answered with
+  an empty list. One the household does not hold, or holds as something
+  else than the claims say, is refused with `no_person`; one that was
+  removed does not get past the gateway. A later answer may have more
+  fields, so whoever reads it takes no notice of those it does not know.
+  The list says what to draw. What a device may do, the gateway and each
+  service still decide at every request.
 - **What a change answers** is `{number, done}`, as soon as it is done, or
   a few seconds after the log holds it if it is not done by then. That is
   no failure: `household` says which service it waits for, and why.

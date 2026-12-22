@@ -13,7 +13,7 @@
 //! what lets setup say after a restart that a change is done, without asking
 //! everyone again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::forgets::{Forget, Forgets, OutOfOrder};
 use crate::gateway::{AtGateway, Control, ControlError};
-use crate::grants::Services;
+use crate::grants::{self, Services};
 use crate::household::{Change, Home, Unfit};
 
 /// The file's name.
@@ -108,6 +108,17 @@ impl Kept {
             self.gateway.say_again(forget.number);
         }
         true
+    }
+
+    /// By device, the apps it may use of `services`. One that may not ask
+    /// which is not there.
+    pub fn apps(&self, services: &Services) -> BTreeMap<String, BTreeSet<String>> {
+        let devices = self.home.devices.iter().filter_map(|(key, device)| {
+            let holder = self.home.holder(&device.person, &self.forgets);
+            let apps = grants::apps(device.role, holder.as_ref(), services)?;
+            Some((key.clone(), apps))
+        });
+        devices.collect()
     }
 
     /// Whether the gateway stands where this says the household is.

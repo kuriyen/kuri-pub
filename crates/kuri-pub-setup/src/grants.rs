@@ -11,8 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kuri_link::Scope;
-use kuri_pub::access::{Method, MethodKind};
+use kuri_pub::access::{self, Method, MethodKind};
 
+use crate::contract;
 use crate::household::Role;
 
 /// An app a service answers, and its methods.
@@ -43,8 +44,10 @@ pub struct Holder {
 
 impl Holder {
     /// Whether the household gives them `service`: every one, to an owner.
+    /// Setup is no one's to give, and everyone has it: they may ask it what
+    /// they have ([`contract::APPS`]), and the rest of it is an owner's.
     pub fn was_given(&self, service: &str) -> bool {
-        self.owner || self.given.contains(service)
+        self.owner || self.given.contains(service) || service == access::SETUP
     }
 
     /// Whether they have `service` now.
@@ -63,6 +66,24 @@ pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope
         services.iter().filter(|(name, _)| holder.has(name)),
         |method| may(role, holder.owner, method.kind),
     )
+}
+
+/// The apps of `services` that a device with `role`, paired for `holder`, may
+/// use anything of, besides asking setup for this; `None` for one that may
+/// not ask.
+pub fn apps(role: Role, holder: Option<&Holder>, services: &Services) -> Option<BTreeSet<String>> {
+    let scope = device(role, holder, services);
+    if !scope.allows(contract::APP, contract::APPS) {
+        return None;
+    }
+    let of_use = |served: &&Served| {
+        served.methods.iter().any(|m| {
+            let asks = served.app == contract::APP && m.name == contract::APPS;
+            !asks && scope.allows(&served.app, m.name)
+        })
+    };
+    let apps = services.values().flatten().filter(of_use);
+    Some(apps.map(|served| served.app.clone()).collect())
 }
 
 /// What the client a service calls others with may use: every method that
@@ -116,7 +137,6 @@ fn scope<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuri_pub::access;
 
     fn home() -> Services {
         let one = |app: &str, methods| {
@@ -228,6 +248,44 @@ mod tests {
             assert!(device(role, Some(&holder(false, &[])), &services).is_none());
             assert!(device(role, Some(&holder(true, &[])), &Services::new()).is_none());
         }
+    }
+
+    /// What a device may ask for is what it may use, by app, and nothing of
+    /// what else the home runs.
+    #[test]
+    fn a_device_is_told_the_apps_it_may_use() {
+        let mut services = home();
+        let setup = Served {
+            app: contract::APP.into(),
+            methods: contract::METHODS,
+        };
+        services.insert(access::SETUP.into(), vec![setup]);
+        let (ana, bo) = (holder(true, &[]), holder(false, &["drive", "builder"]));
+        let told = |role, who: &Holder| {
+            let apps = apps(role, Some(who), &services)?;
+            Some(apps.into_iter().collect::<Vec<_>>().join(" "))
+        };
+        let all = "pub pub-drive pub-library";
+        for role in [Role::App, Role::Setup] {
+            let with_setup = format!("{all} pub-setup");
+            assert_eq!(told(role, &ana), Some(with_setup), "{role}");
+        }
+        for role in [Role::Page, Role::Preview] {
+            assert_eq!(told(role, &ana).as_deref(), Some(all), "{role}");
+        }
+        for role in [Role::App, Role::Page, Role::Preview] {
+            assert_eq!(told(role, &bo).as_deref(), Some("pub-drive"), "{role}");
+            let nothing = told(role, &holder(false, &[]));
+            assert_eq!(nothing.as_deref(), Some(""), "{role}");
+            assert_eq!(apps(role, None, &services), None, "{role}");
+        }
+        // A setup page of someone who is no owner may use nothing at all,
+        // and an agent only what is kept for agents.
+        assert_eq!(told(Role::Setup, &bo), None);
+        assert_eq!(told(Role::Agent, &bo), None);
+        let mut kept = bo.clone();
+        kept.withheld.insert("drive".into());
+        assert_eq!(told(Role::App, &kept).as_deref(), Some(""));
     }
 
     #[test]
