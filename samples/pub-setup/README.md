@@ -32,16 +32,28 @@ itself is only in the answer to `pair` and `look_ticket`, once, and with it
 `link`, for a page: open the one or show the other as a QR code, and write
 neither down nor send it anywhere. Whoever has it can use it, until `expires`.
 
-**A service** of the home `runs` or does not. `given` says whether it can be
-given to someone. One that cannot is for owners alone, who all have it. An
-owner has every service that runs; what is in their `services` they would keep
-if they stopped being one.
+**A service** is one the home has if `added` is true. `given` says whether it
+can be given to someone. One that cannot is for owners alone, who all have it.
+An owner has every service of the home; what is in their `services` they would
+keep if they stopped being one.
+
+`runs` is false for one that is not added, and for one that was added and does
+not run, as far as setup knows. `why` then has the reason, if there is one to
+show: what the service last said, perhaps in several lines. Setup goes on
+trying to start it.
+
+`add_service` may take most of a minute, as the service is started before it is
+answered. One that cannot start is refused with `not_started` and what it said,
+and is not added. If the machine it is to run on does not answer, it is added
+and waits.
 
 **A change** is answered with its `number`, and with `done`. One that is not
-`done` is no failure: it is made, and waits. `household` says for whom, in
-`waiting`: the service that has yet to forget the person, and `why` it has not,
-once it was asked. Every change up to the `done` of `household` is done. Ask
-for `household` again to see it move.
+`done` is no failure: it is made, and waits. `household` says for what, in
+`waiting`: a `service`, what it has yet `to` do, and `why` it has not, once it
+was asked. `to` is `forget`, and then `person` says whom, or `start` or `stop`.
+Show one that says something else as one you do not know
+(`later.household.reply.to.cbor`). Every change up to the `done` of `household`
+is done. Ask for `household` again to see it move.
 
 `trouble` is a sentence for people, and there only while something keeps setup
 from going on.
@@ -49,7 +61,7 @@ from going on.
 | Sample | Shows |
 |---|---|
 | `apps.reply.none.cbor` | the calling device may use nothing yet |
-| `household.reply.cbor` | a device of each role, two tickets that are out, a service that does not run, and one that has yet to forget someone |
+| `household.reply.cbor` | a device of each role, two tickets that are out, a service that is not added, one that does not run though it is, and one that has yet to forget someone |
 | `household.reply.first.cbor` | before the first owner. `preview` has no address: this home has no preview page |
 | `household.reply.trouble.cbor` | setup cannot go on, and says why |
 | `add_person.args.owner.cbor` | an owner is an adult. Left out, `minor` is true and `owner` false |
@@ -58,3 +70,4 @@ from going on.
 | `pair.args.agent.cbor` | for the assistant, which acts for the person |
 | `pair.args.agent.own.cbor` | for the person's own agent, which `add_agent` added |
 | `take_back.reply.waits.cbor` | the service has not forgotten the person yet |
+| `add_service.reply.waits.cbor` | the machine it runs on is off |

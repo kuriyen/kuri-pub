@@ -14,6 +14,8 @@
 //! - a service knows no one it was to forget in a change shown as done;
 //! - whoever loses pub is forgotten by the builder, the depot and the
 //!   previewer one after another;
+//! - a service that runs where the files are, and that a change shown as done
+//!   removed, does not run, and the gateway lets it in no more;
 //! - what was shown as done stays done, whoever dies.
 //!
 //! At the end of each run everything asked for is done, and setup, started
@@ -34,9 +36,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::NodeKey;
+use kuri_link::Ticket;
 use kuri_pub::Fault;
 use kuri_pub::access::{Method, MethodKind};
+use kuri_pub::files::Standing;
 use kuri_pub_setup::catalog::{Catalog, IN_TURN, PUB};
+use kuri_pub_setup::files::{self, Missed};
 use kuri_pub_setup::forgets::{Forget, Forgets};
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::grants::{Served, Services};
@@ -48,7 +53,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use dot::Dot;
-use model::{Files, Gateway, Loss, ORIGIN, PREVIEW};
+use model::{Files, Gateway, Loss, ORIGIN, PREVIEW, Program};
 
 /// What goes wrong at a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +80,8 @@ enum Fate {
 enum Of {
     /// The log, to read it.
     Log,
-    /// The log, or a service, to change something.
+    /// The log, a service or the program that starts some, to change
+    /// something.
     Remote,
     Gateway,
     Disk,
@@ -133,6 +139,9 @@ struct World {
     dot: Dot,
     gateway: Gateway,
     services: BTreeMap<String, Service>,
+    /// What runs where the files are, and which services do.
+    program: Program,
+    there: Names,
     files: Files,
 
     plan: Plan,
@@ -289,6 +298,9 @@ impl World {
     }
 
     fn ask(&mut self, line: &str) -> Result<String, String> {
+        let served = line
+            .strip_prefix("unpair ")
+            .and_then(|key| self.served_by(key));
         let answer = self.gateway.answer(line);
         let words: Vec<&str> = line.split(' ').collect();
         match (words.as_slice(), &answer) {
@@ -301,7 +313,12 @@ impl World {
                     self.raced.remove(*key);
                 }
             }
-            (["unpair", key], Ok(_)) => drop(self.raced.remove(*key)),
+            (["unpair", key], Ok(_)) => {
+                self.raced.remove(*key);
+                if let Some(service) = served {
+                    self.unpaired(service);
+                }
+            }
             (["household", "set", ..], Ok(_)) => {
                 if let Some(key) = self.raced.first() {
                     self.wrong(format!("{key} became someone else's and was left as it is"));
@@ -310,6 +327,31 @@ impl World {
             _ => {}
         }
         answer
+    }
+
+    /// The service there that the back end `key` serves.
+    fn served_by(&self, key: &str) -> Option<&'static str> {
+        let mut there = self.there.iter().copied();
+        there.find(|service| self.gateway.holds(service) == Some(key))
+    }
+
+    /// The gateway lets go of the back end of `service`. If that is because it
+    /// was removed, no device is left that can use it.
+    fn unpaired(&mut self, service: &str) {
+        let newest = self.dot.home(self.dot.newest());
+        if newest.services.contains(service) || self.unknown.is_some() {
+            return;
+        }
+        let devices = self.gateway.devices();
+        let mut others = devices.keys().filter(|key| !self.raced.contains(*key));
+        let uses = |key: &&String| {
+            let mut may_use = self.gateway.may_use(key).iter();
+            may_use.any(|rule| of_service(rule).is_some_and(|of| of == service))
+        };
+        if let Some(key) = others.find(uses) {
+            let short = short(key);
+            self.wrong(format!("{service} was unpaired while {short} can use it"));
+        }
     }
 
     /// Whether `home` runs pub and `person` was not given it.
@@ -498,6 +540,19 @@ impl World {
                 }
             }
         }
+        // What was removed in a change shown as done is gone.
+        for service in self.there {
+            let mut since = (self.told..=newest).map(|n| self.dot.home(n));
+            if since.any(|home| home.services.contains(*service)) {
+                continue;
+            }
+            if self.stands(service).paired || self.gateway.holds(service).is_some() {
+                return Err(format!(
+                    "{service} was not stopped, though {} was shown as done",
+                    self.told
+                ));
+            }
+        }
         // Who was to be forgotten in a change shown as done is.
         for (name, service) in &self.services {
             if !self.dot.home(self.told).services.contains(name) {
@@ -519,9 +574,30 @@ impl World {
         Ok(())
     }
 
+    /// How `service`, which runs where the files are, stands there.
+    fn stands(&self, service: &str) -> Standing {
+        let called = Catalog::called_there(service).unwrap();
+        let mut services = self.program.services().into_iter();
+        services.find(|stands| stands.service == called).unwrap()
+    }
+
     /// What is to hold once setup has nothing left to do.
     fn at_rest(&mut self) {
         let newest = self.dot.newest();
+        let mut back_ends = BTreeSet::new();
+        for service in self.there {
+            let stands = self.stands(service);
+            let added = self.dot.home(newest).services.contains(*service);
+            if stands.up != added || self.gateway.holds(service) != stands.key.as_deref() {
+                self.wrong(format!(
+                    "{service} is added: {added}, and stands so: {stands:?}"
+                ));
+            }
+            back_ends.extend(stands.key);
+        }
+        if *self.gateway.back_ends() != back_ends {
+            self.wrong("the gateway lets in a back end that is no service's".into());
+        }
         if self.told != newest {
             self.wrong(format!("of {newest} changes, {} are done", self.told));
         }
@@ -596,6 +672,15 @@ const fn method(name: &'static str, kind: MethodKind) -> Method {
     }
 }
 
+/// Names of services.
+type Names = &'static [&'static str];
+
+/// Those a home can run, of which `there` run where the files are.
+fn catalog_with(there: Names) -> Catalog {
+    let there = there.iter().map(|name| (*name).to_owned());
+    catalog().running_there(there).unwrap()
+}
+
 fn catalog() -> Catalog {
     const METHODS: &[Method] = &[
         method("look", MethodKind::Read),
@@ -628,8 +713,11 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(plan: Plan) -> Shared {
+    fn new(plan: Plan, there: Names) -> Shared {
+        let called = |service| Catalog::called_there(service).unwrap();
         let world = World {
+            program: Program::of(there.iter().map(|service| (called(service), *service))),
+            there,
             dot: Dot::default(),
             gateway: Gateway::default(),
             services: BTreeMap::new(),
@@ -759,6 +847,34 @@ impl Forgetful for Reach {
     }
 }
 
+impl files::Files for Reach {
+    async fn services(&self) -> Result<Vec<Standing>, Missed> {
+        let what = "how do the services there stand".to_owned();
+        let answer = self.wait(Of::Remote, what, |w| w.program.services());
+        answer.await.ok_or_else(no_answer)
+    }
+
+    async fn start(&self, service: &str, ticket: &Ticket) -> Result<Standing, Missed> {
+        let what = format!("start {service} there");
+        let (service, ticket) = (service.to_owned(), ticket.id());
+        let start = move |w: &mut World| w.program.start(&mut w.gateway, &service, &ticket);
+        let answer = self.wait(Of::Remote, what, start).await;
+        answer.ok_or_else(no_answer)?.map_err(Missed::Refused)
+    }
+
+    async fn stop(&self, service: &str) -> Result<Standing, Missed> {
+        let what = format!("stop {service} there");
+        let service = service.to_owned();
+        let answer = self.wait(Of::Remote, what, move |w| w.program.stop(&service));
+        let answer = answer.await.ok_or_else(no_answer)?;
+        answer.map_err(Missed::Refused)
+    }
+}
+
+fn no_answer() -> Missed {
+    Missed::Unanswered("no answer".into())
+}
+
 impl Reach {
     fn disk<T: 'static>(
         &self,
@@ -804,6 +920,7 @@ impl Disk for Reach {
 
 /// Setup, started again each time it dies.
 async fn setup(shared: Shared, handles: watch::Sender<Option<Handle>>) {
+    let there = shared.lock().there;
     loop {
         let life = {
             let mut world = shared.lock();
@@ -820,7 +937,7 @@ async fn setup(shared: Shared, handles: watch::Sender<Option<Handle>>) {
             reach.clone(),
             reach.clone(),
             reach.clone(),
-            catalog(),
+            catalog_with(there),
             Store::new(reach),
         );
         match runner {
@@ -871,7 +988,7 @@ impl Owner {
 
     /// Makes `change`, and asks again until it is made; its number.
     async fn ask(&mut self, by: Option<&str>, change: Change) -> u64 {
-        let before = self.shared.lock().dot.newest();
+        let mut before = self.shared.lock().dot.newest();
         // Whether setup has said that it may have been made.
         let mut unsure = false;
         loop {
@@ -887,6 +1004,22 @@ impl Owner {
                 (Ok(number), made) => {
                     let wrong = format!("said to be change {number}, it is {made:?}: {change:?}");
                     self.shared.wrong(wrong);
+                }
+                // It is said to be undone, and it is.
+                (Err(fault), Some(_)) if fault.code.as_str() == "not_started" => {
+                    let world = self.shared.lock();
+                    before = world.dot.newest();
+                    let undone = match &change {
+                        Change::AddService { service } => {
+                            !world.dot.home(before).services.contains(service)
+                        }
+                        _ => false,
+                    };
+                    drop(world);
+                    if !undone {
+                        self.shared
+                            .wrong(format!("{change:?} was not undone: {fault}"));
+                    }
                 }
                 // Refused as made already, if it was asked for before.
                 (Err(fault), Some(made)) => {
@@ -1007,9 +1140,14 @@ impl Owner {
             world.plan.fates.clear();
             world.outage = None;
         }
-        // Long enough for setup to notice that a gateway started again, with
-        // the longest wait of its own before that.
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        // Long enough for setup to notice that a gateway started again, or
+        // that a service stopped, with the longest wait of its own before
+        // that.
+        let notices = match self.shared.lock().there {
+            [] => 20,
+            _ => 80,
+        };
+        tokio::time::sleep(Duration::from_secs(notices)).await;
         self.shared.lock().at_rest();
     }
 }
@@ -1056,7 +1194,25 @@ fn key(seed: u8) -> String {
 }
 
 /// What a household goes through in a run.
-type Story = for<'a> fn(&'a mut Owner) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
+#[derive(Clone, Copy)]
+struct Story {
+    tell: Tell,
+    /// The services that run where the files are.
+    there: Names,
+}
+
+type Tell = for<'a> fn(&'a mut Owner) -> Pin<Box<dyn Future<Output = ()> + 'a>>;
+
+/// A home where someone starts each service by hand.
+const fn by_hand(tell: Tell) -> Story {
+    Story { tell, there: &[] }
+}
+
+/// A home where setup has pub started where the files are.
+const fn with_files(tell: Tell) -> Story {
+    let there = &[PUB];
+    Story { tell, there }
+}
 
 /// Someone is added, pairs their phone, is given a service, loses it, has it
 /// back before it was forgotten, and is removed.
@@ -1174,6 +1330,28 @@ fn someone_loses_pub(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>>
     })
 }
 
+/// pub is added where the files are, used, removed, and added again, with no
+/// one waiting for it to stop. Then it goes for good.
+fn a_service_comes_and_goes(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        let remove = || {
+            let service = PUB.to_owned();
+            Change::RemoveService { service }
+        };
+        home.ask(None, add("ana", false, true)).await;
+        home.make(None, service(PUB)).await;
+        home.ask(ana, add("bo", false, false)).await;
+        home.make(ana, give("bo", PUB)).await;
+        home.pair(ana, device("bo", Role::App), &key(2)).await;
+        home.make(ana, remove()).await;
+        home.make(ana, service(PUB)).await;
+        home.ask(ana, remove()).await;
+        home.ask(ana, service(PUB)).await;
+        home.make(ana, remove()).await;
+    })
+}
+
 /// Runs `story` with what goes wrong in `plan`; whom each step of it was
 /// asked of.
 fn run(story: Story, plan: &Plan) -> Vec<Of> {
@@ -1183,7 +1361,7 @@ fn run(story: Story, plan: &Plan) -> Vec<Of> {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let shared = Shared::new(plan.clone());
+        let shared = Shared::new(plan.clone(), story.there);
         let (handles_in, handles) = watch::channel(None);
         let mut home = Owner {
             shared: shared.clone(),
@@ -1191,7 +1369,7 @@ fn run(story: Story, plan: &Plan) -> Vec<Of> {
         };
         let mut steps = 0;
         let whole = async {
-            story(&mut home).await;
+            (story.tell)(&mut home).await;
             steps = shared.lock().steps.len();
             home.rest().await;
             // Started once more, setup says at once what it had said.
@@ -1321,33 +1499,53 @@ const LIMIT: Duration = Duration::from_secs(15 * 60);
 
 #[test]
 fn one_thing_goes_wrong_as_someone_comes_and_goes() {
-    within(LIMIT, || one_thing_goes_wrong(someone_comes_and_goes));
+    within(LIMIT, || {
+        one_thing_goes_wrong(by_hand(someone_comes_and_goes))
+    });
 }
 
 #[test]
 fn one_thing_goes_wrong_while_someone_is_an_owner() {
-    within(LIMIT, || one_thing_goes_wrong(an_owner_for_a_while));
+    within(LIMIT, || {
+        one_thing_goes_wrong(by_hand(an_owner_for_a_while))
+    });
 }
 
 #[test]
 fn one_thing_goes_wrong_as_a_phone_is_passed_on() {
-    within(LIMIT, || one_thing_goes_wrong(a_phone_is_passed_on));
+    within(LIMIT, || {
+        one_thing_goes_wrong(by_hand(a_phone_is_passed_on))
+    });
 }
 
 #[test]
 fn one_thing_goes_wrong_as_someone_looks() {
-    within(LIMIT, || one_thing_goes_wrong(someone_looks));
+    within(LIMIT, || one_thing_goes_wrong(by_hand(someone_looks)));
 }
 
 #[test]
 fn one_thing_goes_wrong_as_someone_loses_pub() {
-    within(LIMIT, || one_thing_goes_wrong(someone_loses_pub));
+    within(LIMIT, || one_thing_goes_wrong(by_hand(someone_loses_pub)));
+}
+
+#[test]
+fn one_thing_goes_wrong_as_a_service_comes_and_goes() {
+    within(LIMIT, || {
+        one_thing_goes_wrong(with_files(a_service_comes_and_goes));
+    });
+}
+
+#[test]
+fn setup_dies_as_it_keeps_what_it_gives_away_and_then_the_machine_does() {
+    within(LIMIT, || {
+        setup_dies_and_then_the_machine(with_files(a_service_comes_and_goes));
+    });
 }
 
 #[test]
 fn setup_dies_as_it_keeps_something_and_then_the_machine_does() {
     within(LIMIT, || {
-        setup_dies_and_then_the_machine(someone_comes_and_goes);
+        setup_dies_and_then_the_machine(by_hand(someone_comes_and_goes));
     });
 }
 
@@ -1355,11 +1553,12 @@ fn setup_dies_as_it_keeps_something_and_then_the_machine_does() {
 fn several_things_go_wrong_in_each_story() {
     within(LIMIT.max(Duration::from_secs(2 * runs())), || {
         for story in [
-            someone_comes_and_goes as Story,
-            an_owner_for_a_while,
-            a_phone_is_passed_on,
-            someone_looks,
-            someone_loses_pub,
+            by_hand(someone_comes_and_goes),
+            by_hand(an_owner_for_a_while),
+            by_hand(a_phone_is_passed_on),
+            by_hand(someone_looks),
+            by_hand(someone_loses_pub),
+            with_files(a_service_comes_and_goes),
         ] {
             several_things_go_wrong(story);
         }

@@ -4,6 +4,7 @@
 //! state = "/var/lib/kuri-pub-setup"       # its keys, and what it knows
 //! gateway = "/var/lib/kuri-link-gateway"  # where the home's gateway keeps its state
 //! apps = ["app/kuri-pub"]                 # what the builder may change; none without one
+//! files = ["pub"]                         # what `kuri-pub-files` runs where the files are; none without it
 //!
 //! [pages]                                 # where browsers open each page
 //! setup = ["https://setup.example"]
@@ -22,6 +23,11 @@
 //! another port is not enough. To try the pages on one machine, each can
 //! have a name under `localhost`, such as `http://setup.localhost:8093`.
 //!
+//! `files` names the services that setup has the program where the files are
+//! start and stop (`docs/files.md`): `pub`, whose program there is the depot.
+//! Every other service, and `pub` where it is not named, is started by hand.
+//! That includes a home without that program, which names none.
+//!
 //! Who lives in the home and what each may use is not here. The owner says
 //! that, and it is in the household's log.
 //!
@@ -37,6 +43,8 @@ use kuri_pub::setup::Pages;
 use kuri_pub::{Kind, Name};
 use serde::Deserialize;
 
+use crate::catalog::Catalog;
+
 /// The largest configuration file read.
 pub const MAX_CONFIG: u64 = 64 * 1024;
 
@@ -47,6 +55,8 @@ struct Written {
     gateway: PathBuf,
     #[serde(default)]
     apps: Vec<String>,
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default)]
     pages: Addresses,
 }
@@ -69,8 +79,18 @@ pub struct Config {
     pub gateway: PathBuf,
     /// The builder's Kuri Link apps, one for each app it may change.
     pub apps: Vec<String>,
+    /// The services that run where the files are, started by setup.
+    pub files: Vec<String>,
     /// Where each page is opened.
     pub pages: Pages,
+}
+
+impl Config {
+    /// The services this home can run.
+    pub fn catalog(&self) -> Result<Catalog, String> {
+        let catalog = Catalog::new(self.apps.iter().cloned());
+        catalog.running_there(self.files.iter().cloned())
+    }
 }
 
 /// `text` as an origin in the form a browser writes one: `https`, or plain
@@ -148,12 +168,15 @@ impl Config {
             }
         }
         let dir = path.parent().unwrap_or(Path::new("."));
-        Ok(Config {
+        let config = Config {
             state: dir.join(written.state),
             gateway: dir.join(written.gateway),
             apps: apps.map_err(|e| at(&format!("apps: {e}")))?,
+            files: written.files,
             pages,
-        })
+        };
+        config.catalog().map_err(|e| at(&format!("files: {e}")))?;
+        Ok(config)
     }
 }
 
@@ -165,6 +188,7 @@ mod tests {
         state = "s"
         gateway = "/run/gateway"
         apps = ["app/kuri-pub"]
+        files = ["pub"]
         [pages]
         setup = ["https://Setup.example:443/", "http://localhost:8093"]
         page = ["https://pub.example"]
@@ -186,12 +210,14 @@ mod tests {
         let config = read(WHOLE).unwrap();
         assert_eq!(config.gateway, Path::new("/run/gateway"));
         assert_eq!(config.apps, ["pub-build:app:kuri-pub"]);
+        assert!(config.catalog().unwrap().is_there("pub"));
         let setup = ["https://setup.example", "http://localhost:8093"];
         assert_eq!(config.pages.setup, setup);
         assert_eq!(config.pages.page, ["https://pub.example"]);
         assert!(config.pages.preview.is_empty());
         let least = read("state = \"s\"\ngateway = \"g\"\n").unwrap();
         assert!(least.apps.is_empty() && least.pages == Pages::default());
+        assert_eq!(least.catalog().unwrap().there().count(), 0);
     }
 
     #[test]
@@ -245,6 +271,9 @@ mod tests {
             ("page =", "pages ="),
             ("\"app/kuri-pub\"", "\"kuri-pub\""),
             ("state", "stat"),
+            // Nothing that can run there.
+            ("\"pub\"", "\"library\""),
+            ("\"pub\"", "\"depot\""),
             // A key it does not know, such as one of a newer setup's.
             ("state", "relay = \"r\"\n        state"),
         ] {

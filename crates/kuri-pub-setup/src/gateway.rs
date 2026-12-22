@@ -244,6 +244,15 @@ pub async fn issue(
     answer.trim().parse().map_err(unreadable)
 }
 
+/// A ticket that pairs a back end, as which a service serves its apps through
+/// the gateway.
+pub async fn issue_back_end(gateway: &impl Control) -> Result<Ticket, ControlError> {
+    let answer = gateway.ask(&Command::new("pair back-end")).await?;
+    // What it answered is a secret, and is not in the error.
+    let unreadable = |e: kuri_link::TicketError| ControlError::Unreadable(e.to_string());
+    answer.trim().parse().map_err(unreadable)
+}
+
 /// Where the ticket named `ticket` stands.
 pub async fn ticket(gateway: &impl Control, ticket: &str) -> Result<TicketState, ControlError> {
     let answer = gateway.ask(&Command::new("ticket").word(ticket)?).await?;
@@ -322,6 +331,76 @@ impl Phones {
     /// Whether anything is paired with the key `key`.
     fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
+    }
+}
+
+/// What is paired with the gateway to serve apps, by key, and which back end
+/// each app is held by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackEnds {
+    keys: BTreeSet<String>,
+    apps: BTreeMap<String, String>,
+}
+
+impl BackEnds {
+    /// What the gateway has paired now.
+    pub async fn of(gateway: &impl Control) -> Result<BackEnds, ControlError> {
+        let answer = gateway.ask(&Command::new("status")).await?;
+        let read = BackEnds::read(&answer);
+        read.ok_or_else(|| ControlError::Unreadable("no back ends listed".into()))
+    }
+
+    /// `status` lists them as
+    ///
+    /// ```text
+    /// apps (1):
+    ///   pub served by KEY
+    /// back ends (2):
+    ///   KEY
+    ///   KEY
+    /// ```
+    fn read(status: &str) -> Option<BackEnds> {
+        let listed = |name: &str| -> Option<Vec<&str>> {
+            let mut lines = status.lines();
+            let count = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(" ("))?;
+            let count: usize = count.strip_suffix("):")?.parse().ok()?;
+            let listed: Option<Vec<&str>> = (lines.take(count))
+                .map(|line| line.strip_prefix("  "))
+                .collect();
+            listed.filter(|listed| listed.len() == count)
+        };
+        let apps = listed("apps")?.into_iter().map(|line| {
+            let (rest, key) = line.rsplit_once(" by ")?;
+            let (app, _served_or_offline) = rest.rsplit_once(' ')?;
+            Some((app.to_owned(), key.to_owned()))
+        });
+        Some(BackEnds {
+            keys: listed("back ends")?
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            apps: apps.collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether `key` is a back end's.
+    pub fn has(&self, key: &str) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// An app that the back end `key` holds, if it holds one that is not of
+    /// `apps`.
+    pub fn serves_other(&self, key: &str, apps: &[String]) -> Option<&str> {
+        let mut held = self.apps.iter().filter(|(_, by)| *by == key);
+        let other = held.find(|(app, _)| !apps.contains(app))?;
+        Some(other.0.as_str())
+    }
+
+    /// One of `apps` that a back end other than `key` holds, and which.
+    pub fn taken(&self, apps: &[String], key: &str) -> Option<(&str, &str)> {
+        let mut held = self.apps.iter().filter(|(app, _)| apps.contains(app));
+        let taken = held.find(|(_, by)| *by != key)?;
+        Some((taken.0.as_str(), taken.1.as_str()))
     }
 }
 
@@ -514,7 +593,7 @@ const NOT_PAIRED: &str = "no phone or back end is paired";
 const NO_TICKET: &str = "no ticket named";
 
 /// Unpairs `device`. One not paired is unpaired already.
-async fn unpair(gateway: &impl Control, device: &str) -> Result<(), ControlError> {
+pub(crate) async fn unpair(gateway: &impl Control, device: &str) -> Result<(), ControlError> {
     match gateway.ask(&Command::new("unpair").word(device)?).await {
         Err(ControlError::Refused(why)) if why.starts_with(NOT_PAIRED) => Ok(()),
         other => other.map(drop),
@@ -686,6 +765,34 @@ mod tests {
             services: ["drive".to_owned()].into(),
             ..Home::default()
         }
+    }
+
+    /// As the gateway lists them. What is cut short is not taken for a gateway
+    /// that has fewer.
+    #[test]
+    fn who_serves_what_is_read_whole() {
+        let (depot, chat, phone) = keys();
+        let status = format!(
+            "gateway {chat}\n  address 192.0.2.7:4433\napps (2):\n  dot offline by {chat}\n  \
+             pub served by {depot}\nhousehold from setup at 7 (1):\n  ana owner\nphones (1):\n  \
+             {phone} ana's app, may use nothing\nback ends (2):\n  {chat}\n  {depot}\n"
+        );
+        let paired = BackEnds::read(&status).unwrap();
+        assert!(paired.has(&depot) && paired.has(&chat) && !paired.has(&phone));
+        let apps = ["pub".to_owned()];
+        assert_eq!(paired.serves_other(&depot, &apps), None);
+        assert_eq!(paired.serves_other(&chat, &apps), Some("dot"));
+        assert_eq!(paired.taken(&apps, &depot), None);
+        assert_eq!(paired.taken(&apps, &chat), Some(("pub", depot.as_str())));
+
+        let none = "apps (0):\nphones (0):\nback ends (0):\n";
+        assert_eq!(BackEnds::read(none), Some(BackEnds::default()));
+        let last = status.trim_end().rfind('\n').unwrap();
+        for cut in [&status[..last], &status[..status.len() / 2], ""] {
+            assert_eq!(BackEnds::read(cut), None, "{cut}");
+        }
+        let strange = status.replace(" served by ", " is ");
+        assert_eq!(BackEnds::read(&strange), None);
     }
 
     async fn bring(at: &mut AtGateway, told: &Told, home: &Home) -> Result<Vec<String>, String> {

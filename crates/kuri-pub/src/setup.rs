@@ -21,6 +21,8 @@
 //!   is known.
 //! - [`Code::Gateway`](crate::Code::Gateway): the home's gateway refused, or
 //!   could not be asked. Nothing was changed.
+//! - [`Code::NotStarted`](crate::Code::NotStarted): a service could not start
+//!   where it runs, and was not added. What it said is the detail.
 //! - [`Code::Storage`](crate::Code::Storage): the household's log could not be
 //!   read, or its disk failed. Nothing was changed.
 //!
@@ -61,7 +63,9 @@ pub const ADD_AGENT: &str = "add_agent";
 /// Removes an agent, with the programs that are paired as it: [`AgentArgs`] →
 /// [`Made`].
 pub const REMOVE_AGENT: &str = "remove_agent";
-/// The home runs a service from now on: [`ServiceArgs`] → [`Made`].
+/// The home runs a service from now on: [`ServiceArgs`] → [`Made`]. One that
+/// runs where the files are is started there, which may take most of a minute;
+/// [`Code::NotStarted`](crate::Code::NotStarted) if it cannot be.
 pub const ADD_SERVICE: &str = "add_service";
 /// The home stops running a service: [`ServiceArgs`] → [`Made`].
 pub const REMOVE_SERVICE: &str = "remove_service";
@@ -266,8 +270,9 @@ pub struct DeviceArgs {
 pub struct Made {
     /// The change's number in the household's log.
     pub number: u64,
-    /// Whether it is done: the gateway serves by it, and every service has
-    /// forgotten whom it had to.
+    /// Whether it is done: the gateway serves by it, every service has
+    /// forgotten whom it had to, and one that was added or removed was started
+    /// or stopped, if setup does that.
     pub done: bool,
 }
 
@@ -316,7 +321,7 @@ pub struct Household {
     pub services: Vec<ServiceItem>,
     /// Where the pages are opened, for a ticket's link.
     pub pages: Pages,
-    /// What the changes not yet done wait for a service to forget.
+    /// What the changes not yet done wait for.
     pub waiting: Vec<WaitingItem>,
     /// What keeps setup from going on, for people; nothing while it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -391,11 +396,19 @@ pub struct TicketItem {
 pub struct ServiceItem {
     /// Its name.
     pub service: String,
-    /// Whether the home runs it.
+    /// Whether the home has it: it was added, and not removed since.
+    pub added: bool,
+    /// Whether it runs, as far as setup knows. Setup starts and stops what runs
+    /// where the files are, and asks how it stands. Of any other it knows
+    /// that it was added.
     pub runs: bool,
     /// Whether it can be given to someone. Not what owners alone use, which
     /// they all have, nor what this setup does not know.
     pub given: bool,
+    /// Why one that was added does not run, if setup knows; for people, and
+    /// perhaps several lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The addresses of a home's pages, each page's first the one a link opens
@@ -410,15 +423,33 @@ pub struct Pages {
     pub preview: Vec<String>,
 }
 
+/// What a service has yet to do, in [`WaitingItem::to`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum To {
+    /// Forget someone who no longer has it.
+    Forget,
+    /// Start, where the files are.
+    Start,
+    /// Stop there.
+    Stop,
+    /// What this version of the contract does not know.
+    #[serde(other)]
+    Other,
+}
+
 /// What a change waits for, in [`Household::waiting`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingItem {
     /// The number of the change that is owed.
     pub number: u64,
-    /// The service that has yet to forget the person.
+    /// The service that it waits for.
     pub service: String,
-    /// The person's name.
-    pub person: String,
+    /// What the service has yet to do.
+    pub to: To,
+    /// Whom it has yet to forget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
     /// Why it has not, when it was last asked; nothing before it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,

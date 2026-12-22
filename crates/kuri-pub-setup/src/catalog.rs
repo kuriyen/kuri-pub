@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use kuri_link::Scope;
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::FORGET;
-use kuri_pub::{drive, library, methods, preview, setup, tinker};
+use kuri_pub::{drive, files, library, methods, preview, setup, tinker};
 
 use crate::grants::{self, Served, Services};
 use crate::log;
@@ -67,9 +67,17 @@ const fn member(name: &'static str) -> Method {
 /// before the depot drops what it holds. The previewer reads from the depot.
 pub const IN_TURN: [&str; 3] = [access::BUILDER, PUB, access::PREVIEWER];
 
+/// The services that can run where the files are, each with what the program
+/// that runs them there calls it. The depot does pub's work.
+const THERE: [(&str, &str); 2] = [(PUB, "depot"), (DRIVE, "drive")];
+
 /// The services a home can run, by name.
 #[derive(Clone, Debug, Default)]
-pub struct Catalog(Services);
+pub struct Catalog {
+    services: Services,
+    /// Those that run where the files are.
+    there: BTreeSet<String>,
+}
 
 impl Catalog {
     /// pub's services, and chat. Those of "Ask for a change", which are the
@@ -96,22 +104,59 @@ impl Catalog {
             );
             services.insert(TINKER.to_owned(), one(tinker::APP, access::TINKER));
         }
-        Catalog(services)
+        Catalog::from(services)
+    }
+
+    /// The same, for a home where the program that runs services where the
+    /// files are runs `there`. Refused is one that cannot run there.
+    pub fn running_there(
+        mut self,
+        there: impl IntoIterator<Item = String>,
+    ) -> Result<Catalog, String> {
+        self.there = there.into_iter().collect();
+        let mut names = self.there.iter();
+        match names.find(|name| Catalog::called_there(name).is_none()) {
+            None => Ok(self),
+            Some(name) => {
+                let can: Vec<&str> = THERE.iter().map(|(name, _)| *name).collect();
+                let can = can.join(" and ");
+                Err(format!(
+                    "{name:?} cannot run where the files are: {can} can"
+                ))
+            }
+        }
+    }
+
+    /// The services that run where the files are.
+    pub fn there(&self) -> impl Iterator<Item = &str> {
+        self.there.iter().map(String::as_str)
+    }
+
+    /// Whether `service` runs where the files are.
+    pub fn is_there(&self, service: &str) -> bool {
+        self.there.contains(service)
+    }
+
+    /// What the program that runs services where the files are calls
+    /// `service`; nothing for one that cannot run there.
+    pub fn called_there(service: &str) -> Option<&'static str> {
+        let named = THERE.iter().find(|(name, _)| *name == service);
+        named.map(|(_, there)| *there)
     }
 
     /// Whether a home can run `service`.
     pub fn knows(&self, service: &str) -> bool {
-        self.0.contains_key(service)
+        self.services.contains_key(service)
     }
 
     /// The services' names.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.services.keys().map(String::as_str)
     }
 
     /// The apps of `service`; none of one this setup does not know.
     pub fn apps(&self, service: &str) -> Vec<String> {
-        let served = self.0.get(service).into_iter().flatten();
+        let served = self.services.get(service).into_iter().flatten();
         served.map(|s| s.app.clone()).collect()
     }
 
@@ -143,7 +188,7 @@ impl Catalog {
     /// Whether giving `service` to someone gives them anything: whether it has
     /// a method that is not an owner's or another service's.
     pub fn is_given(&self, service: &str) -> bool {
-        let served = self.0.get(service).into_iter().flatten();
+        let served = self.services.get(service).into_iter().flatten();
         let mut methods = served.flat_map(|s| s.methods);
         methods.any(|m| !matches!(m.kind, MethodKind::Owner | MethodKind::Service))
     }
@@ -155,7 +200,7 @@ impl Catalog {
             access::SETUP.to_owned(),
             vec![served(setup::APP, access::PUB_SETUP)],
         )]);
-        for (name, served) in &self.0 {
+        for (name, served) in &self.services {
             if running.contains(name) {
                 serving.insert(name.clone(), served.clone());
             }
@@ -164,11 +209,12 @@ impl Catalog {
     }
 
     /// What the client setup calls others with may use: the household's log,
-    /// [`FORGET`] at every service, and whatever else names setup. It is the
-    /// same whichever services the home runs, so setup need not pair again for
-    /// each it adds.
+    /// [`FORGET`] at every service, whatever else names setup, and the program
+    /// that runs services where the files are, in a home that has one. It is
+    /// the same whichever services the home runs, so setup need not pair again
+    /// for each it adds.
     pub fn for_setup(&self) -> Scope {
-        let mut services = self.0.clone();
+        let mut services = self.services.clone();
         for served in services.values_mut() {
             let forgets: Vec<Served> = served
                 .iter()
@@ -178,6 +224,10 @@ impl Catalog {
             served.extend(forgets);
         }
         services.insert(log::APP.to_owned(), vec![served(log::APP, log::METHODS)]);
+        if !self.there.is_empty() {
+            let program = vec![served(files::APP, access::FILES)];
+            services.insert(files::APP.to_owned(), program);
+        }
         grants::service(access::SETUP, &services)
     }
 }
@@ -192,7 +242,8 @@ const FORGETS: &[Method] = &[Method {
 /// These services, whatever they are.
 impl From<Services> for Catalog {
     fn from(services: Services) -> Catalog {
-        Catalog(services)
+        let there = BTreeSet::new();
+        Catalog { services, there }
     }
 }
 
@@ -247,7 +298,7 @@ mod tests {
 
         let catalog = Catalog::new([build.to_owned()]);
         let mut served: BTreeMap<&str, &[Method]> = catalog
-            .0
+            .services
             .values()
             .flatten()
             .map(|s| (s.app.as_str(), s.methods))
@@ -374,7 +425,7 @@ mod tests {
     #[test]
     fn the_builder_asks_pub_and_the_bridge() {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
-        let scope = grants::service(access::BUILDER, &catalog.0);
+        let scope = grants::service(access::BUILDER, &catalog.services);
         assert!(scope.allows(methods::APP, methods::OFFER));
         assert!(scope.allows(tinker::APP, kuri_pub::told::TOLD));
         assert!(!scope.allows(tinker::APP, tinker::SAY));
@@ -433,25 +484,43 @@ mod tests {
     /// changes nothing of what they hold.
     #[test]
     fn setup_calls_what_names_it_and_no_more() {
-        let scope = Catalog::new(["pub-build:app:page".to_owned()]).for_setup();
-        assert_eq!(
-            scope.rules().collect::<Vec<_>>(),
-            [
-                "chat/forget",
-                "dot/household.read",
-                "dot/household.write",
-                "pub-build:app:page/forget",
-                "pub-drive/forget",
-                "pub-drive/library_folders",
-                "pub-drive/meets_place",
-                "pub-library/add_library",
-                "pub-library/check",
-                "pub-library/folders",
-                "pub-library/forget",
-                "pub-preview/forget",
-                "pub-tinker/forget",
-                "pub/forget",
-            ]
-        );
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let mut rules = vec![
+            "chat/forget",
+            "dot/household.read",
+            "dot/household.write",
+            "pub-build:app:page/forget",
+            "pub-drive/forget",
+            "pub-drive/library_folders",
+            "pub-drive/meets_place",
+            "pub-library/add_library",
+            "pub-library/check",
+            "pub-library/folders",
+            "pub-library/forget",
+            "pub-preview/forget",
+            "pub-tinker/forget",
+            "pub/forget",
+        ];
+        let scope = catalog.for_setup();
+        assert_eq!(scope.rules().collect::<Vec<_>>(), rules);
+        // Nor the program where the files are, in a home that has none.
+        let with_files = catalog.running_there([PUB.to_owned()]).unwrap();
+        rules.extend(["pub-files/services", "pub-files/start", "pub-files/stop"]);
+        rules.sort_unstable();
+        let scope = with_files.for_setup();
+        assert_eq!(scope.rules().collect::<Vec<_>>(), rules);
+    }
+
+    #[test]
+    fn what_changes_no_files_does_not_run_where_they_are() {
+        let catalog = Catalog::new([]);
+        for service in [LIBRARY, CHAT, "depot", ""] {
+            let refused = catalog.clone().running_there([service.to_owned()]);
+            assert!(refused.is_err(), "{service:?}");
+        }
+        let there = catalog.running_there([PUB, DRIVE].map(str::to_owned));
+        let there = there.unwrap();
+        assert_eq!(there.there().collect::<Vec<_>>(), [DRIVE, PUB]);
+        assert!(there.is_there(PUB) && !there.is_there(LIBRARY));
     }
 }

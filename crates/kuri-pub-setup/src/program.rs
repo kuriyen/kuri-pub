@@ -20,7 +20,6 @@ use std::sync::Arc;
 use kuri_link::NodeKey;
 use tokio::sync::watch;
 
-use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::gateway::Socket;
 use crate::link::{self, Services};
@@ -40,7 +39,7 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<(), S
     };
     let (backend, client) = (key("backend.key")?, key("client.key")?);
 
-    let catalog = Catalog::new(config.apps);
+    let catalog = config.catalog()?;
     let gateway = Socket::of(&config.gateway);
     let services = Services::new(client, gateway.clone(), catalog.clone()).await?;
     let start = || {

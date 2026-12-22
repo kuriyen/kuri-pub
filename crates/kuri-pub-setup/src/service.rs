@@ -28,7 +28,8 @@ use kuri_pub::methods::Empty;
 use kuri_pub::setup::{
     self, AddAgentArgs, AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs, DeviceItem,
     GiveArgs, Household, Issued, Made, Pages, PairArgs, PersonArgs, PersonItem, ServiceArgs,
-    ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TicketArgs, TicketItem, WaitingItem,
+    ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TicketArgs, TicketItem, To,
+    WaitingItem,
 };
 use kuri_pub::{Code, Fault, access};
 use serde::Serialize;
@@ -367,26 +368,47 @@ impl Setup {
             persons: persons.collect(),
             services: services
                 .into_iter()
-                .map(|service| ServiceItem {
-                    runs: runs.contains(&service),
-                    given: self.catalog.is_given(&service),
-                    service,
+                .map(|service| {
+                    let added = runs.contains(&service);
+                    let there = view.there.get(&service).filter(|_| added);
+                    ServiceItem {
+                        added,
+                        runs: added && there.is_none_or(|stood| stood.runs),
+                        given: self.catalog.is_given(&service),
+                        why: there.and_then(|stood| stood.why.clone()),
+                        service,
+                    }
                 })
                 .collect(),
             pages: self.pages.clone(),
-            waiting: view
-                .owed
-                .iter()
-                .map(|(forget, why)| WaitingItem {
-                    number: forget.number,
-                    service: forget.service.clone(),
-                    person: forget.person.clone(),
-                    why: why.clone(),
-                })
-                .collect(),
+            waiting: waiting(view),
             trouble: view.trouble.clone(),
         }
     }
+}
+
+/// What the changes that are not done wait for.
+fn waiting(view: &View) -> Vec<WaitingItem> {
+    let forgets = view.owed.iter().map(|(forget, why)| WaitingItem {
+        number: forget.number,
+        service: forget.service.clone(),
+        to: To::Forget,
+        person: Some(forget.person.clone()),
+        why: why.clone(),
+    });
+    let there = view.there.iter().filter_map(|(service, stood)| {
+        Some(WaitingItem {
+            number: stood.owed?,
+            service: service.clone(),
+            to: match view.home.services.contains(service) {
+                true => To::Start,
+                false => To::Stop,
+            },
+            person: None,
+            why: stood.why.clone(),
+        })
+    });
+    forgets.chain(there).collect()
 }
 
 /// The refusal of a device the household does not hold as what it says.

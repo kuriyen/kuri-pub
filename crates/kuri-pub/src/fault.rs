@@ -90,13 +90,16 @@ pub enum Code {
     MinorOwner,
     /// From `pub-setup`: an agent is an adult's.
     MinorAgent,
+    /// From `pub-setup`: a service could not start where it runs, and was not
+    /// added. The detail is what it said.
+    NotStarted,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 29] = [
+pub const CODES: [Code; 30] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -126,6 +129,7 @@ pub const CODES: [Code; 29] = [
     Code::LastOwner,
     Code::MinorOwner,
     Code::MinorAgent,
+    Code::NotStarted,
 ];
 
 impl Code {
@@ -161,6 +165,7 @@ impl Code {
             Code::LastOwner => "last_owner",
             Code::MinorOwner => "minor_owner",
             Code::MinorAgent => "minor_agent",
+            Code::NotStarted => "not_started",
             Code::Unknown(code) => code,
         }
     }

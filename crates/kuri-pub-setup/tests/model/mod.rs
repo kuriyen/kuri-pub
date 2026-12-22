@@ -1,4 +1,5 @@
-//! Models of the home's gateway and of a disk.
+//! Models of the home's gateway, of the program that runs services where the
+//! files are, and of a disk.
 
 // Each test uses a part of it.
 #![allow(dead_code)]
@@ -7,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kuri_link::{NodeKey, Pairing, PeerAddr, PeerSet};
+use kuri_pub::files::Standing;
+use kuri_pub::{Code, Fault};
 use kuri_pub_setup::household::{Device, Role};
 use tokio::time::Instant;
 
@@ -37,6 +40,9 @@ pub struct Gateway {
     removed: BTreeSet<String>,
     phones: BTreeMap<String, Phone>,
     tickets: BTreeMap<String, Ticket>,
+    back_ends: BTreeSet<String>,
+    /// By app, the back end that holds it.
+    apps: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -47,7 +53,8 @@ struct Phone {
 
 #[derive(Debug)]
 struct Ticket {
-    pairs: Device,
+    /// What it pairs; nothing for a back end's.
+    pairs: Option<Device>,
     until: Instant,
     by: Option<String>,
 }
@@ -110,7 +117,9 @@ impl Gateway {
         let Some(ticket) = self.tickets.get_mut(name).filter(live) else {
             return false;
         };
-        let device = ticket.pairs.clone();
+        let Some(device) = ticket.pairs.clone() else {
+            return false;
+        };
         let another_kind = self.phones.get(key).is_some_and(|phone| {
             let was = &phone.device;
             was.role != device.role || (was.role == Role::Agent && *was != device)
@@ -123,6 +132,37 @@ impl Gateway {
         let scope = BTreeSet::new();
         self.phones.insert(key.to_owned(), Phone { device, scope });
         true
+    }
+
+    /// The back end `key` redeems the ticket `name`; whether it could.
+    pub fn redeem_back_end(&mut self, name: &str, key: &str, now: Instant) -> bool {
+        let live = |t: &&mut Ticket| t.pairs.is_none() && t.by.is_none() && now < t.until;
+        let Some(ticket) = self.tickets.get_mut(name).filter(live) else {
+            return false;
+        };
+        ticket.by = Some(key.to_owned());
+        self.back_ends.insert(key.to_owned());
+        true
+    }
+
+    /// The back end `key` comes to serve `app`; whether it does. The first
+    /// one that did holds it until it is unpaired.
+    pub fn serve(&mut self, key: &str, app: &str) -> bool {
+        if !self.back_ends.contains(key) {
+            return false;
+        }
+        let held = self.apps.entry(app.to_owned());
+        held.or_insert_with(|| key.to_owned()) == key
+    }
+
+    /// What is paired to serve apps.
+    pub fn back_ends(&self) -> &BTreeSet<String> {
+        &self.back_ends
+    }
+
+    /// The back end that holds `app`.
+    pub fn holds(&self, app: &str) -> Option<&str> {
+        self.apps.get(app).map(String::as_str)
     }
 
     /// Its answer to a command.
@@ -145,7 +185,11 @@ impl Gateway {
                 ok()
             }
             ["status"] => {
-                let mut status = format!("gateway model\nphones ({}):\n", self.phones.len());
+                let mut status = format!("gateway model\napps ({}):\n", self.apps.len());
+                for (app, by) in &self.apps {
+                    status += &format!("  {app} served by {by}\n");
+                }
+                status += &format!("phones ({}):\n", self.phones.len());
                 for (key, phone) in &self.phones {
                     let scope: Vec<&str> = phone.scope.iter().map(String::as_str).collect();
                     let may = match scope.as_slice() {
@@ -154,8 +198,13 @@ impl Gateway {
                     };
                     status += &format!("  {key} {}, may use {may}\n", what(&phone.device));
                 }
-                Ok(status + "back ends (0):\n")
+                status += &format!("back ends ({}):\n", self.back_ends.len());
+                for key in &self.back_ends {
+                    status += &format!("  {key}\n");
+                }
+                Ok(status)
             }
+            ["pair", "back-end"] => Ok(self.ticket(None)),
             [
                 "pair",
                 "phone",
@@ -206,10 +255,13 @@ impl Gateway {
                 self.tickets.remove(*name);
                 ok()
             }
-            ["unpair", key] => match self.phones.remove(*key) {
-                Some(_) => ok(),
-                None => Err(format!("no phone or back end is paired with the key {key}")),
-            },
+            ["unpair", key] => {
+                if self.phones.remove(*key).is_none() && !self.back_ends.remove(*key) {
+                    return Err(format!("no phone or back end is paired with the key {key}"));
+                }
+                self.apps.retain(|_, by| self.back_ends.contains(by));
+                ok()
+            }
             ["scope", key, rest @ ..] => {
                 let Some(phone) = self.phones.get_mut(*key) else {
                     return Err(format!("no phone is paired with the key {key}"));
@@ -237,18 +289,21 @@ impl Gateway {
         if self.held {
             return Err("held until setup has brought the household up to date".into());
         }
-        let id = NodeKey::from_bytes(&[200; 32]).public();
-        let ticket = Pairing::new(PeerSet::new()).issue(PeerAddr::new(id), LIFE);
-        let pairs = Device {
+        Ok(self.ticket(Some(Device {
             person: person.to_owned(),
             role,
             agent,
-        };
+        })))
+    }
+
+    fn ticket(&mut self, pairs: Option<Device>) -> String {
+        let id = NodeKey::from_bytes(&[200; 32]).public();
+        let ticket = Pairing::new(PeerSet::new()).issue(PeerAddr::new(id), LIFE);
         let until = Instant::now() + LIFE;
         let by = None;
         self.tickets
             .insert(ticket.id(), Ticket { pairs, until, by });
-        Ok(format!("{ticket}\n"))
+        format!("{ticket}\n")
     }
 
     fn set(&mut self, number: u64, words: &[&str]) -> Result<(), String> {
@@ -291,6 +346,120 @@ fn what(device: &Device) -> String {
         (_, Some(name)) => format!("{person}'s agent {name}"),
         (Role::App, None) => format!("{person}'s app"),
         (role, None) => format!("{person}'s {role} at {}", origin(role)),
+    }
+}
+
+/// The program that runs services where the files are, as `kuri-pub-files`
+/// does.
+#[derive(Debug, Default)]
+pub struct Program {
+    services: BTreeMap<String, Runs>,
+    keys: u8,
+}
+
+/// A service it can run.
+#[derive(Debug)]
+struct Runs {
+    /// What it serves.
+    app: String,
+    /// Its key, while it is paired.
+    key: Option<String>,
+    /// The key it is said to have instead, if that is no true one.
+    says: Option<String>,
+    /// Why it cannot start, if it cannot.
+    cannot: Option<String>,
+    /// Why it ends as soon as it has paired, if it does.
+    ends: Option<String>,
+    said: Vec<String>,
+}
+
+impl Program {
+    /// One that can run `services`, each with the app it serves.
+    pub fn of<'a>(services: impl IntoIterator<Item = (&'a str, &'a str)>) -> Program {
+        let services = services.into_iter().map(|(name, app)| {
+            let runs = Runs {
+                app: app.to_owned(),
+                key: None,
+                says: None,
+                cannot: None,
+                ends: None,
+                said: Vec::new(),
+            };
+            (name.to_owned(), runs)
+        });
+        Program {
+            services: services.collect(),
+            keys: 100,
+        }
+    }
+
+    /// From now on `service` cannot start, or can.
+    pub fn cannot(&mut self, service: &str, why: Option<&str>) {
+        self.services.get_mut(service).unwrap().cannot = why.map(str::to_owned);
+    }
+
+    /// From now on `service` ends as soon as it runs, or does not.
+    pub fn ends(&mut self, service: &str, why: Option<&str>) {
+        self.services.get_mut(service).unwrap().ends = why.map(str::to_owned);
+    }
+
+    /// From now on `service` is said to have `key`, or the one it has.
+    pub fn says(&mut self, service: &str, key: Option<&str>) {
+        self.services.get_mut(service).unwrap().says = key.map(str::to_owned);
+    }
+
+    fn standing(name: &str, runs: &Runs) -> Standing {
+        Standing {
+            service: name.to_owned(),
+            paired: runs.key.is_some(),
+            key: (runs.key.as_ref()).map(|key| runs.says.as_ref().unwrap_or(key).clone()),
+            up: runs.key.is_some() && runs.ends.is_none(),
+            said: runs.said.iter().chain(&runs.ends).cloned().collect(),
+        }
+    }
+
+    pub fn services(&self) -> Vec<Standing> {
+        let services = self.services.iter();
+        services
+            .map(|(name, runs)| Program::standing(name, runs))
+            .collect()
+    }
+
+    fn named(&mut self, service: &str) -> Result<&mut Runs, Fault> {
+        let runs = self.services.get_mut(service);
+        runs.ok_or_else(|| Fault::new(Code::NotFound, "no such service"))
+    }
+
+    /// Starts `service` with the ticket called `ticket`, which it redeems at
+    /// `gateway`.
+    pub fn start(
+        &mut self,
+        gateway: &mut Gateway,
+        service: &str,
+        ticket: &str,
+    ) -> Result<Standing, Fault> {
+        self.keys += 1;
+        let key = NodeKey::from_bytes(&[self.keys; 32]).public().to_string();
+        let runs = self.named(service)?;
+        if runs.key.is_some() {
+            return Err(Fault::new(Code::Conflict, "it has a pairing"));
+        }
+        runs.said.clear();
+        if let Some(why) = &runs.cannot {
+            runs.said.push(why.clone());
+        } else if gateway.redeem_back_end(ticket, &key, Instant::now()) {
+            gateway.serve(&key, &runs.app);
+            runs.key = Some(key);
+        } else {
+            runs.said.push("the gateway refused the ticket".into());
+        }
+        Ok(Program::standing(service, runs))
+    }
+
+    pub fn stop(&mut self, service: &str) -> Result<Standing, Fault> {
+        let runs = self.named(service)?;
+        runs.key = None;
+        Ok(Program::standing(service, runs))
     }
 }
 

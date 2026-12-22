@@ -7,7 +7,7 @@ use kuri_pub::setup::{
     AgentItem, Apps, DeviceArgs, DeviceItem, GIVE, GiveArgs, HOUSEHOLD, Household, Issued,
     LOOK_TICKET, Made, PAIR, Pages, PairArgs, PersonArgs, PersonItem, REMOVE_AGENT, REMOVE_PERSON,
     REMOVE_SERVICE, Role, SET_DISPLAY, SET_MINOR, SET_OWNER, ServiceArgs, ServiceItem,
-    SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK, TicketArgs, TicketItem, UNPAIR,
+    SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK, TicketArgs, TicketItem, To, UNPAIR,
     WITHDRAW, WaitingItem,
 };
 use kuri_pub::{Code, access, methods};
@@ -122,9 +122,9 @@ fn persons() -> Vec<PersonItem> {
     ]
 }
 
-/// The services a home can run. Of `runs` each runs, and the assistant is for
-/// owners alone.
-fn services(runs: &[&str]) -> Vec<ServiceItem> {
+/// The services a home can run. Those in `added` it has, and they run. The
+/// assistant is for owners alone.
+fn services(added: &[&str]) -> Vec<ServiceItem> {
     let all = [
         "builder",
         "chat",
@@ -136,8 +136,10 @@ fn services(runs: &[&str]) -> Vec<ServiceItem> {
     ];
     let item = |service: &str| ServiceItem {
         service: service.into(),
-        runs: runs.contains(&service),
+        added: added.contains(&service),
+        runs: added.contains(&service),
         given: service != "tinker",
+        why: None,
     };
     all.map(item).to_vec()
 }
@@ -151,20 +153,36 @@ fn pages() -> Pages {
     }
 }
 
-/// A home where the library, which cy had, has yet to forget them.
+/// A home where the library, which cy had, has yet to forget them, and where
+/// the drive was added since and ends as soon as it is started.
 fn home() -> Household {
+    let why = "/srv/drive: no such folder\nit ended: exit status: 1; again in 8 s";
+    let mut services = services(&["builder", "drive", "library", "previewer", "pub", "tinker"]);
+    let drive = services.iter_mut().find(|item| item.service == "drive");
+    let drive = drive.expect("the home has it");
+    (drive.runs, drive.why) = (false, Some(why.into()));
     Household {
         number: 27,
         done: 24,
         persons: persons(),
-        services: services(&["builder", "drive", "library", "previewer", "pub", "tinker"]),
+        services,
         pages: pages(),
-        waiting: vec![WaitingItem {
-            number: 25,
-            service: "library".into(),
-            person: "cy".into(),
-            why: Some("no answer: nothing in 30 seconds".into()),
-        }],
+        waiting: vec![
+            WaitingItem {
+                number: 25,
+                service: "library".into(),
+                to: To::Forget,
+                person: Some("cy".into()),
+                why: Some("no answer: nothing in 30 seconds".into()),
+            },
+            WaitingItem {
+                number: 26,
+                service: "drive".into(),
+                to: To::Start,
+                person: None,
+                why: Some(why.into()),
+            },
+        ],
         trouble: None,
     }
 }
@@ -206,6 +224,10 @@ fn make(f: &mut Folder) {
         *folder::at(devices, "role") = Value::Text("board".into());
     });
     assert_eq!(read.persons[0].devices[0].role, Role::Other);
+    let read = f.later("household.reply.to", &home(), |v| {
+        *folder::at(folder::at(v, "waiting"), "to") = Value::Text("rest".into());
+    });
+    assert_eq!(read.waiting[0].to, To::Other);
 
     changes(f);
     tickets(f);
@@ -242,6 +264,10 @@ fn make(f: &mut Folder) {
             (
                 Code::MinorAgent,
                 "cy cannot be a minor and have agents: an agent is an adult's",
+            ),
+            (
+                Code::NotStarted,
+                "/srv/pub/mods: the folder it is to be in is not there\nit ended: exit status: 1",
             ),
         ],
         None,
@@ -309,8 +335,8 @@ fn changes(f: &mut Folder) {
         (SET_DISPLAY, false),
         (ADD_AGENT, false),
         (REMOVE_AGENT, false),
-        (ADD_SERVICE, false),
-        (REMOVE_SERVICE, false),
+        (ADD_SERVICE, true),
+        (REMOVE_SERVICE, true),
         (GIVE, false),
         (TAKE_BACK, true),
         (WITHDRAW, false),
@@ -319,7 +345,7 @@ fn changes(f: &mut Folder) {
         let made = |done| Made { number: 28, done };
         f.reply(method, "", &made(true));
         // Every one of these may be. These take a service from someone, which
-        // that service has to forget.
+        // that service has to forget, or start or stop one.
         if waits {
             f.reply(method, "waits", &made(false));
         }

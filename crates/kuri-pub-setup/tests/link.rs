@@ -12,8 +12,11 @@ use kuri_link::{
     AppError, BoxFuture, Caller, Gateway, Node, NodeKey, PairedAs, Pairing, PeerAddr, PeerSet,
     Person, Registration, Relays, Scope, Service, Value, from_value, to_value,
 };
+use kuri_pub::Code;
+use kuri_pub::files::{self, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub_setup::catalog::Catalog;
+use kuri_pub_setup::files::{Files, Missed};
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::Socket;
 use kuri_pub_setup::household::Change;
@@ -83,7 +86,14 @@ impl Home {
     }
 
     async fn setup(&self) -> Services {
+        self.setup_with(&[]).await
+    }
+
+    /// One of a home where `there` runs where the files are.
+    async fn setup_with(&self, there: &[&str]) -> Services {
         let catalog = Catalog::new(["one", "two"].map(|name| format!("pub-build:app:{name}")));
+        let there = there.iter().map(|service| (*service).to_owned());
+        let catalog = catalog.running_there(there).unwrap();
         let key = NodeKey::from_bytes(&[7; 32]);
         let gateway = Socket::of(self.dir.path());
         Services::new(key, gateway, catalog).await.unwrap()
@@ -181,6 +191,54 @@ impl Service for Forgetting {
             assert_eq!(method, FORGET);
             self.asked.lock().unwrap().push(from_value(args)?);
             Ok(Value::Null)
+        })
+    }
+}
+
+/// The program that runs services where the files are, with one of them. It
+/// notes the tickets it was given.
+#[derive(Clone, Default)]
+struct Programs(Arc<Mutex<(Option<String>, Vec<String>)>>);
+
+impl Service for Programs {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            setups(&caller)?;
+            let mut state = self.0.lock().unwrap();
+            let (key, tickets) = &mut *state;
+            match method.as_str() {
+                files::SERVICES => {}
+                files::START => {
+                    let StartArgs { service, ticket } = from_value(args)?;
+                    if service != "depot" {
+                        return Err(AppError::Failed(format!("not_found: {service}")));
+                    }
+                    tickets.push(ticket);
+                    *key = Some("its key".into());
+                }
+                files::STOP => {
+                    let StopArgs { service } = from_value(args)?;
+                    assert_eq!(service, "depot");
+                    *key = None;
+                }
+                _ => return Err(AppError::NoSuchMethod(method)),
+            }
+            let depot = Standing {
+                service: "depot".into(),
+                paired: key.is_some(),
+                key: key.clone(),
+                up: key.is_some(),
+                said: Vec::new(),
+            };
+            match method.as_str() {
+                files::SERVICES => to_value(&vec![depot]),
+                _ => to_value(&depot),
+            }
         })
     }
 }
@@ -288,6 +346,51 @@ async fn a_service_that_did_not_forget_is_not_said_to_have() {
             let refused = setup.forget(app, &bo()).await.unwrap_err();
             assert!(refused.contains(why), "{app}: {refused}");
         }
+    })
+    .await;
+}
+
+/// Setup starts and stops what runs where the files are, and tells a refusal
+/// from an answer that did not come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_is_started_where_the_files_are() {
+    within(async {
+        let home = Home::new().await;
+        let programs = Programs::default();
+        let there = home.serves(files::APP, programs.clone()).await;
+        // A home where none does gives setup no way to that program.
+        let services = home.setup().await.services().await;
+        assert!(matches!(services, Err(Missed::Refused(_))), "{services:?}");
+
+        let setup = home.setup_with(&["pub"]).await;
+        let up = |standing: &Standing| (standing.paired, standing.key.is_some(), standing.up);
+        let services = setup.services().await.unwrap();
+        assert_eq!(
+            services.iter().map(up).collect::<Vec<_>>(),
+            [(false, false, false)]
+        );
+
+        let ticket = home.gateway.pairing().issue(home.node.bound_addr(), MINUTE);
+        assert_eq!(
+            up(&setup.start("depot", &ticket).await.unwrap()),
+            (true, true, true)
+        );
+        assert_eq!(programs.0.lock().unwrap().1, [ticket.to_string()]);
+        match setup.start("music", &ticket).await {
+            Err(Missed::Refused(fault)) => assert_eq!(fault.code, Code::NotFound),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            up(&setup.stop("depot").await.unwrap()),
+            (false, false, false)
+        );
+
+        there.shutdown().await;
+        let services = setup.services().await;
+        assert!(
+            matches!(services, Err(Missed::Unanswered(_))),
+            "{services:?}"
+        );
     })
     .await;
 }

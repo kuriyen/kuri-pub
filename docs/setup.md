@@ -196,9 +196,9 @@ Applying it, in this order:
    the page into the depot's store, from the release it was shipped with.
    The file-side program does this too, as the depot's own user; the store
    is not yet locked by a running depot.
-4. Through the program's pairing, as setup, the installer asks the
-   file-side program to start the depot, with a second ticket of its
-   own.
+4. The installer has setup add the service `pub`, which its CONFIG says runs
+   on the file server. Setup asks the file-side program to start the depot,
+   with a ticket of its own, and answers once it runs or cannot.
 5. The follower is paired, for exactly the methods it calls, and fills
    the page's channels from the depot. So the page is there before anyone
    opens it.
@@ -545,13 +545,13 @@ The crate `kuri-pub-setup` is setup as a program, `kuri-pub-setup CONFIG`.
 It runs on the gateway's machine, as the gateway's user, since it reaches
 the gateway through the control socket in the gateway's own directory.
 CONFIG is a TOML file: that directory, one for setup's own files, the apps
-the builder may change, and the addresses of the pages (the crate's
-`config` module describes each key). Who lives in the home, and what each
-may use, is never in it.
+the builder may change, the services that run where the files are, and the
+addresses of the pages (the crate's `config` module describes each key). Who
+lives in the home, and what each may use, is never in it.
 
 It is two nodes, each with its own key: a back end behind the gateway that
-serves `pub-setup`, and a client, the service `setup`, that calls kuri-dot
-and the services. It has the gateway issue the ticket of each itself, at
+serves `pub-setup`, and a client, the service `setup`, that calls kuri-dot,
+the services and the file-side program. It has the gateway issue the ticket of each itself, at
 every start, so no one ever carries one to it.
 
 ### How it keeps everyone in step
@@ -589,12 +589,50 @@ every start, so no one ever carries one to it.
 - **Nothing is shown as done before setup has it on disk.**
 
 What setup keeps is one file: the household up to some change, which
-services have yet to forget whom, and how far the gateway has been brought.
+services have yet to forget whom, how far the gateway has been brought, and
+the tickets and keys of the services it has started.
 It is written whole beside the one before, brought to the disk, and then
 takes its name, so a crash at any point leaves one of the two. It is no
 one's only copy. If it is lost, setup reads the log from its start and asks
 for each `forget` once more, and a service that has answered one answers it
 again without doing anything.
+
+### Starting what runs where the files are
+
+CONFIG's `files` names the services that the file-side program runs in this
+home, `pub` for the depot. Setup starts and stops those through it
+(`files.md`), and pairs them. Every other service is started by hand, and in
+a home without that program all are.
+
+**What is to run follows from the log, and what runs from the program.**
+Setup asks it how its services stand, does the one next thing that brings
+them to what the log says, and asks again. When all stand so, it looks once
+a minute. So it does not matter where setup, that machine or the gateway
+stopped: there is nothing else to go on from.
+
+- **Added, then started.** `add_service` goes into the log before the service
+  is started.
+  - What an owner asked for while that machine is off has to be kept, and the
+    log is where the household is kept.
+  - Started first, a service would run after a crash with nothing to say that
+    anyone asked for it, and nothing would stop it.
+  - So one that cannot start is in the log for a moment. While the owner
+    waits for the answer, setup takes it out again and refuses with
+    `not_started`, in the service's own words. That it cannot start is what
+    the program says, and not that the program did not answer.
+- **Started** is: the gateway issues a back end's ticket, setup keeps its name,
+  and calls `start` with it. The service counts as running once `services`
+  says that it is paired and up, and the gateway knows its key.
+- **Removed** is: the devices are narrowed, the key is unpaired at the
+  gateway, and only then `stop` is called, since the key goes with it.
+- **A ticket's name is kept before the ticket is given away.** If the answer
+  to `start` is lost, and the service too, only the gateway can still say
+  which key redeemed it. That key would hold the service's app for ever.
+- **That machine is off**: the change waits, `household` says for what, and
+  everything else goes on.
+- **Only a service's own key is unpaired.** The program says which that is,
+  and whoever has its machine could name another. So one that serves
+  something else at the gateway stays.
 
 ### Its methods
 
@@ -609,7 +647,7 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 |---|---|---|
 | `apps` | none | which apps the calling device may use; a read method |
 | `look_ticket` | none | a ticket for a preview of the caller's own, and the link that opens the page with it; a member method |
-| `household` | none | everyone, with their devices, their agents, their tickets and what they were given; the services, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
+| `household` | none | everyone, with their devices, their agents, their tickets and what they were given; the services, which the home has, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
 | `set_minor` | `{person, minor}` | says whether they are under age |
@@ -617,7 +655,7 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 | `set_display` | `{name, display?}` | says what a person or an agent is called; nothing, and their name is |
 | `add_agent` | `{person, agent}` | gives an adult an agent of their own, which talks in chat as itself |
 | `remove_agent` | `{agent}` | removes it, and unpairs its programs |
-| `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it |
+| `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it; one that runs where the files are is started or stopped |
 | `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back; one that owners alone use is not given |
 | `pair` | `{person, role, agent?, origin?}` | a ticket for one device, and for a page the link that opens it |
 | `withdraw` | `{ticket}` | a ticket not yet redeemed can no longer be |
@@ -649,13 +687,15 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 - **What a change answers** is `{number, done}`, as soon as it is done, or
   a few seconds after the log holds it if it is not done by then. That is
   no failure: `household` says which service it waits for, and why.
+  `add_service` may take up to a minute, as the service is started first.
 - **A refusal** is `<code>: <detail>`. kuri-dot's own are passed on, as
   `name_used`, `no_change`, `last_owner`, `minor_owner` and `minor_agent`.
   Setup adds `not_owner`; `gateway`, when the gateway refused or could not be
   asked, and nothing was changed; `unanswered`, when the log did not
   answer, and the change may have been made or not; and `storage`, as
   kuri-dot does, when this request changed nothing, because the log could
-  not be read or its disk failed. Asking again is safe after any of them.
+  not be read or its disk failed; and `not_started`, when a service could
+  not start and was not added. Asking again is safe after any of them.
 - **An agent** is paired with the role `agent` and a name of its own, for
   the person it acts for. What it may use follows from what that person was
   given, as a device's does. There are two kinds:
@@ -698,6 +738,8 @@ for an owner who has lost every device.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.
+- **The file-side program**, in a home that has one, its three methods for the
+  service `setup` alone. Setup's own pairing has them in no other home.
 - **The gateway** must let setup say what a device may use before it is
   given the household again, and pair agents: Kuri Link 0.8.0 or later.
 
@@ -748,8 +790,9 @@ ask pair '{"person": "ana", "role": "setup"}'
 ask household
 ```
 
-Setup says who may use what of a service, and does not start it yet: the
-README says how each is run and paired. The bridge's own configuration names
+Setup says who may use what of a service, and starts it only if CONFIG names
+it in `files` and `kuri-pub-files` is paired (`files.md`, "Setting it up"). The
+README says how each is run and paired by hand. The bridge's own configuration names
 no person (`tinker.md`, "Running it"): each owner links their assistant on
 the setup page. Two of its keys are easily missed: without `answered_at`, the
 site where people answer, no page has a button that opens it, and `agent` is
@@ -777,14 +820,13 @@ Choosing one asks only what that service must know, then setup:
 
 1. **Starts it.**
    - For the library and the tools, a container on the install machine.
-   - For the drive, setup asks the file-side program to start it, through
-     the program's pairing. Setup is the only service allowed to call the
-     program's methods.
+   - For the depot and the drive, setup asks the file-side program to start
+     it ("Starting what runs where the files are", above). Setup is the only
+     service allowed to call the program's methods.
 2. **Pairs it**, with a ticket setup has the gateway issue there and then.
-   On the file server, setup hands the ticket to the file-side program
-   through the same pairing. Each service is its own node, so removing one
-   unpairs only it. No ticket is copied by hand, and none is kept for
-   later.
+   On the file server, setup hands the ticket to the file-side program in
+   the same call. Each service is its own node, so removing one unpairs only
+   it. No ticket is copied by hand, and none is kept for later.
 3. **Gives it its folders.** Each service gets only the folders the owner
    picked, and read-only where it only reads.
    - The library gets the books share, mounted read-only.
@@ -808,7 +850,7 @@ after the library knows the library's folders before it answers anyone. The
 drive keeps what it is told, so one that starts again by itself, as after a
 power failure, keeps them out too.
 
-Removing a service stops it, unpairs it, and narrows the devices back. It
+Removing a service narrows the devices back, unpairs it, and stops it. It
 leaves the files it served where they are.
 
 ## The library

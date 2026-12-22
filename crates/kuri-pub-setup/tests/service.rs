@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::{AppError, Caller, NodeKey, Origin, Service, Ticket, Value, from_value, to_value};
-use kuri_pub::setup::{self, Household, Issued, Made, Pages};
+use kuri_pub::files::Standing;
+use kuri_pub::setup::{self, Household, Issued, Made, Pages, ServiceItem, To};
 use kuri_pub::{Fault, access};
 use kuri_pub_setup::catalog::Catalog;
+use kuri_pub_setup::files::{Files, Missed};
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::household::{Change, Role};
@@ -27,7 +29,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use dot::Dot;
-use model::Gateway;
+use model::{Gateway, Program};
 
 /// How the log answers a write.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +69,14 @@ struct Inner {
     silent_app: Option<&'static str>,
     /// Which app was asked to forget whom.
     forget: Vec<String>,
+    /// The services that run where the files are, and the program there.
+    there: &'static [&'static str],
+    program: Program,
+    /// Whether that machine is off.
+    off: bool,
+    /// Whether the next service it starts is lost again, and the answer with
+    /// it.
+    loses: bool,
 }
 
 impl World {
@@ -131,6 +141,45 @@ impl Forgetful for World {
     }
 }
 
+/// What that program was asked is among what the gateway was, since their
+/// order matters.
+impl Files for World {
+    async fn services(&self) -> Result<Vec<Standing>, Missed> {
+        Ok(self.there()?.program.services())
+    }
+
+    async fn start(&self, service: &str, ticket: &Ticket) -> Result<Standing, Missed> {
+        let mut world = self.there()?;
+        world.asked.push(format!("start {service}"));
+        let Inner {
+            program, gateway, ..
+        } = &mut *world;
+        let started = program.start(gateway, service, &ticket.id());
+        if std::mem::take(&mut world.loses) {
+            let _ = world.program.stop(service);
+            return Err(Missed::Unanswered("it was lost".into()));
+        }
+        started.map_err(Missed::Refused)
+    }
+
+    async fn stop(&self, service: &str) -> Result<Standing, Missed> {
+        let mut world = self.there()?;
+        world.asked.push(format!("stop {service}"));
+        world.program.stop(service).map_err(Missed::Refused)
+    }
+}
+
+impl World {
+    /// The world, if the machine that has the files is on.
+    fn there(&self) -> Result<MutexGuard<'_, Inner>, Missed> {
+        let world = self.lock();
+        match world.off {
+            true => Err(Missed::Unanswered("the machine is off".into())),
+            false => Ok(world),
+        }
+    }
+}
+
 /// Setup at work, and the world it works in.
 struct Home {
     world: World,
@@ -172,8 +221,23 @@ impl Home {
 
     /// The same, which shows previews at `preview`.
     async fn with(preview: Vec<String>) -> Home {
+        Home::of(World::default(), preview).await
+    }
+
+    /// The same, where setup has pub started where the files are.
+    async fn with_files() -> Home {
+        let world = World::default();
+        {
+            let mut world = world.lock();
+            world.there = &["pub"];
+            world.program = Program::of([("depot", "pub"), ("drive", "pub-drive")]);
+        }
+        Home::of(world, Vec::new()).await
+    }
+
+    async fn of(world: World, preview: Vec<String>) -> Home {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::start(World::default(), dir, &["pub-build:app:kuri-pub"], preview);
+        let home = Home::start(world, dir, &["pub-build:app:kuri-pub"], preview);
         let ana = json!({"person": "ana", "minor": false, "owner": true});
         let made = home
             .setup
@@ -191,7 +255,9 @@ impl Home {
     /// A setup in `world` that knows what `dir` holds. Its builder may change
     /// `builds`.
     fn start(world: World, dir: tempfile::TempDir, builds: &[&str], preview: Vec<String>) -> Home {
+        let there = world.lock().there.iter().map(|name| name.to_string());
         let catalog = Catalog::new(builds.iter().map(|app| app.to_string()));
+        let catalog = catalog.running_there(there).unwrap();
         let store = Store::new(Directory::at(dir.path()));
         let (runner, handle) = Runner::new(
             world.clone(),
@@ -312,6 +378,20 @@ impl Home {
 
     async fn household(&self) -> Household {
         self.ana(setup::HOUSEHOLD, json!({})).await.unwrap()
+    }
+
+    /// What an owner is shown of `service`.
+    async fn service(&self, service: &str) -> ServiceItem {
+        let services = self.household().await.services;
+        let item = services.into_iter().find(|item| item.service == service);
+        item.unwrap()
+    }
+
+    /// The key of the service that runs where the files are as `called`.
+    fn key(&self, called: &str) -> Option<String> {
+        let services = self.world.lock().program.services();
+        let stands = services.into_iter().find(|s| s.service == called);
+        stands.unwrap().key
     }
 
     fn newest(&self) -> u64 {
@@ -1111,8 +1191,8 @@ async fn one_who_cannot_be_forgotten_keeps_no_one_else_waiting() {
     }
     tokio::time::sleep(Duration::from_secs(300)).await;
     let waiting = home.household().await.waiting;
-    let waiting: Vec<&str> = waiting.iter().map(|w| w.person.as_str()).collect();
-    assert_eq!(waiting, ["bo"]);
+    let waiting: Vec<Option<&str>> = waiting.iter().map(|w| w.person.as_deref()).collect();
+    assert_eq!(waiting, [Some("bo")]);
     home.world.lock().stuck = None;
     tokio::time::sleep(Duration::from_secs(300)).await;
     let household = home.household().await;
@@ -1166,7 +1246,7 @@ async fn an_owner_is_shown_the_household() {
     assert!(bo.tickets.is_empty());
     assert_eq!((&bo.devices[0].device, bo.devices[0].paired), (&key, true));
     assert_eq!((household.number, household.done), (6, 6));
-    let runs = household.services.iter().filter(|s| s.runs);
+    let runs = household.services.iter().filter(|s| s.added && s.runs);
     assert_eq!(
         runs.map(|s| s.service.as_str()).collect::<Vec<_>>(),
         ["drive"]
@@ -1196,13 +1276,336 @@ async fn a_change_that_waits_says_for_what() {
     let [waits] = household.waiting.as_slice() else {
         panic!("{household:?}");
     };
-    let what = (waits.service.as_str(), waits.person.as_str(), waits.number);
-    assert_eq!(what, ("drive", "bo", made.number));
+    let what = (waits.service.as_str(), waits.person.as_deref());
+    assert_eq!(what, ("drive", Some("bo")));
+    assert_eq!((waits.to, waits.number), (To::Forget, made.number));
     assert_eq!(waits.why.as_deref(), Some("it does not hear"));
     home.world.lock().deaf = false;
     tokio::time::sleep(Duration::from_secs(90)).await;
     let household = home.household().await;
     assert!(household.waiting.is_empty() && household.done == made.number);
+}
+
+/// An owner adds pub, and it runs where the files are, behind the gateway.
+/// Removed, it is unpaired there before it is stopped, or its key would be
+/// lost with it. So it can be added again.
+#[tokio::test(start_paused = true)]
+async fn a_service_is_started_where_the_files_are() {
+    let home = Home::with_files().await;
+    let service = json!({"service": "pub"});
+    let mut keys = BTreeSet::new();
+    for _ in 0..2 {
+        assert!(!home.service("pub").await.added);
+        home.make(setup::ADD_SERVICE, service.clone()).await;
+        let runs = home.service("pub").await;
+        assert!(runs.added && runs.runs && runs.why.is_none());
+        let key = home.key("depot").expect("it is paired");
+        assert_eq!(
+            home.world.lock().gateway.holds("pub"),
+            Some(key.as_str()),
+            "it can be reached"
+        );
+
+        home.world.lock().asked.clear();
+        home.make(setup::REMOVE_SERVICE, service.clone()).await;
+        let asked = home.world.lock().asked.clone();
+        let when = |line: &str| asked.iter().position(|asked| asked == line);
+        let (unpaired, stopped) = (when(&format!("unpair {key}")), when("stop depot"));
+        assert!(unpaired.is_some() && unpaired < stopped, "{asked:?}");
+        assert_eq!(home.key("depot"), None);
+        assert!(home.world.lock().gateway.back_ends().is_empty());
+        let gone = home.service("pub").await;
+        assert!(!gone.added && !gone.runs && gone.why.is_none());
+        assert!(keys.insert(key), "each pairing has a key of its own");
+    }
+    // The drive runs there too, and is started by hand in this home.
+    home.make(setup::ADD_SERVICE, json!({"service": "drive"}))
+        .await;
+    assert!(home.service("drive").await.runs && home.key("depot").is_none());
+}
+
+/// The owner is told why, in the service's words, and there is nothing left
+/// of it: no service in the log, and no ticket anyone could redeem.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_cannot_start_is_not_added() {
+    let home = Home::with_files().await;
+    let service = json!({"service": "pub"});
+    let why = "/srv/pub/mods: no such folder";
+    home.world.lock().program.cannot("depot", Some(why));
+    let before = Instant::now();
+    let refused = home.ana::<Made>(setup::ADD_SERVICE, service.clone()).await;
+    assert_eq!(refused.unwrap_err(), format!("not_started: {why}"));
+    assert!(before.elapsed() < Duration::from_secs(5));
+    home.settled().await;
+    let household = home.household().await;
+    assert_eq!(household.done, household.number);
+    assert!(household.waiting.is_empty() && !home.service("pub").await.added);
+    let withdrawn = home.asked("withdraw ");
+    assert_eq!((withdrawn.len(), home.asked("start ").len()), (1, 1));
+
+    // It is not asked for by anyone any more, and not tried again.
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(home.asked("start ").len(), 1);
+    home.world.lock().program.cannot("depot", None);
+    home.make(setup::ADD_SERVICE, service).await;
+    assert!(home.service("pub").await.runs);
+}
+
+/// A machine that is off keeps the change waiting, and nothing else: not even
+/// whoever asks for the next change, who would wait for it to be done.
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_is_off_is_waited_for() {
+    let home = Home::with_files().await;
+    home.make(setup::ADD_SERVICE, json!({"service": "drive"}))
+        .await;
+    home.world.lock().off = true;
+    let start = Instant::now();
+    let service = json!({"service": "pub"});
+    let made: Made = home.ana(setup::ADD_SERVICE, service).await.unwrap();
+    assert!(!made.done);
+    let household = home.household().await;
+    let [waits] = household.waiting.as_slice() else {
+        panic!("{household:?}");
+    };
+    assert_eq!((waits.service.as_str(), waits.to), ("pub", To::Start));
+    assert_eq!((waits.number, &waits.person), (made.number, &None));
+    assert!(waits.why.as_deref().unwrap().contains("the machine is off"));
+    let pub_ = home.service("pub").await;
+    assert!(pub_.added && !pub_.runs && pub_.why == waits.why);
+
+    for (method, args) in [
+        (setup::ADD_PERSON, json!({"person": "bo"})),
+        (setup::GIVE, json!({"person": "bo", "service": "drive"})),
+    ] {
+        let made: Made = home.ana(method, args).await.unwrap();
+        assert!(!made.done, "not before what is older");
+    }
+    let phone = json!({"person": "bo", "role": "app"});
+    let issued: Issued = home.ana(setup::PAIR, phone).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let phone = home.redeem(&issued.ticket, 1);
+    home.settled().await;
+    let may_use = home.world.lock().gateway.may_use(&phone).clone();
+    assert!(may_use.contains("pub-drive/list"));
+
+    // It is on again, however long that took.
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    home.world.lock().off = false;
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    let household = home.household().await;
+    assert!(household.waiting.is_empty() && household.done == household.number);
+    assert!(home.service("pub").await.runs);
+}
+
+/// One that pairs and then ends is started again and again by the program
+/// there. The owner is not kept for ever, and is shown what it says.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_does_not_stay_up_is_not_said_to_run() {
+    let home = Home::with_files().await;
+    let why = "the store cannot be read";
+    home.world.lock().program.ends("depot", Some(why));
+    let start = Instant::now();
+    let service = json!({"service": "pub"});
+    let made: Made = home.ana(setup::ADD_SERVICE, service).await.unwrap();
+    assert!(!made.done && start.elapsed() < Duration::from_secs(70));
+    let item = home.service("pub").await;
+    assert_eq!((item.added, item.runs), (true, false));
+    assert_eq!(item.why.as_deref(), Some(why));
+    assert_eq!(home.asked("start ").len(), 1, "it is paired");
+    home.world.lock().program.ends("depot", None);
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(home.service("pub").await.runs);
+    assert_eq!(home.household().await.done, made.number);
+
+    // Long after, with no change to wait for it.
+    home.world.lock().program.ends("depot", Some(why));
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    let item = home.service("pub").await;
+    assert_eq!((item.runs, item.why.as_deref()), (false, Some(why)));
+    let household = home.household().await;
+    assert!(household.waiting.is_empty() && household.done == household.number);
+}
+
+/// A pairing that is gone on either side is made anew, and the old key goes.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_lost_its_pairing_is_paired_again() {
+    let home = Home::with_files().await;
+    home.make(setup::ADD_SERVICE, json!({"service": "pub"}))
+        .await;
+    let first = home.key("depot").unwrap();
+    // That machine was set up afresh, say.
+    home.world.lock().program.stop("depot").unwrap();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    let second = home.key("depot").unwrap();
+    assert_ne!(first, second);
+    let only = |key: &str| {
+        let world = home.world.lock();
+        *world.gateway.back_ends() == [key.to_owned()].into()
+            && world.gateway.holds("pub") == Some(key)
+    };
+    assert!(only(&second));
+    // Or someone unpaired it at the gateway.
+    let unpair = format!("unpair {second}");
+    home.world.lock().gateway.answer(&unpair).unwrap();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    let third = home.key("depot").unwrap();
+    assert!(only(&third) && third != second);
+    assert!(home.service("pub").await.runs);
+}
+
+/// If the answer to a start is lost, and what was started too, the gateway
+/// alone can say which key it had. Left there, that would hold pub for ever.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_was_lost_as_it_started_leaves_nothing() {
+    let home = Home::with_files().await;
+    home.world.lock().loses = true;
+    let service = json!({"service": "pub"});
+    let made: Made = home.ana(setup::ADD_SERVICE, service).await.unwrap();
+    assert!(made.done, "it was tried again while ana waited");
+    let key = home.key("depot").unwrap();
+    let world = home.world.lock();
+    assert_eq!(*world.gateway.back_ends(), [key.clone()].into());
+    assert_eq!(world.gateway.holds("pub"), Some(key.as_str()));
+}
+
+/// The name of a ticket is on disk before the ticket is given away, or setup
+/// would not know of it after a crash.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_started_that_could_not_be_kept() {
+    let home = Home::with_files().await;
+    let kept = home.dir.path().with_extension("away");
+    std::fs::rename(home.dir.path(), &kept).unwrap();
+    let service = json!({"service": "pub"});
+    let made: Made = home.ana(setup::ADD_SERVICE, service).await.unwrap();
+    assert!(!made.done && home.asked("start ").is_empty());
+    assert!(home.household().await.trouble.unwrap().contains("on disk"));
+    std::fs::rename(&kept, home.dir.path()).unwrap();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    let household = home.household().await;
+    assert_eq!((household.done, household.trouble), (made.number, None));
+    assert!(home.service("pub").await.runs);
+}
+
+/// What someone runs through that program by hand, and no owner added, is not
+/// setup's to stop.
+#[tokio::test(start_paused = true)]
+async fn what_no_one_added_is_left_alone() {
+    let home = Home::with_files().await;
+    {
+        let mut world = home.world.lock();
+        let ticket = world.gateway.answer("pair back-end").unwrap();
+        let ticket = ticket.trim().parse::<Ticket>().unwrap().id();
+        let Inner {
+            program, gateway, ..
+        } = &mut *world;
+        assert!(program.start(gateway, "depot", &ticket).unwrap().paired);
+    }
+    let key = home.key("depot");
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(key.is_some() && home.key("depot") == key);
+    // Added, it is what runs already.
+    home.make(setup::ADD_SERVICE, json!({"service": "pub"}))
+        .await;
+    assert_eq!(home.key("depot"), key);
+    assert!(home.service("pub").await.runs && home.asked("start ").is_empty());
+}
+
+/// Which key a service has, the program there says. It cannot have another
+/// service of the home's unpaired by that, nor anyone's phone.
+#[tokio::test(start_paused = true)]
+async fn that_program_has_no_one_else_unpaired() {
+    let home = Home::with_files().await;
+    let service = json!({"service": "pub"});
+    home.make(setup::ADD_SERVICE, service.clone()).await;
+    let phone = home.paired("ana", "app", 1).await;
+    // Chat, which someone paired by hand.
+    let chat = NodeKey::from_bytes(&[50; 32]).public().to_string();
+    {
+        let mut world = home.world.lock();
+        let ticket = world.gateway.answer("pair back-end").unwrap();
+        let ticket = ticket.trim().parse::<Ticket>().unwrap().id();
+        assert!(
+            world
+                .gateway
+                .redeem_back_end(&ticket, &chat, Instant::now())
+        );
+        assert!(world.gateway.serve(&chat, "chat"));
+    }
+    let first = home.key("depot").unwrap();
+    home.world.lock().program.says("depot", Some(&phone));
+    home.make(setup::REMOVE_SERVICE, service.clone()).await;
+    assert_eq!(home.asked("unpair "), [format!("unpair {first}")]);
+
+    home.world.lock().program.says("depot", None);
+    home.make(setup::ADD_SERVICE, service.clone()).await;
+    let second = home.key("depot").unwrap();
+    home.world.lock().program.says("depot", Some(&chat));
+    let made: Made = home.ana(setup::REMOVE_SERVICE, service).await.unwrap();
+    assert!(!made.done);
+    let household = home.household().await;
+    let [waits] = household.waiting.as_slice() else {
+        panic!("{household:?}");
+    };
+    assert_eq!((waits.to, waits.number), (To::Stop, made.number));
+    assert!(waits.why.as_deref().unwrap().contains("serves chat"));
+    let unpaired = [first, second].map(|key| format!("unpair {key}"));
+    assert_eq!(home.asked("unpair "), unpaired);
+    let world = home.world.lock();
+    assert!(world.gateway.back_ends().contains(&chat));
+    assert!(world.gateway.devices().contains_key(&phone));
+}
+
+/// Another back end that serves pub, started by hand before setup did that,
+/// keeps the app at the gateway. The new one is not said to run.
+#[tokio::test(start_paused = true)]
+async fn a_service_someone_runs_by_hand_is_in_the_way() {
+    let home = Home::with_files().await;
+    let by_hand = NodeKey::from_bytes(&[50; 32]).public().to_string();
+    {
+        let mut world = home.world.lock();
+        let ticket = world.gateway.answer("pair back-end").unwrap();
+        let ticket = ticket.trim().parse::<Ticket>().unwrap().id();
+        assert!(
+            world
+                .gateway
+                .redeem_back_end(&ticket, &by_hand, Instant::now())
+        );
+        assert!(world.gateway.serve(&by_hand, "pub"));
+    }
+    let service = json!({"service": "pub"});
+    let made: Made = home.ana(setup::ADD_SERVICE, service).await.unwrap();
+    assert!(!made.done);
+    let item = home.service("pub").await;
+    assert!(!item.runs && item.why.unwrap().contains(&by_hand));
+    assert!(
+        home.asked("unpair ").is_empty(),
+        "it is not setup's to stop"
+    );
+    let unpair = format!("unpair {by_hand}");
+    {
+        let mut world = home.world.lock();
+        world.gateway.answer(&unpair).unwrap();
+        let key = world.program.services()[0].key.clone().unwrap();
+        assert!(world.gateway.serve(&key, "pub"), "it tries again by itself");
+    }
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(home.service("pub").await.runs);
+}
+
+/// A home without that program has its services started by hand, as before.
+#[tokio::test(start_paused = true)]
+async fn a_home_without_that_program_asks_nothing_of_it() {
+    let home = Home::new().await;
+    home.world.lock().program = Program::of([("depot", "pub")]);
+    home.make(setup::ADD_SERVICE, json!({"service": "pub"}))
+        .await;
+    assert!(home.service("pub").await.runs);
+    home.make(setup::REMOVE_SERVICE, json!({"service": "pub"}))
+        .await;
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    for line in ["pair back-end", "start ", "stop "] {
+        assert!(home.asked(line).is_empty(), "{line}");
+    }
 }
 
 /// The claims are of the moment a request was made. What the household says

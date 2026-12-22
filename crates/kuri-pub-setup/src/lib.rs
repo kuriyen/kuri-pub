@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod config;
+pub mod files;
 pub mod forgets;
 pub mod gateway;
 pub mod grants;

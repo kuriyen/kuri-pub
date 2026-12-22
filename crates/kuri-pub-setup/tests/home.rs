@@ -405,7 +405,8 @@ async fn a_household() {
     assert_eq!(bo.told().await, BTreeSet::new());
     let household = ana.household().await;
     let waits = &household.waiting[0];
-    assert_eq!((waits.number, waits.person.as_str()), (made.number, "bo"));
+    assert_eq!(waits.number, made.number);
+    assert_eq!(waits.person.as_deref(), Some("bo"));
     assert!(waits.why.as_ref().unwrap().contains("the disk is full"));
     // Given back meanwhile, it is not had before the drive has forgotten bo.
     let made: Made = ana.ask(setup::GIVE, drive_is.clone()).await;

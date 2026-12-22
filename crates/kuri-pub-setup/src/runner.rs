@@ -1,5 +1,6 @@
 //! What setup does for as long as it runs: it follows the household's log,
-//! brings the gateway to it, and has services forget whom they lost.
+//! brings the gateway to it, has services forget whom they lost, and has those
+//! that run where the files are started and stopped ([`crate::files`]).
 //!
 //! One task does all of it ([`Runner::run`]), so changes are made one after
 //! another, in the log's order. What owners ask for reaches it through a
@@ -36,12 +37,18 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
+use crate::files::Files;
 use crate::forgets::Forget;
 use crate::gateway::{self, Control, Phones, Stands, TICKET_LIFE};
 use crate::grants::asks_for_previews;
 use crate::household::{Change, Device, Home, Role};
 use crate::log::{Entry, Log, LogError, MOVED};
-use crate::state::{Disk, Kept, ReadError, Store};
+use crate::state::{Disk, Kept, NotTaken, ReadError, Store};
+
+mod there;
+
+pub use there::Stood;
+use there::There;
 
 /// How often the gateway is asked where it stands, which is how setup learns
 /// that it has started again.
@@ -131,6 +138,9 @@ pub struct View {
     /// What services have yet to forget, each with why it has not, if it
     /// was asked.
     pub owed: Vec<(Forget, Option<String>)>,
+    /// How those services stand that run where the files are, of those the
+    /// household has and those that have yet to stop.
+    pub there: BTreeMap<String, Stood>,
     /// What keeps setup from going on.
     pub trouble: Option<String>,
 }
@@ -226,11 +236,26 @@ impl Handle {
     }
 
     /// Waits until change `number` is done, for `wait` at most; whether it
-    /// is.
+    /// is. Not while it waits for something that has just failed: that is
+    /// tried again, and may take as long as a machine is off.
     pub async fn done(&self, number: u64, wait: Duration) -> bool {
         let mut view = self.view.clone();
-        let done = view.wait_for(|view| view.done >= number);
-        matches!(tokio::time::timeout(wait, done).await, Ok(Ok(_)))
+        let over = view.wait_for(|view| view.done >= number || view.waits(number));
+        let over = tokio::time::timeout(wait, over).await;
+        matches!(over, Ok(Ok(view)) if view.done >= number)
+    }
+}
+
+impl View {
+    /// Whether change `number` waits for what an earlier one does, or for a
+    /// service to start or stop, that was tried and failed. What was in the way
+    /// before that change was taken in may not be since.
+    fn waits(&self, number: u64) -> bool {
+        let mut forgets = self.owed.iter();
+        let mut there = self.there.values();
+        self.number >= number
+            && (forgets.any(|(forget, why)| why.is_some() && forget.number < number)
+                || there.any(|s| s.why.is_some() && s.owed.is_some_and(|n| n <= number)))
     }
 }
 
@@ -332,6 +357,7 @@ pub struct Runner<L, G, S, D> {
     /// By device that asked for one, the ticket to look that it was given
     /// last. A ticket is a secret, and is kept nowhere else.
     looks: BTreeMap<String, Look>,
+    there: There,
     troubles: Troubles,
     requests: mpsc::Receiver<Request>,
     view: watch::Sender<Arc<View>>,
@@ -342,7 +368,7 @@ impl<L, G, S, D> Runner<L, G, S, D>
 where
     L: Log + Send + Sync,
     G: Control + Send + Sync,
-    S: Forgetful,
+    S: Forgetful + Files,
     D: Disk + Send + Sync + 'static,
 {
     /// Setup as `store` has it, for a home whose services are `catalog`'s.
@@ -355,17 +381,21 @@ where
     ) -> Result<(Self, Handle), ReadError> {
         let kept = store.read()?;
         let saved = kept.is_some();
-        let kept = kept.unwrap_or_default();
+        let mut kept = kept.unwrap_or_default();
         let (requests_in, requests) = mpsc::channel(16);
         let (view, view_out) = watch::channel(Arc::default());
         let now = Instant::now();
+        let done = kept.done();
+        // One that is started by hand from now on is no longer setup's to
+        // wait for.
+        kept.files.only(|service| catalog.is_there(service));
         let mut runner = Runner {
             log,
             gateway,
             services: Arc::new(services),
             catalog,
             store,
-            done: kept.done(),
+            done,
             kept,
             saved,
             at_end: false,
@@ -377,6 +407,7 @@ where
             asked: BTreeMap::new(),
             asking: JoinSet::new(),
             looks: BTreeMap::new(),
+            there: There::new(),
             troubles: Troubles::default(),
             requests,
             view,
@@ -399,6 +430,7 @@ where
                 Some(answer) = self.asking.join_next(), if !self.asking.is_empty() => {
                     self.heard(answer);
                 }
+                Some(came) = self.there.heard() => self.heard_there(came).await,
                 request = self.requests.recv() => match request {
                     Some(request) => self.serve(request).await,
                     None => return,
@@ -423,7 +455,9 @@ where
         }
         self.save().await;
         self.ask();
+        self.ask_there();
         self.show();
+        self.answer_those_who_added();
     }
 
     /// When there is something to do without anyone asking.
@@ -433,7 +467,8 @@ where
             let resting = self.asked.values().filter(|asked| !asked.busy);
             wake = resting.map(|asked| asked.again.at).fold(wake, Instant::min);
         }
-        wake
+        let there = self.there.wake(self.can_ask_there());
+        there.map_or(wake, |there| wake.min(there))
     }
 
     /// Takes in what the log has after the last change taken in, and says
@@ -479,13 +514,24 @@ where
                 )));
             }
             for entry in page.entries {
-                self.kept
-                    .take(entry.number, &entry.change)
+                self.take(entry.number, &entry.change)
                     .map_err(|e| LogError::Unreadable(e.to_string()))?;
-                self.saved = false;
                 taken.push(entry);
             }
         }
+    }
+
+    /// Takes in `change`, the one with `number`.
+    fn take(&mut self, number: u64, change: &Change) -> Result<(), NotTaken> {
+        self.kept.take(number, change)?;
+        self.saved = false;
+        if let Change::AddService { service } | Change::RemoveService { service } = change
+            && self.catalog.is_there(service)
+        {
+            self.kept.files.changed(service, number);
+            self.there.changed(service);
+        }
+        Ok(())
     }
 
     /// Asks the gateway where it stands.
@@ -704,6 +750,7 @@ where
             done: self.done,
             astray: self.astray.clone(),
             owed: owed.collect(),
+            there: self.stood(),
             trouble: (!troubles.is_empty()).then(|| troubles.join("; ")),
         };
         self.view.send_if_modified(|shown| {
@@ -725,7 +772,17 @@ where
             Err(e) => Err(e),
             Ok(()) => match request.wanted {
                 Wanted::Change(change) => {
+                    let starts = match &change {
+                        Change::AddService { service } => Some(service.clone()),
+                        _ => None,
+                    };
                     let made = self.change(by, change).await;
+                    let starts = starts.filter(|service| self.catalog.is_there(service));
+                    if let (Some(service), Ok(number)) = (starts, &made) {
+                        // Answered once it runs, or cannot.
+                        self.there.hold(service, *number, request.answer);
+                        return;
+                    }
                     made.map(|number| (number, None))
                 }
                 Wanted::Pair { device, origin } => {
@@ -1054,11 +1111,8 @@ where
             let after = self.kept.number();
             taken.clear();
             let e = match self.log.write(after, change).await {
-                Ok(number) => match self.kept.take(number, change) {
-                    Ok(()) => {
-                        self.saved = false;
-                        return Ok(number);
-                    }
+                Ok(number) => match self.take(number, change) {
+                    Ok(()) => return Ok(number),
                     Err(e) => LogError::Unreadable(e.to_string()),
                 },
                 Err(LogError::Refused(fault)) if !in_doubt(&fault) => return Err(fault),

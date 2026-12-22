@@ -17,13 +17,16 @@ use std::time::Duration;
 use kuri_link::{
     CallError, Client, FaultCode, Node, NodeKey, PeerAddr, Registration, Relays, Ticket, Value,
 };
+use kuri_pub::files::{SERVICES, START, STOP, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::{FORGET, ForgetArgs};
-use kuri_pub::{Code, Fault, access, setup};
+use kuri_pub::methods::Empty;
+use kuri_pub::{Code, Fault, access, files, setup};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
+use crate::files::{Files, Missed as MissedThere};
 use crate::forgets::Forget;
 use crate::gateway::{Command, Control, Socket};
 use crate::household::Change;
@@ -37,6 +40,12 @@ const LOG_WAIT: Duration = Duration::from_secs(10);
 /// the builder does until a candidate it is handing over is, is asked again,
 /// and answers once it has.
 const FORGET_WAIT: Duration = Duration::from_secs(30);
+/// The longest the program where the files are may take to say how its services
+/// stand, to start one, which it gives half a minute to pair and ten seconds to
+/// end if it did not, and to stop one.
+const SERVICES_WAIT: Duration = Duration::from_secs(10);
+const START_WAIT: Duration = Duration::from_secs(50);
+const STOP_WAIT: Duration = Duration::from_secs(20);
 /// How long pairing may take.
 const PAIR_WAIT: Duration = Duration::from_secs(10);
 /// How long setup goes on with one pairing while calls are not answered,
@@ -234,6 +243,37 @@ impl Forgetful for Services {
         // Whatever it answers with, it has answered that it did.
         let answer: Result<Value, Missed> = self.call(app, FORGET, &args, FORGET_WAIT).await;
         answer.map(drop).map_err(|e| e.to_string())
+    }
+}
+
+impl From<Missed> for MissedThere {
+    fn from(missed: Missed) -> MissedThere {
+        match missed {
+            Missed::Unanswered(why) => MissedThere::Unanswered(why),
+            Missed::Refused(fault) => MissedThere::Refused(fault),
+            unreadable @ Missed::Unreadable(_) => MissedThere::Unanswered(unreadable.to_string()),
+        }
+    }
+}
+
+impl Files for Services {
+    async fn services(&self) -> Result<Vec<Standing>, MissedThere> {
+        let asked = self.call(files::APP, SERVICES, &Empty {}, SERVICES_WAIT);
+        Ok(asked.await?)
+    }
+
+    async fn start(&self, service: &str, ticket: &Ticket) -> Result<Standing, MissedThere> {
+        let args = StartArgs {
+            service: service.to_owned(),
+            ticket: ticket.to_string(),
+        };
+        Ok(self.call(files::APP, START, &args, START_WAIT).await?)
+    }
+
+    async fn stop(&self, service: &str) -> Result<Standing, MissedThere> {
+        let service = service.to_owned();
+        let args = StopArgs { service };
+        Ok(self.call(files::APP, STOP, &args, STOP_WAIT).await?)
     }
 }
 
