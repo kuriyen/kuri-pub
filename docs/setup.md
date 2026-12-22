@@ -542,7 +542,9 @@ Added from the services page, then set up on its own page.
 4. **Ratings.** The library page lists the series with no age rating, and
    the owner rates them there, through an owner method. Each rating is
    written through Kavita's API. Until a series is rated, minors do not
-   see it. No one needs Kavita's own pages.
+   see it, unless its files say "Rating Pending": Kavita counts that as the
+   lowest rating there is, so the page lists such a series too. No one needs
+   Kavita's own pages.
 5. **Who reads.** The owners, and whoever an owner gives the library to on
    the household page. That grant is the gateway's scope, set by setup:
    a device not given the library never reaches it.
@@ -556,13 +558,10 @@ limit. When a person's claims or the owner's rules differ from that, the
 library changes the user before it answers. This is how a minor made an
 adult, or a library closed to minors, takes effect.
 
-This replaces what is set up by hand today:
-- `library.toml`'s `[readers]`;
-- the `admin` file;
-- the `[disk]` mount;
-- Kavita's own admin pages.
-
-The bridge keeps its state as it does now; its owner methods write it.
+What is left to do by hand, until setup does it: run Kavita, and start the
+library with its config, whose `[disk]` says where the books share is for
+Kavita, for the library and on the file server. The rest is in the library's
+own state, and its owner and service methods write it (`library.md`).
 
 ## The drive
 
@@ -700,10 +699,8 @@ to nothing else.
 | `kuri-link-gateway pair phone --person NAME` | household page: add a person, pair a device with a role |
 | `pair phone` with no `--app`, every app | refused; a role's methods |
 | `pair back-end`, the ticket copied to the back end's state | setup pairs each service it adds |
-| the library's `admin` file, `persons` by hand | library page, step 1; `persons` stays the bridge's |
-| `library.toml` `[readers]` | library page, step 3 |
-| a Kavita user made for any paired person | only for a household person the library was given to |
-| Kavita installed, its admin, libraries and ratings | library page, steps 1 to 4 |
+| Kavita installed | library page, step 1 |
+| the library's config: its `state`, `kavita` and `[disk]` | setup starts it with its folders and Kavita's address |
 | the drive's config: its `state` and `keep_out` | the file-side program works them out |
 | its `roots`, and its user | first install, in the file-side program's configuration |
 | its `library` | setup tells it |
