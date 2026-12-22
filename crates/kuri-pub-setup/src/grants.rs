@@ -1,0 +1,226 @@
+//! What a paired device, or a service's client, may use.
+//!
+//! The gateway knows app and method names and nothing of what they are for.
+//! Setup works out the names from the device's role, its person and the
+//! services the home runs, and gives the gateway a [`Scope`]. It does so
+//! afresh at every change, from the household as it then is, so a scope is
+//! never adjusted from what it was before and no old grant is left in it.
+//!
+//! See `docs/setup.md`, "What a device may use".
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kuri_link::{Role, Scope};
+use kuri_pub::access::{Method, MethodKind};
+
+/// An app a service answers, and its methods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Served {
+    /// The Kuri Link app's name.
+    pub app: String,
+    /// Its methods, each sorted by what it is for.
+    pub methods: &'static [Method],
+}
+
+/// The services a home runs, by name, each with the apps it answers: one for
+/// most, one for each app it may change for the builder.
+pub type Services = BTreeMap<String, Vec<Served>>;
+
+/// What the household says of a device's person, as far as it matters here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holder {
+    /// Whether they are an owner.
+    pub owner: bool,
+    /// The services given to them by name.
+    pub given: BTreeSet<String>,
+}
+
+/// What a device with `role`, paired for `holder`, may use of `services`.
+/// Without a person the household holds, `None`, it is nothing.
+pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope {
+    let Some(holder) = holder else {
+        return Scope::none();
+    };
+    scope(
+        services
+            .iter()
+            .filter(|(name, _)| holder.owner || holder.given.contains(*name)),
+        |method| may(role, holder.owner, method.kind),
+    )
+}
+
+/// What the client a service calls others with may use: every method that
+/// names it, of whatever kind.
+pub fn service(name: &str, services: &Services) -> Scope {
+    scope(services.iter(), |method| method.serves(name))
+}
+
+/// Whether a device with `role`, of an owner or not, may call a method of
+/// `kind` of a service its person has.
+fn may(role: Role, owner: bool, kind: MethodKind) -> bool {
+    match (role, kind) {
+        (_, MethodKind::Service) => false,
+        (Role::App, MethodKind::Read | MethodKind::Member) => true,
+        (Role::App, MethodKind::Owner) => owner,
+        (Role::Setup, MethodKind::Read | MethodKind::Owner) => owner,
+        (Role::Setup, MethodKind::Member) => false,
+        // The builder rewrites the page, so no owner's method is in it.
+        (Role::Page, MethodKind::Read | MethodKind::Member) => true,
+        (Role::Page, MethodKind::Owner) => false,
+        (Role::Preview, MethodKind::Read) => true,
+        (Role::Preview, MethodKind::Member | MethodKind::Owner) => false,
+    }
+}
+
+/// The methods of `services` that `allowed` picks, each named: a method a
+/// service adds later is in no scope until this is worked out again.
+fn scope<'a>(
+    services: impl Iterator<Item = (&'a String, &'a Vec<Served>)>,
+    allowed: impl Fn(&Method) -> bool,
+) -> Scope {
+    let rules: Vec<String> = services
+        .flat_map(|(_, served)| served)
+        .flat_map(|served| {
+            let methods = served.methods.iter().filter(|m| allowed(m));
+            methods.map(|m| format!("{}/{}", served.app, m.name))
+        })
+        // An app no rule can name is left out alone: refusing the whole
+        // would lock an owner out of the page that could remove it.
+        .filter(|rule| Scope::only([rule.as_str()]).is_ok())
+        .collect();
+    if rules.is_empty() {
+        return Scope::none();
+    }
+    Scope::only(rules).unwrap_or_else(|_| Scope::none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuri_pub::access;
+
+    fn home() -> Services {
+        let one = |app: &str, methods| {
+            vec![Served {
+                app: app.into(),
+                methods,
+            }]
+        };
+        BTreeMap::from([
+            ("pub".into(), one("pub", access::PUB)),
+            ("library".into(), one("pub-library", access::LIBRARY)),
+            ("drive".into(), one("pub-drive", access::DRIVE)),
+            (
+                "builder".into(),
+                one("pub-build:app:kuri-pub", access::BUILD),
+            ),
+        ])
+    }
+
+    fn holder(owner: bool, given: &[&str]) -> Holder {
+        Holder {
+            owner,
+            given: given.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    const ROLES: [Role; 4] = [Role::App, Role::Setup, Role::Page, Role::Preview];
+
+    /// The design's table, one line for each role: a read, a member's and an
+    /// owner's method, for an owner and for someone given the service.
+    #[test]
+    fn each_role_may_use_what_the_design_says() {
+        let services = home();
+        let (ana, bo) = (holder(true, &[]), holder(false, &["pub", "drive"]));
+        let asks = |role, who: &Holder| {
+            let scope = device(role, Some(who), &services);
+            [
+                scope.allows("pub-drive", "list"),
+                scope.allows("pub-drive", "put"),
+                scope.allows("pub", "set_channel"),
+            ]
+        };
+        assert_eq!(asks(Role::App, &ana), [true, true, true]);
+        assert_eq!(asks(Role::App, &bo), [true, true, false]);
+        assert_eq!(asks(Role::Setup, &ana), [true, false, true]);
+        assert_eq!(asks(Role::Setup, &bo), [false, false, false]);
+        assert_eq!(asks(Role::Page, &ana), [true, true, false]);
+        assert_eq!(asks(Role::Page, &bo), [true, true, false]);
+        assert_eq!(asks(Role::Preview, &ana), [true, false, false]);
+        assert_eq!(asks(Role::Preview, &bo), [true, false, false]);
+    }
+
+    #[test]
+    fn a_service_not_given_is_not_reached() {
+        let services = home();
+        for role in ROLES {
+            let scope = device(role, Some(&holder(false, &["drive"])), &services);
+            assert!(!scope.allows("pub-library", "series"), "{role}");
+        }
+        // Given, and no longer run by the home.
+        let gone = device(Role::App, Some(&holder(false, &["music"])), &services);
+        assert!(gone.is_none());
+    }
+
+    /// Nothing is said as nothing, never as a scope with no rules, which
+    /// would be everything.
+    #[test]
+    fn who_has_nothing_gets_nothing() {
+        let services = home();
+        for role in ROLES {
+            assert!(device(role, None, &services).is_none(), "{role}");
+            assert!(device(role, Some(&holder(false, &[])), &services).is_none());
+            assert!(device(role, Some(&holder(true, &[])), &Services::new()).is_none());
+        }
+    }
+
+    #[test]
+    fn an_app_no_rule_can_name_costs_no_other() {
+        let odd = vec![Served {
+            app: "two words".into(),
+            methods: access::PUB,
+        }];
+        let ana = holder(true, &[]);
+        let alone = BTreeMap::from([("odd".to_owned(), odd.clone())]);
+        assert!(device(Role::App, Some(&ana), &alone).is_none());
+        let mut services = home();
+        services.insert("odd".into(), odd);
+        assert_eq!(
+            device(Role::Setup, Some(&ana), &services),
+            device(Role::Setup, Some(&ana), &home())
+        );
+    }
+
+    /// No page the builder may change, and no preview, holds a method that
+    /// changes who sees what, whoever its person is.
+    #[test]
+    fn a_page_never_holds_an_owners_method() {
+        let services = home();
+        for role in [Role::Page, Role::Preview] {
+            let scope = device(role, Some(&holder(true, &["pub", "builder"])), &services);
+            for served in services.values().flatten() {
+                for method in served
+                    .methods
+                    .iter()
+                    .filter(|m| m.kind == MethodKind::Owner)
+                {
+                    assert!(
+                        !scope.allows(&served.app, method.name),
+                        "{role} {}",
+                        method.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_service_calls_what_names_it() {
+        let services = home();
+        let follower = service(access::FOLLOWER, &services);
+        assert!(follower.allows("pub", "get") && !follower.allows("pub", "put"));
+        assert!(!follower.allows("pub-drive", "list"));
+        assert!(service(access::BUILDER, &services).allows("pub", "publish"));
+        assert!(service("nobody", &services).is_none());
+    }
+}

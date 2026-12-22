@@ -2240,6 +2240,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuri-pub-setup"
+version = "0.0.0"
+dependencies = [
+ "kuri-link",
+ "kuri-pub",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
