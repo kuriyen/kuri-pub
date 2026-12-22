@@ -8,219 +8,104 @@
 //! not exist is; one they may read and not change refuses a change with
 //! [`Code::ReadOnly`], and so does a device that is only for looking.
 //!
+//! Which places there are is the home's owners' to say, and which folders are
+//! the library's is setup's (`places.rs`). Nothing of either is looked at, nor
+//! any argument, before it is known that the caller may ask.
+//!
 //! Every call on the disk runs off the async threads.
 
-use std::collections::BTreeMap;
 use std::io::SeekFrom;
-use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
-use kuri_pub::access::{self, MethodKind};
 use kuri_pub::args::Args;
 use kuri_pub::drive::{
-    self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place as PlaceInfo, PutArgs,
-    PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
+    self, Entry, EntryPage, GetArgs, LibraryFoldersArgs, ListArgs, MeetsPlaceArgs, MoveArgs,
+    PathArgs, Place as PlaceInfo, PutArgs, PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs,
+    TrashPage,
 };
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::OnceCell;
 
 use crate::asker::{self, Asker};
-use crate::config::{Config, Folder, PlaceRule};
-use crate::folders;
-use crate::fs::{self, Place};
+use crate::config::Config;
+use crate::fs;
+use crate::places::{Lease, Open, Places, Right};
 
 /// The size of the chunks a file is sent and taken in.
 pub const CHUNK: usize = 64 * 1024;
 
-/// A person's own folder, opened by the first request that needs it.
-type Own = Arc<OwnCell>;
-
-#[derive(Debug, Default)]
-struct OwnCell {
-    place: OnceCell<Arc<Place>>,
-    /// The folder once opened, checked and cleared, and the lock held while
-    /// that is done. A request waits for the lock before it starts any
-    /// blocking work, and its blocking work holds it to the end, so a
-    /// request dropped midway leaves work that finishes and keeps the place
-    /// here; the next request then takes the place and clears nothing, so
-    /// a folder is cleared once, before any request uses it.
-    opening: Arc<tokio::sync::Mutex<Option<Arc<Place>>>>,
-}
-
-/// A place's folder, opened when the drive started.
-#[derive(Debug)]
-enum Opened {
-    /// One folder, the same for everyone.
-    Shared(Arc<Place>),
-    /// The folder that holds each person's own.
-    PerPerson(Arc<OwnedFd>),
-}
-
-/// The drive, serving the places its config names.
+/// The drive, serving the places its owners made.
 #[derive(Debug)]
 pub struct Drive {
-    config: Config,
-    /// Each place's folder, in the config's order. Opened once, so what was
-    /// checked at the start is what is served.
-    folders: Vec<Opened>,
-    /// The persons' own folders, by place and person: each opened, checked
-    /// and cleared once, by the first request that needs it, while any other
-    /// waits for it. A second clearing could take away an upload the first
-    /// request had just begun.
-    own: Mutex<BTreeMap<(usize, String), Own>>,
+    max_file: u64,
+    places: Arc<Places>,
 }
 
 impl Drive {
-    /// The drive for `config`, its places' folders opened, seen to be apart
-    /// from each other, from the library's and from the drive's own state,
-    /// which must be there, and held for this drive alone.
+    /// The drive for `config`, with the places kept in its state, which is
+    /// held for this drive alone. A place whose folder cannot be served now is
+    /// closed, and the others are served.
     pub fn new(config: Config) -> Result<Drive, String> {
-        let folders = (config.places.iter())
-            .zip(folders::open(&config)?)
-            .map(|(rule, folder)| {
-                // Of one no one may change, nothing is written: it may be
-                // mounted read-only, and be another drive's too.
-                if !rule.is_only_read() {
-                    folders::hold(&folder, "another drive is serving this folder")
-                        .map_err(|e| format!("place {:?}: {e}", rule.name))?;
-                }
-                Ok(match &rule.folder {
-                    Folder::PerPerson(_) => Opened::PerPerson(Arc::new(folder)),
-                    Folder::Shared(_) if rule.is_only_read() => {
-                        Opened::Shared(Arc::new(Place::of(folder)))
-                    }
-                    Folder::Shared(_) => Opened::Shared(Arc::new(
-                        Place::of(folder)
-                            .ready()
-                            .map_err(|e| format!("place {:?}: {e}", rule.name))?,
-                    )),
-                })
-            })
-            .collect::<Result<_, String>>()?;
         Ok(Drive {
-            config,
-            folders,
-            own: Mutex::default(),
+            max_file: config.max_file,
+            places: Arc::new(Places::open(config)?),
         })
     }
 
-    /// The place `name`, for the caller, if they may use `method` in it.
-    async fn place(&self, caller: &Caller, name: &str, method: &str) -> Result<Arc<Place>, Fault> {
-        let asker = Asker::of(caller)?;
-        let not_found = || Fault::new(Code::NotFound, format!("no place {name:?} here"));
-        let (i, rule) = self
-            .config
-            .places
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.name == name)
-            .ok_or_else(not_found)?;
-        if !rule.may_read(&asker) {
-            return Err(not_found());
-        }
-        let person = asker.person().to_owned();
-        let changes = asker::is_change(method);
-        // Only those who may change a place see what was taken from it.
-        if (changes || method == drive::TRASH) && !rule.may_write(&asker) {
-            return Err(Fault::new(
-                Code::ReadOnly,
-                format!("{person} may read {name:?} and not change it"),
-            ));
-        }
-        if changes && !asker.changes() {
-            return Err(Fault::new(
-                Code::ReadOnly,
-                "this device was paired to look and not to change anything",
-            ));
-        }
-        match &self.folders[i] {
-            Opened::Shared(place) => Ok(place.clone()),
-            Opened::PerPerson(parent) => {
-                let cell = self
-                    .own
-                    .lock()
-                    .expect("not poisoned")
-                    .entry((i, person.clone()))
-                    .or_default()
-                    .clone();
-                // One that fails, or is dropped, leaves the cell empty, for
-                // the next to try.
-                let place = cell
-                    .place
-                    .get_or_try_init(|| async {
-                        let mut opened = cell.opening.clone().lock_owned().await;
-                        if let Some(place) = opened.as_ref() {
-                            return Ok(place.clone());
-                        }
-                        let (parent, only_read) = (parent.clone(), rule.is_only_read());
-                        blocking(move || {
-                            let place = Place::own_of(&parent, &person, !only_read)?;
-                            #[cfg(test)]
-                            let _in = tests::Opening::enter();
-                            let place = if only_read { place } else { place.ready()? };
-                            let place = Arc::new(place);
-                            *opened = Some(place.clone());
-                            Ok(place)
-                        })
-                        .await
-                    })
-                    .await?;
-                Ok(place.clone())
-            }
-        }
+    /// What it has to say as it starts: what is wrong with the folders it was
+    /// given, what it waits for, and a line for each place.
+    pub fn says(&self) -> Vec<String> {
+        self.places.says()
+    }
+
+    /// The place `id`, for the caller, if they may use `method` in it.
+    async fn place(&self, caller: &Caller, id: &str, method: &str) -> Result<Lease, Fault> {
+        self.places.lease(&Asker::of(caller)?, id, method).await
     }
 
     /// The places the caller may read.
     pub fn places(&self, caller: &Caller) -> Result<Vec<PlaceInfo>, Fault> {
-        let asker = Asker::of(caller)?;
-        Ok(self
-            .config
-            .places
-            .iter()
-            .filter(|p| p.may_read(&asker))
-            .map(|p: &PlaceRule| PlaceInfo {
-                place: p.name.clone(),
-                name: p.name.clone(),
-                kind: p.kind,
-                write: asker.changes() && p.may_write(&asker),
-                own: matches!(p.folder, Folder::PerPerson(_)),
-            })
-            .collect())
+        self.places.theirs(&Asker::of(caller)?)
     }
 
     /// One page of a folder's entries.
     pub async fn list(&self, caller: &Caller, args: ListArgs) -> Result<EntryPage, Fault> {
         let place = self.place(caller, &args.place, drive::LIST).await?;
         let limit = drive::limit(args.limit);
-        blocking(move || place.list(&args.dir, args.after.as_deref(), limit)).await
+        place
+            .run(move |place| place.list(&args.dir, args.after.as_deref(), limit))
+            .await
     }
 
     /// One entry.
     pub async fn stat(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
         let place = self.place(caller, &args.place, drive::STAT).await?;
-        blocking(move || place.stat(&args.path)).await
+        place.run(move |place| place.stat(&args.path)).await
     }
 
     /// Makes a folder.
     pub async fn mkdir(&self, caller: &Caller, args: PathArgs) -> Result<Entry, Fault> {
         let place = self.place(caller, &args.place, drive::MKDIR).await?;
-        blocking(move || place.mkdir(&args.path)).await
+        place.run(move |place| place.mkdir(&args.path)).await
     }
 
     /// Moves or renames, within a place.
     pub async fn rename(&self, caller: &Caller, args: MoveArgs) -> Result<Entry, Fault> {
         let place = self.place(caller, &args.place, drive::MOVE).await?;
-        blocking(move || place.rename(&args.from, &args.to, &args.tag)).await
+        place
+            .run(move |place| place.rename(&args.from, &args.to, &args.tag))
+            .await
     }
 
     /// Moves to the trash.
     pub async fn remove(&self, caller: &Caller, args: RemoveArgs) -> Result<Removed, Fault> {
         let place = self.place(caller, &args.place, drive::REMOVE).await?;
-        blocking(move || place.remove(&args.path, &args.tag))
+        place
+            .run(move |place| place.remove(&args.path, &args.tag))
             .await
             .map(|trashed| Removed { trashed })
     }
@@ -229,20 +114,24 @@ impl Drive {
     pub async fn trash(&self, caller: &Caller, args: TrashArgs) -> Result<TrashPage, Fault> {
         let place = self.place(caller, &args.place, drive::TRASH).await?;
         let limit = drive::limit(args.limit);
-        blocking(move || place.trash(args.after.as_deref(), limit)).await
+        place
+            .run(move |place| place.trash(args.after.as_deref(), limit))
+            .await
     }
 
     /// Puts back what was removed.
     pub async fn restore(&self, caller: &Caller, args: RestoreArgs) -> Result<Entry, Fault> {
         let place = self.place(caller, &args.place, drive::RESTORE).await?;
-        blocking(move || place.restore(&args.trashed)).await
+        place.run(move |place| place.restore(&args.trashed)).await
     }
 
     /// Opens a file for [`drive::GET`], from `offset`.
     pub async fn get(&self, caller: &Caller, args: GetArgs) -> Result<Get, Fault> {
-        let place = self.place(caller, &args.place, drive::GET).await?;
-        let (file, entry) =
-            blocking(move || place.open_file(&args.path, args.tag.as_deref())).await?;
+        let asker = Asker::of(caller)?;
+        let place = self.places.lease(&asker, &args.place, drive::GET).await?;
+        let ((file, entry), open) = place
+            .start(move |place| place.open_file(&args.path, args.tag.as_deref()))
+            .await?;
         let offset = args.offset.unwrap_or(0);
         if offset > entry.size {
             return Err(Fault::new(
@@ -255,28 +144,82 @@ impl Drive {
             offset,
             size: entry.size,
             tag: entry.tag,
+            right: self.places.right(asker, args.place, drive::GET),
+            _open: open,
         })
     }
 
     /// Starts a [`drive::PUT`]: refused now, before any byte, if it could
     /// never be kept.
     pub async fn put(&self, caller: &Caller, args: PutArgs) -> Result<Put, Fault> {
-        let place = self.place(caller, &args.place, drive::PUT).await?;
-        if args.size > self.config.max_file {
+        let asker = Asker::of(caller)?;
+        let place = self.places.lease(&asker, &args.place, drive::PUT).await?;
+        if args.size > self.max_file {
             return Err(Fault::new(
                 Code::TooLarge,
                 format!(
                     "{} bytes; this drive takes files of at most {}",
-                    args.size, self.config.max_file
+                    args.size, self.max_file
                 ),
             ));
         }
         let size = args.size;
-        let upload =
-            blocking(move || place.begin_put(&args.path, size, args.replace.as_deref())).await?;
-        Ok(Put { upload, size })
+        let (upload, open) = place
+            .start(move |place| place.begin_put(&args.path, size, args.replace.as_deref()))
+            .await?;
+        Ok(Put {
+            upload,
+            size,
+            right: self.places.right(asker, args.place, drive::PUT),
+            _open: open,
+        })
+    }
+
+    /// A method of the home's owners, answered to one alone.
+    async fn owners(&self, caller: &Caller, method: &str, value: Value) -> Answer {
+        asker::owner(caller).map_err(failed)?;
+        let places = &self.places;
+        match method {
+            drive::ALL_PLACES => {
+                let Empty {} = args(value)?;
+                reply(places.all().await)
+            }
+            drive::ROOTS => {
+                let Empty {} = args(value)?;
+                reply(places.roots())
+            }
+            drive::BROWSE => reply(places.browse(args(value)?).await),
+            drive::ADD_PLACE => reply(places.add(args(value)?).await),
+            drive::CHANGE_PLACE => reply(places.change(args(value)?).await),
+            drive::REMOVE_PLACE => reply(places.remove(args(value)?).await),
+            _ => Err(AppError::NoSuchMethod(method.to_owned())),
+        }
+    }
+
+    /// A method of the home's setup, answered to it alone.
+    async fn setups(&self, caller: &Caller, method: &str, value: Value) -> Answer {
+        asker::service(caller, method).map_err(failed)?;
+        let places = &self.places;
+        match method {
+            drive::MEETS_PLACE => {
+                let MeetsPlaceArgs { folder } = args(value)?;
+                reply(places.meets(folder).await)
+            }
+            drive::LIBRARY_FOLDERS => {
+                let LibraryFoldersArgs { folders } = args(value)?;
+                reply(places.tell(folders).await)
+            }
+            FORGET => {
+                let ForgetArgs { person, number } = args(value)?;
+                reply(places.forget(person, number).await)
+            }
+            _ => Err(AppError::NoSuchMethod(method.to_owned())),
+        }
     }
 }
+
+/// What a call is answered.
+type Answer = Result<Value, AppError>;
 
 /// A file being sent.
 #[derive(Debug)]
@@ -286,6 +229,9 @@ pub struct Get {
     /// Its size and tag when it was opened.
     size: u64,
     tag: String,
+    right: Right,
+    /// The folder it is from, let go with it.
+    _open: Arc<Open>,
 }
 
 impl Get {
@@ -295,34 +241,53 @@ impl Get {
     /// whole, so a client that counts the bytes against the size never takes
     /// two contents for one. Counting matters: a stream cut short, through a
     /// facade or by a dropped connection, may end as if it were whole.
+    ///
+    /// It stops where it is, short of that, once its person may no longer
+    /// read the place.
     pub async fn run(self, io: &mut Duplex) -> std::io::Result<()> {
-        let check = self.file.try_clone()?;
-        let mut file = tokio::fs::File::from_std(self.file);
-        file.seek(SeekFrom::Start(self.offset)).await?;
-        let mut file = file.take(self.size - self.offset);
-        let mut buf = vec![0u8; CHUNK];
-        let mut held: Vec<u8> = Vec::with_capacity(CHUNK);
-        loop {
-            let n = file.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            if !held.is_empty() {
-                io.send.write_all(&held).await?;
-            }
-            held.clear();
-            held.extend_from_slice(&buf[..n]);
+        let Get { right, .. } = self;
+        let sent = send(self.file, self.offset, self.size, self.tag, io);
+        tokio::select! {
+            biased;
+            fault = right.ended() => Err(std::io::Error::other(fault)),
+            sent = sent => sent,
         }
-        let now = tokio::task::spawn_blocking(move || fs::tag_of(&check))
-            .await
-            .map_err(std::io::Error::other)?
-            .map_err(std::io::Error::other)?;
-        if now != self.tag {
-            return Err(std::io::Error::other("the file changed while it was sent"));
-        }
-        io.send.write_all(&held).await?;
-        io.send.shutdown().await
     }
+}
+
+async fn send(
+    file: std::fs::File,
+    offset: u64,
+    size: u64,
+    tag: String,
+    io: &mut Duplex,
+) -> std::io::Result<()> {
+    let check = file.try_clone()?;
+    let mut file = tokio::fs::File::from_std(file);
+    file.seek(SeekFrom::Start(offset)).await?;
+    let mut file = file.take(size - offset);
+    let mut buf = vec![0u8; CHUNK];
+    let mut held: Vec<u8> = Vec::with_capacity(CHUNK);
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if !held.is_empty() {
+            io.send.write_all(&held).await?;
+        }
+        held.clear();
+        held.extend_from_slice(&buf[..n]);
+    }
+    let now = tokio::task::spawn_blocking(move || fs::tag_of(&check))
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)?;
+    if now != tag {
+        return Err(std::io::Error::other("the file changed while it was sent"));
+    }
+    io.send.write_all(&held).await?;
+    io.send.shutdown().await
 }
 
 /// A file being taken.
@@ -330,12 +295,16 @@ impl Get {
 pub struct Put {
     upload: fs::Upload,
     size: u64,
+    right: Right,
+    /// The folder it goes to, let go with it.
+    _open: Arc<Open>,
 }
 
 impl Put {
     /// Takes the bytes, keeps them if they are as many as said, and answers
     /// one [`PutResult`]. However it ends short of that, the upload is
-    /// dropped and leaves nothing.
+    /// dropped and leaves nothing. It ends, too, once its person may no longer
+    /// change the place, whatever has come by then.
     pub async fn run(self, io: &mut Duplex) -> std::io::Result<()> {
         let result = match self.receive(io).await {
             Ok(entry) => PutResult::Kept { entry },
@@ -348,6 +317,37 @@ impl Put {
     }
 
     async fn receive(mut self, io: &mut Duplex) -> Result<Entry, Fault> {
+        let ended = self.right.clone().ended();
+        tokio::select! {
+            biased;
+            fault = ended => return Err(fault),
+            taken = self.take(io) => taken?,
+        }
+        // From here to the file's name in the place the lists are held, so a
+        // change that ends its right comes before this or after all of it. The
+        // bytes are on the disk by now: a change does not wait for those.
+        let Put {
+            upload,
+            right,
+            _open: open,
+            ..
+        } = self;
+        #[cfg(test)]
+        tests::stop_at(tests::Step::Taken);
+        let lists = right.still()?;
+        blocking(move || {
+            let entry = upload.commit();
+            #[cfg(test)]
+            tests::stop_at(tests::Step::Kept);
+            drop(lists);
+            drop(open);
+            entry
+        })
+        .await
+    }
+
+    /// Takes the bytes to the disk, all that were said and no more.
+    async fn take(&mut self, io: &mut Duplex) -> Result<(), Fault> {
         let copy = self.upload.file().try_clone().map_err(storage)?;
         let mut file = tokio::fs::File::from_std(copy);
         let mut buf = vec![0u8; CHUNK];
@@ -377,18 +377,16 @@ impl Put {
             ));
         }
         file.flush().await.map_err(storage)?;
-        drop(file);
-        let upload = self.upload;
-        blocking(move || upload.commit()).await
+        file.sync_all().await.map_err(storage)
     }
 }
 
-fn storage(e: impl std::fmt::Display) -> Fault {
+pub(crate) fn storage(e: impl std::fmt::Display) -> Fault {
     Fault::new(Code::Storage, e.to_string())
 }
 
 /// The drive's error as the caller is told it.
-fn fault(e: fs::Error) -> Fault {
+pub(crate) fn fault(e: fs::Error) -> Fault {
     let code = match &e {
         fs::Error::NotFound => Code::NotFound,
         fs::Error::BadName(_) => Code::BadName,
@@ -400,7 +398,7 @@ fn fault(e: fs::Error) -> Fault {
 }
 
 /// Runs `f` off the async threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, fs::Error> + Send + 'static,
 ) -> Result<T, Fault> {
     tokio::task::spawn_blocking(f)
@@ -441,6 +439,15 @@ impl Service for Drive {
                 drive::REMOVE => reply(self.remove(&caller, args(value)?).await),
                 drive::TRASH => reply(self.trash(&caller, args(value)?).await),
                 drive::RESTORE => reply(self.restore(&caller, args(value)?).await),
+                drive::ALL_PLACES
+                | drive::ROOTS
+                | drive::BROWSE
+                | drive::ADD_PLACE
+                | drive::CHANGE_PLACE
+                | drive::REMOVE_PLACE => self.owners(&caller, &method, value).await,
+                drive::MEETS_PLACE | drive::LIBRARY_FOLDERS | FORGET => {
+                    self.setups(&caller, &method, value).await
+                }
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })
@@ -477,132 +484,140 @@ impl Service for Drive {
     }
 
     fn method_names(&self) -> Vec<String> {
-        // The owners' and setup's are refused as not there until they are.
-        access::DRIVE
+        drive::CALLS
             .iter()
-            .filter(|m| matches!(m.kind, MethodKind::Read | MethodKind::Member))
-            .map(|m| m.name.to_owned())
+            .chain(drive::OPENS.iter())
+            .map(|m| (*m).to_owned())
             .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, Mutex};
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-    use kuri_link::{Caller, NodeKey, Origin, Value};
-    use kuri_pub::drive::ListArgs;
+    use kuri_link::{NodeKey, Origin};
+    use kuri_pub::drive::{AddPlaceArgs, ChangePlaceArgs, Group};
 
-    use super::Drive;
-    use crate::config::Config;
+    use super::*;
+    use crate::stop::{self, stop};
 
-    /// How many openings are clearing a folder now, the most at once, and
-    /// how many have in all.
-    static NOW: AtomicUsize = AtomicUsize::new(0);
-    static MOST: AtomicUsize = AtomicUsize::new(0);
-    static ALL: AtomicUsize = AtomicUsize::new(0);
-    /// Barriers the next opening waits at before it clears: one to say it
-    /// is there, one to be let go.
-    static HOLD: Mutex<Option<(Arc<Barrier>, Arc<Barrier>)>> = Mutex::new(None);
+    /// Where a put can be made to stop.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Step {
+        /// All of it has come, and it is still to be asked whether its person
+        /// may go on.
+        Taken,
+        /// It has its name, and no one has been told so yet.
+        Kept,
+    }
 
-    pub(super) struct Opening;
+    /// Where the next put stops.
+    static STOP: Mutex<Option<(Step, stop::Stop)>> = Mutex::new(None);
 
-    impl Opening {
-        pub(super) fn enter() -> Opening {
-            let now = NOW.fetch_add(1, Ordering::SeqCst) + 1;
-            MOST.fetch_max(now, Ordering::SeqCst);
-            ALL.fetch_add(1, Ordering::SeqCst);
-            let hold = HOLD.lock().unwrap().take();
-            if let Some((there, go)) = hold {
-                there.wait();
-                go.wait();
-            }
-            Opening
+    pub(super) fn stop_at(step: Step) {
+        let stop = STOP.lock().unwrap().take_if(|(at, _)| *at == step);
+        if let Some((_, stop)) = stop {
+            stop.here();
         }
     }
 
-    impl Drop for Opening {
-        fn drop(&mut self) {
-            NOW.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    fn caller(person: &str) -> Caller {
+    fn bo() -> Caller {
+        let text = |t: &str| Value::Text(t.into());
         Caller {
             origin: Origin::Peer(NodeKey::generate().public()),
             claims: Value::Map(vec![
-                (Value::Text("person".into()), Value::Text(person.into())),
-                (Value::Text("role".into()), Value::Text("app".into())),
-                (Value::Text("household".into()), Value::Bool(true)),
+                (text("person"), text("bo")),
+                (text("role"), text("app")),
+                (text("household"), Value::Bool(true)),
             ]),
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_first_open_dropped_midway_is_not_cleared_over() {
+    /// Whether a file is kept is settled one way or the other before the
+    /// change that ends its person's right is answered. The one test here
+    /// whose puts go to their end: whichever is at a step first stops there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_put_is_kept_before_its_right_ends_or_not_at_all() {
         let root = tempfile::tempdir().unwrap();
-        for dir in ["home", "state"] {
-            std::fs::create_dir(root.path().join(dir)).unwrap();
+        std::fs::create_dir(root.path().join("family")).unwrap();
+        let r = root.path().display().to_string();
+        let config = format!("state = \"{r}/state\"\nroots = [\"{r}\"]\nlibrary = []\n");
+        let drive = Arc::new(Drive::new(Config::parse(&config).unwrap()).unwrap());
+        let mut family = drive
+            .places
+            .add(AddPlaceArgs {
+                root: r,
+                dir: "family".into(),
+                name: "Family".into(),
+                kind: None,
+                each: false,
+                read: Some(Group::Everyone.into()),
+                write: None,
+            })
+            .await
+            .unwrap();
+
+        for (step, kept) in [(Step::Kept, true), (Step::Taken, false)] {
+            let who_writes = |tag: String, who: Group| ChangePlaceArgs {
+                place: family.place.clone(),
+                tag,
+                name: None,
+                kind: None,
+                read: None,
+                write: Some(who.into()),
+            };
+            let open = who_writes(family.tag.clone(), Group::Everyone);
+            let closed = |tag| who_writes(tag, Group::Owners);
+            let opened = drive.places.change(open).await.unwrap();
+
+            let (stop, mut held) = stop();
+            *STOP.lock().unwrap() = Some((step, stop));
+            let args = PutArgs {
+                place: family.place.clone(),
+                path: format!("kept {kept}"),
+                size: 4,
+                replace: None,
+            };
+            let put = drive.put(&bo(), args).await.unwrap();
+            let (ours, theirs) = tokio::io::duplex(1 << 10);
+            let (recv, send) = tokio::io::split(ours);
+            let (mut from, mut to) = tokio::io::split(theirs);
+            let put = tokio::spawn(async move {
+                let (send, recv) = (Box::new(send), Box::new(recv));
+                put.run(&mut Duplex { send, recv }).await
+            });
+            to.write_all(b"four").await.unwrap();
+            to.shutdown().await.unwrap();
+            held.reached().await;
+
+            let mut change = {
+                let (drive, args) = (drive.clone(), closed(opened.tag));
+                tokio::spawn(async move { drive.places.change(args).await })
+            };
+            // One that may be kept holds the change up until it is, however
+            // long that is given: the wait only gives a fault room to show.
+            // The other does not, and is refused once it goes on.
+            let given = Duration::from_millis(if kept { 200 } else { 60_000 });
+            let early = tokio::time::timeout(given, &mut change).await;
+            assert_eq!(early.is_err(), kept, "whether it was held up");
+            held.let_go();
+            family = match early {
+                Ok(done) => done.unwrap().unwrap(),
+                Err(_) => change.await.unwrap().unwrap(),
+            };
+            let file = root.path().join("family").join(format!("kept {kept}"));
+            assert_eq!(file.exists(), kept, "as the change is answered");
+            put.await.unwrap().unwrap();
+            let mut got = Vec::new();
+            from.read_to_end(&mut got).await.unwrap();
+            let result: PutResult = ciborium::from_reader(got.as_slice()).unwrap();
+            match result.into_result() {
+                Ok(_) => assert!(kept),
+                Err(fault) => assert_eq!((kept, fault.code), (false, Code::ReadOnly)),
+            }
+            assert_eq!(file.exists(), kept);
         }
-        let r = root.path().display();
-        let config = Config::parse(&format!(
-            "state = \"{r}/state\"\nlibrary = []\n\
-             [[place]]\nname = \"Mine\"\npath = \"{r}/home/{{person}}\"\nwrite = \"self\"\n"
-        ))
-        .unwrap();
-        let drive = Arc::new(Drive::new(config).unwrap());
-        let list = |drive: Arc<Drive>| async move {
-            drive
-                .list(
-                    &caller("dee"),
-                    ListArgs {
-                        place: "Mine".into(),
-                        dir: String::new(),
-                        after: None,
-                        limit: None,
-                    },
-                )
-                .await
-        };
-
-        let (there, go) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
-        *HOLD.lock().unwrap() = Some((there.clone(), go.clone()));
-        // The first request reaches the clearing and is dropped there; its
-        // blocking work stays, held.
-        let first = tokio::spawn(list(drive.clone()));
-        tokio::task::spawn_blocking(move || there.wait())
-            .await
-            .unwrap();
-        first.abort();
-        assert!(first.await.unwrap_err().is_cancelled());
-
-        // The next request asks for the folder while the first's clearing
-        // has not finished. It waits for it, then takes the place the first
-        // opened, and clears nothing: a clearing after it had begun to use
-        // the folder would remove what it was writing.
-        let next = tokio::spawn(list(drive.clone()));
-        // However long it is given, it is not served before the first's
-        // clearing ends. The wait only gives a fault room to show; a correct
-        // drive passes whatever its length.
-        // The first is let go before the check fails, or the test would hang
-        // on its held thread instead of failing.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let early = next.is_finished();
-        tokio::task::spawn_blocking(move || go.wait())
-            .await
-            .unwrap();
-        assert!(
-            !early,
-            "the next request was served before the clearing ended"
-        );
-        next.await.unwrap().expect("the next request is served");
-        list(drive.clone()).await.expect("and the one after");
-        assert_eq!(MOST.load(Ordering::SeqCst), 1, "two clearings overlapped");
-        assert_eq!(
-            ALL.load(Ordering::SeqCst),
-            1,
-            "the folder was cleared again"
-        );
     }
 }

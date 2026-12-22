@@ -1,10 +1,13 @@
-//! pub's drive: a home's files, in the places it names, served as the Kuri
-//! Link app `pub-drive` (docs/drive.md).
+//! pub's drive: a home's files, in the places its owners made, served as the
+//! Kuri Link app `pub-drive` (docs/drive.md).
 
 pub mod asker;
 pub mod config;
 mod folders;
 pub mod fs;
-pub mod rules;
+mod places;
+mod rules;
 pub mod service;
-pub mod state;
+mod state;
+#[cfg(test)]
+mod stop;

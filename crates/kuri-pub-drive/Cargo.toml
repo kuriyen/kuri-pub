@@ -1,7 +1,7 @@
 [package]
 name = "kuri-pub-drive"
 version = "0.0.0"
-description = "pub's drive: serves the Kuri Link app `pub-drive`, a home's files in the places it names, each person as themselves."
+description = "pub's drive: serves the Kuri Link app `pub-drive`, a home's files in the places its owners made, each person as themselves."
 edition.workspace = true
 authors.workspace = true
 license.workspace = true

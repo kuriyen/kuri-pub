@@ -1,32 +1,34 @@
-//! The places' folders, opened once and seen to be apart before anything is
-//! served (docs/drive.md, "Books stay with the library").
+//! Which folder is which, so that the drive shares none it should not
+//! (docs/drive.md, "Books stay with the library").
 //!
 //! No place may be, hold or be inside a folder the library serves, the
-//! drive's own state, or another place. Paths alone do not show that: one
-//! folder has several through a link, through a mount of a part of a disk
-//! (`mount --bind`, which is what a container's volume is), or in another
-//! case on a file system that takes `Books` for `books`. So a folder is
-//! opened, and known by
+//! drive's own state, one the config keeps out, or another place. Paths alone
+//! do not show that: one folder has several through a link, through a mount
+//! of a part of a disk (`mount --bind`, which is what a container's volume
+//! is), or in another case on a file system that takes `Books` for `books`.
+//! So a folder is opened, and known by
 //! - where it is on its own file system, as `/proc/self/mountinfo` says,
 //!   and where every file system mounted inside it comes from;
 //! - which folder it is, by device and inode, and those above it.
 //!
-//! Where that does not tell whether two folders meet, the drive does not
-//! start: a union of disks (mergerfs, overlayfs) and a network share of this
-//! same machine show a folder that is somewhere else as well, and say
-//! nothing of it. What is opened here is what the drive serves from then on,
-//! so a link or a mount changed afterwards leads it nowhere else.
+//! Where that does not tell whether two folders meet, they are taken to: a
+//! union of disks (mergerfs, overlayfs) and a network share of this same
+//! machine show a folder that is somewhere else as well, and say nothing of
+//! it. What is opened here is what the drive serves from then on, so a link
+//! or a mount changed afterwards leads it nowhere else.
 
 use std::ffi::OsString;
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FlockOperation, Mode, OFlags};
+use kuri_pub::drive::PlaceMet;
+use rustix::fs::{FlockOperation, Mode, OFlags, Stat, StatVfsMountFlags};
 use rustix::io::Errno;
 
-use crate::config::{Config, Folder};
 use crate::fs;
+use crate::rules::Rule;
 
 /// The file systems that hold their files themselves, on a disk of this
 /// machine or in its memory: what is on one of them is on no other. Of any
@@ -49,68 +51,13 @@ const NOT_CHANGED: [&[u8]; 15] = [
     b"fuse.sshfs", b"msdos", b"nfs", b"nfs4", b"smb3", b"vboxsf", b"vfat", b"virtiofs",
 ];
 
-/// Opens the folder of each of `config`'s places, in their order (for a
-/// place with `{person}`, the one that holds them), or says which two
-/// folders meet.
-pub(crate) fn open(config: &Config) -> Result<Vec<OwnedFd>, String> {
-    let at = "/proc/self/mountinfo";
-    let text = std::fs::read(at).map_err(|e| {
-        format!("{at}: {e}: the drive needs /proc to see where the folders it serves are")
-    })?;
-    let mounts = Mounts::parse(&text).map_err(|e| format!("{at}: {e}"))?;
-    open_among(config, &mounts)
-}
-
-fn open_among(config: &Config, mounts: &Mounts) -> Result<Vec<OwnedFd>, String> {
-    // Only looked at, which takes no right to read what is in them.
-    let look = |path: &Path, what: &str| {
-        let what = format!("{what} {}", path.display());
-        Found::open(path, &what, OFlags::PATH, mounts).map(|found| (what, found))
-    };
-    let library = (config.library.iter())
-        .map(|path| look(path, "the library's"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let state = [look(&config.state, "the drive's own state")?];
-    let mut places: Vec<(String, Found)> = Vec::new();
-    for place in &config.places {
-        let (Folder::Shared(path) | Folder::PerPerson(path)) = &place.folder;
-        let what = format!("place {:?}", place.name);
-        let found = Found::open(path, &what, OFlags::RDONLY, mounts)?;
-        if !place.is_only_read() && NOT_CHANGED.contains(&&found.kind[..]) {
-            return Err(format!(
-                "{what}: {} is on {}, where no change can be made safely: the drive runs on \
-                 the machine that stores the files, on a file system of its own disks",
-                path.display(),
-                String::from_utf8_lossy(&found.kind)
-            ));
-        }
-        let apart = |others: &[(String, Found)], why: &str| {
-            others
-                .iter()
-                .try_for_each(|(other, there)| match there.meets(&found) {
-                    Some(false) => Ok(()),
-                    Some(true) => Err(format!(
-                        "{what}: its folder is, holds or is inside {other}: {why}"
-                    )),
-                    None => Err(format!(
-                        "{what}: the drive cannot tell whether its folder is, holds or is \
-                         inside {other}: one of the two is on a mount that does not say \
-                         where its files are (a network share, a union of disks, the root \
-                         of a chroot). docs/drive.md, \"How folders are told apart\", says \
-                         what to do"
-                    )),
-                })
-        };
-        apart(&places, "a file would be under two rules")?;
-        apart(
-            &library,
-            "books are read through the library, which alone keeps a book from a minor by \
-             its age rating",
-        )?;
-        apart(&state, "whoever reads its key can pass for the drive")?;
-        places.push((what, found));
-    }
-    Ok(places.into_iter().map(|(_, found)| found.fd).collect())
+/// Opens the folder at `path`, following a link: it is a path the config or
+/// setup gave. Only looked at, which takes no right to read what is in it,
+/// unless it is to `read`.
+pub(crate) fn open(path: &Path, read: bool) -> io::Result<OwnedFd> {
+    let how = if read { OFlags::RDONLY } else { OFlags::PATH };
+    let how = how | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    Ok(rustix::fs::open(path, how, Mode::empty())?)
 }
 
 /// Keeps the folder `fd` for this drive alone, for as long as it is open:
@@ -124,9 +71,142 @@ pub(crate) fn hold(fd: impl AsFd, busy: &str) -> Result<(), String> {
     }
 }
 
-/// A folder, opened, and where it is.
-struct Found {
-    fd: OwnedFd,
+/// Why a folder is never shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// It is the drive's own state.
+    State,
+    /// The config keeps it out.
+    KeptOut,
+    /// It is the library's.
+    Library,
+}
+
+impl Why {
+    /// Whose it is, before its path.
+    fn whose(self) -> &'static str {
+        match self {
+            Why::State => "the drive's own state ",
+            Why::KeptOut => "",
+            Why::Library => "the library's ",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Why::State => "whoever reads its key can pass for the drive",
+            Why::KeptOut => "the drive's config keeps it out",
+            Why::Library => {
+                "books are read through the library, which alone keeps a book from a minor by its \
+                 age rating"
+            }
+        }
+    }
+}
+
+/// Everything a place's folder has to be apart from, as it is now.
+#[derive(Debug)]
+pub(crate) struct Around {
+    pub(crate) mounts: Mounts,
+    /// What is never shared, by the name a refusal gives it.
+    kept: Vec<(String, Found, Why)>,
+    places: Vec<(PlaceMet, Found)>,
+}
+
+impl Around {
+    /// Nothing yet, among `mounts`.
+    pub(crate) fn new(mounts: Mounts) -> Around {
+        Around {
+            mounts,
+            kept: Vec::new(),
+            places: Vec::new(),
+        }
+    }
+
+    /// Counts in the folder at `path`, which is never shared. It must be
+    /// there: one that is not may be anywhere, so nothing could be told apart
+    /// from it.
+    pub(crate) fn keep(&mut self, path: &Path, why: Why) -> Result<(), String> {
+        let name = format!("{}{}", why.whose(), path.display());
+        let found = open(path, false)
+            .and_then(|fd| Found::of(&fd, &self.mounts))
+            .map_err(|e| {
+                format!("{name}: {e}: until it is there, no folder can be told apart from it")
+            })?;
+        self.kept.push((name, found, why));
+        Ok(())
+    }
+
+    /// Counts the folder of `place` in.
+    pub(crate) fn add(&mut self, place: &Rule, found: Found) {
+        let met = PlaceMet {
+            place: place.place.clone(),
+            name: place.name.clone(),
+        };
+        self.places.push((met, found));
+    }
+
+    /// Refuses `found` as a place's folder, saying why, unless it is seen to
+    /// be apart from all there is.
+    pub(crate) fn apart(&self, found: &Found) -> Result<(), String> {
+        let kept = (self.kept.iter()).map(|(name, there, why)| (name.clone(), there, why.text()));
+        let places = self.places.iter().map(|(met, there)| {
+            let name = format!("the place {:?}", met.name);
+            (name, there, "a file would be under two rules")
+        });
+        for (name, there, why) in kept.chain(places) {
+            match there.meets(found) {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(format!("it is, holds or is inside {name}: {why}"));
+                }
+                None => return Err(untold(&name)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The places `found` meets, or why that cannot be told.
+    pub(crate) fn places_met(&self, found: &Found) -> Result<Vec<PlaceMet>, String> {
+        let mut met = Vec::new();
+        for (place, there) in &self.places {
+            match there.meets(found) {
+                Some(false) => {}
+                Some(true) => met.push(place.clone()),
+                None => return Err(untold(&format!("the place {:?}", place.name))),
+            }
+        }
+        Ok(met)
+    }
+
+    /// Whether no one is shown `found`: it is, or is inside, what is never
+    /// shared.
+    pub(crate) fn hides(&self, found: &Found) -> bool {
+        self.kept.iter().any(|(_, there, _)| found.is_in(there))
+    }
+
+    /// The place `found` is or is inside.
+    pub(crate) fn place(&self, found: &Found) -> Option<&str> {
+        let mut places = self.places.iter();
+        places
+            .find(|(_, there)| found.is_in(there))
+            .map(|(met, _)| &*met.place)
+    }
+}
+
+fn untold(name: &str) -> String {
+    format!(
+        "the drive cannot tell whether it is, holds or is inside {name}: one of the two is on a \
+         mount that does not say where its files are (a network share, a union of disks, the root \
+         of a chroot). docs/drive.md, \"How folders are told apart\", says what to do"
+    )
+}
+
+/// A folder, and where it is.
+#[derive(Debug)]
+pub(crate) struct Found {
+    /// Its path, as this process sees it.
+    real: PathBuf,
     /// The device and inode of it and of every folder above it, its own
     /// first.
     up: Vec<(u64, u64)>,
@@ -138,37 +218,42 @@ struct Found {
 }
 
 impl Found {
-    fn open(path: &Path, what: &str, how: OFlags, mounts: &Mounts) -> Result<Found, String> {
-        let failed = |e: &dyn std::fmt::Display| format!("{what}: {}: {e}", path.display());
-        let how = how | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let fd = rustix::fs::open(path, how, Mode::empty()).map_err(|e| match e {
-            Errno::NOTDIR => failed(&"not a folder"),
-            e => failed(&e),
-        })?;
-        let real = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-            .map_err(|e| failed(&e))?;
-        let own = rustix::fs::fstat(&fd).map_err(|e| failed(&e))?;
-        let mut up = vec![fs::id_of(&own)];
-        for above in real.ancestors().skip(1) {
-            up.push(fs::id_of(&rustix::fs::stat(above).map_err(|e| failed(&e))?));
-        }
+    /// Where the open folder `fd` is.
+    pub(crate) fn of(fd: impl AsFd, mounts: &Mounts) -> io::Result<Found> {
+        let fd = fd.as_fd();
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+        let own = rustix::fs::fstat(fd)?;
+        let above = (real.ancestors().skip(1))
+            .map(|above| Ok(fs::id_of(&rustix::fs::stat(above)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Found::at(real, &own, &above, mounts))
+    }
+
+    /// Where the folder `name` in this one is, which `st` describes.
+    pub(crate) fn child(&self, name: &str, st: &Stat, mounts: &Mounts) -> Found {
+        Found::at(self.real.join(name), st, &self.up, mounts)
+    }
+
+    fn at(real: PathBuf, own: &Stat, above: &[(u64, u64)], mounts: &Mounts) -> Found {
         let on = mounts.of(&real);
         let here = on.and_then(|on| on.below(&real)).unwrap_or(At {
             device: (rustix::fs::major(own.st_dev), rustix::fs::minor(own.st_dev)),
             path: None,
             own: true,
         });
-        Ok(Found {
-            fd,
-            up,
+        Found {
+            up: std::iter::once(fs::id_of(own))
+                .chain(above.iter().copied())
+                .collect(),
             holds: std::iter::once(here).chain(mounts.inside(&real)).collect(),
             kind: on.map(|on| on.kind.clone()).unwrap_or_default(),
-        })
+            real,
+        }
     }
 
     /// Whether one of the two is, holds or is inside the other; `None` if
     /// that cannot be told.
-    fn meets(&self, other: &Found) -> Option<bool> {
+    pub(crate) fn meets(&self, other: &Found) -> Option<bool> {
         if self.up.contains(&other.up[0]) || other.up.contains(&self.up[0]) {
             return Some(true);
         }
@@ -184,6 +269,24 @@ impl Found {
         }
         told
     }
+
+    /// Whether it is `other` or is inside it, as far as can be told.
+    fn is_in(&self, other: &Found) -> bool {
+        self.up.contains(&other.up[0]) || other.holds.iter().any(|b| self.holds[0].is_in(b))
+    }
+
+    /// The file system it is on, if the drive makes no change on such a one.
+    pub(crate) fn never_changed(&self) -> Option<String> {
+        NOT_CHANGED
+            .contains(&&self.kind[..])
+            .then(|| String::from_utf8_lossy(&self.kind).into_owned())
+    }
+}
+
+/// Whether the disk of the folder `fd` is mounted read-only.
+pub(crate) fn mounted_read_only(fd: impl AsFd) -> io::Result<bool> {
+    let disk = rustix::fs::fstatvfs(fd)?;
+    Ok(disk.f_flag.contains(StatVfsMountFlags::RDONLY))
 }
 
 /// A folder on a file system.
@@ -199,6 +302,14 @@ struct At {
 }
 
 impl At {
+    /// Whether it is `other` or is inside it.
+    fn is_in(&self, other: &At) -> bool {
+        match (&self.path, &other.path) {
+            (Some(a), Some(b)) => self.device == other.device && a.starts_with(b),
+            _ => false,
+        }
+    }
+
     /// Whether one of the two is, holds or is inside the other; `None` if
     /// that cannot be told.
     fn meets(&self, other: &At) -> Option<bool> {
@@ -272,9 +383,18 @@ impl Mount {
 
 /// What is mounted where, as this process sees it.
 #[derive(Debug)]
-struct Mounts(Vec<Mount>);
+pub(crate) struct Mounts(Vec<Mount>);
 
 impl Mounts {
+    /// What is mounted now.
+    pub(crate) fn now() -> Result<Mounts, String> {
+        let at = "/proc/self/mountinfo";
+        let text = std::fs::read(at).map_err(|e| {
+            format!("{at}: {e}: the drive needs /proc to see where the folders it serves are")
+        })?;
+        Mounts::parse(&text).map_err(|e| format!("{at}: {e}"))
+    }
+
     /// Reads `/proc/self/mountinfo`'s text.
     fn parse(text: &[u8]) -> Result<Mounts, String> {
         text.split(|b| *b == b'\n')
@@ -348,63 +468,98 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    /// A tree on disk: the library, the drive's state, and folders to make
-    /// places of.
+    /// A tree on disk: the library, the drive's state, what the config keeps
+    /// out, and folders to make places of.
     fn disk() -> (tempfile::TempDir, String) {
         let root = tempfile::tempdir().unwrap();
-        for dir in ["books/kids", "home", "family", "films", "state"] {
+        for dir in ["books/kids", "home", "family", "films", "state", "depot"] {
             std::fs::create_dir_all(root.path().join(dir)).unwrap();
         }
         let r = root.path().canonicalize().unwrap().display().to_string();
         (root, r)
     }
 
-    fn config(r: &str, places: &str) -> Config {
-        Config::parse(&format!(
-            "state = \"{r}/state\"\nlibrary = [\"{r}/books\"]\n{places}"
-        ))
-        .unwrap()
+    fn rule(name: &str) -> Rule {
+        Rule {
+            place: format!("id of {name}"),
+            changed: 1,
+            name: name.into(),
+            kind: kuri_pub::drive::PlaceKind::Files,
+            root: "/srv".into(),
+            dir: String::new(),
+            each: false,
+            read: crate::state::owners(),
+            write: crate::state::owners(),
+        }
     }
 
-    fn on_disk(r: &str, places: &str) -> Result<(), String> {
-        open(&config(r, places)).map(drop)
+    /// What is never shared in the tree at `r`.
+    fn around(r: &str, mounts: Mounts) -> Result<Around, String> {
+        let mut around = Around::new(mounts);
+        for (dir, why) in [
+            ("state", Why::State),
+            ("depot", Why::KeptOut),
+            ("books", Why::Library),
+        ] {
+            around.keep(&Path::new(r).join(dir), why)?;
+        }
+        Ok(around)
     }
 
-    fn place(r: &str, path: &str, read: &str) -> String {
-        format!("[[place]]\nname = \"B\"\npath = \"{r}{path}\"\nread = {read}\n")
+    /// Makes a place of each of the folders `paths`, one after the other.
+    fn among(r: &str, paths: &[&str], mounts: Mounts) -> Result<(), String> {
+        let mut around = around(r, mounts)?;
+        for path in paths {
+            let folder = open(Path::new(&format!("{r}{path}")), true).unwrap();
+            let found = Found::of(&folder, &around.mounts).unwrap();
+            around.apart(&found)?;
+            around.add(&rule(path), found);
+        }
+        Ok(())
+    }
+
+    fn on_disk(r: &str, paths: &[&str]) -> Result<(), String> {
+        among(r, paths, Mounts::now().unwrap())
+    }
+
+    fn mounts(text: &str) -> Mounts {
+        Mounts::parse(text.as_bytes()).unwrap()
     }
 
     #[test]
-    fn no_place_meets_the_library_whoever_reads_it() {
+    fn no_place_meets_what_is_never_shared() {
         let (_root, r) = disk();
-        for (path, read) in [
-            // Even for adults alone: books are read through the library.
-            ("/books", "\"adults\""),
-            ("/books", "[\"ana\"]"),
-            ("/books", "\"everyone\""),
-            ("/books/kids", "\"everyone\""),
-            // A place that holds the library holds its books too.
-            ("", "\"adults\""),
+        for (path, why) in [
+            ("/books", "age rating"),
+            ("/books/kids", "age rating"),
+            ("/state", "pass for the drive"),
+            ("/depot", "keeps it out"),
         ] {
-            let e = on_disk(&r, &place(&r, path, read)).unwrap_err();
-            assert!(e.contains("age rating"), "{path} {read}: {e}");
+            let e = on_disk(&r, &[path]).unwrap_err();
+            assert!(e.contains(why), "{path}: {e}");
         }
-        let e = on_disk(
-            &r,
-            &format!(
-                "[[place]]\nname = \"M\"\npath = \"{r}/books/{{person}}\"\nwrite = \"self\"\n"
-            ),
-        )
-        .unwrap_err();
-        assert!(e.contains("age rating"), "{e}");
-        assert_eq!(on_disk(&r, &place(&r, "/films", "\"adults\"")), Ok(()));
+        // A place that holds the library holds its books too; and with no
+        // library, it would hold the drive's key.
+        on_disk(&r, &[""]).unwrap_err();
+        let mut state = Around::new(Mounts::now().unwrap());
+        state
+            .keep(&Path::new(&r).join("state"), Why::State)
+            .unwrap();
+        let above = Found::of(open(Path::new(&r), true).unwrap(), &state.mounts).unwrap();
+        assert!(
+            state
+                .apart(&above)
+                .unwrap_err()
+                .contains("pass for the drive")
+        );
+        assert_eq!(on_disk(&r, &["/films", "/home", "/family"]), Ok(()));
     }
 
     #[test]
     fn a_link_to_the_library_is_the_library() {
         let (root, r) = disk();
         symlink(root.path().join("books"), root.path().join("shelf")).unwrap();
-        let e = on_disk(&r, &place(&r, "/shelf", "\"everyone\"")).unwrap_err();
+        let e = on_disk(&r, &["/shelf"]).unwrap_err();
         assert!(e.contains("age rating"), "{e}");
     }
 
@@ -414,10 +569,9 @@ mod tests {
     #[test]
     fn a_mount_of_the_library_is_the_library() {
         let (_root, r) = disk();
-        let family = config(&r, &place(&r, "/family", "\"everyone\""));
         let mounted = |mount: &str| {
             let all = format!("1 1 8:1 / / rw - ext4 /dev/root rw\n2 1 {mount} rw - ext4 x rw\n");
-            open_among(&family, &Mounts::parse(all.as_bytes()).unwrap()).map(drop)
+            among(&r, &["/family"], mounts(&all))
         };
         // Another disk, and another folder of the same one.
         assert_eq!(mounted(&format!("8:2 {r}/books {r}/family")), Ok(()));
@@ -425,13 +579,13 @@ mod tests {
         for met in [
             format!("8:1 {r}/books {r}/family"),
             format!("8:1 {r}/books/kids {r}/family"),
-            format!("8:1 {r} {r}/family"),
             // Deep inside the place, on a disk mounted there.
             format!("8:1 {r}/books/kids {r}/family/of/ours"),
         ] {
             let e = mounted(&met).unwrap_err();
             assert!(e.contains("age rating"), "{met}: {e}");
         }
+        mounted(&format!("8:1 {r} {r}/family")).unwrap_err();
     }
 
     /// By device and inode, for a file system that takes one name for
@@ -439,14 +593,13 @@ mod tests {
     #[test]
     fn a_folder_is_known_whatever_its_path_says() {
         let (_root, r) = disk();
-        let none = Mounts(Vec::new());
-        let open =
-            |path: &str| open_among(&config(&r, &place(&r, path, "\"everyone\"")), &none).map(drop);
-        assert_eq!(open("/family"), Ok(()));
-        for path in ["/books", "/books/kids", ""] {
-            let e = open(path).unwrap_err();
+        let none = || Mounts(Vec::new());
+        assert_eq!(among(&r, &["/family"], none()), Ok(()));
+        for path in ["/books", "/books/kids"] {
+            let e = among(&r, &[path], none()).unwrap_err();
             assert!(e.contains("age rating"), "{path}: {e}");
         }
+        among(&r, &[""], none()).unwrap_err();
     }
 
     /// In a chroot, what its root is on is not among the mounts: a folder
@@ -454,16 +607,10 @@ mod tests {
     #[test]
     fn what_cannot_be_told_is_refused() {
         let (_root, r) = disk();
-        let family = config(&r, &place(&r, "/family", "\"everyone\""));
-        let with = |mounts: &str| {
-            open_among(&family, &Mounts::parse(mounts.as_bytes()).unwrap()).map(drop)
-        };
+        let with = |text: &str| among(&r, &["/family"], mounts(text));
         assert_eq!(with(""), Ok(()), "all on the one mount");
         let e = with(&format!("2 1 0:99 /home {r}/family rw - btrfs x rw")).unwrap_err();
-        assert!(
-            e.contains("cannot tell") && e.contains("the library's"),
-            "{e}"
-        );
+        assert!(e.contains("cannot tell") && e.contains("chroot"), "{e}");
         // Something mounted inside it, too.
         let e = with(&format!("2 1 0:99 /home {r}/family/x rw - btrfs x rw")).unwrap_err();
         assert!(e.contains("cannot tell"), "{e}");
@@ -491,13 +638,12 @@ mod tests {
     #[test]
     fn what_shows_another_folder_is_refused_beside_the_library() {
         let (_root, r) = disk();
-        let family = config(&r, &place(&r, "/family", "\"everyone\""));
         let on = |kind: &str| {
             let all = format!(
                 "1 1 8:1 / / rw shared:1 - ext4 /dev/root rw\n\
                  2 1 0:40 / {r}/family rw shared:2 master:1 - {kind} x rw\n"
             );
-            open_among(&family, &Mounts::parse(all.as_bytes()).unwrap()).map(drop)
+            among(&r, &["/family"], mounts(&all))
         };
         for kind in ["ext4", "xfs", "tmpfs"] {
             assert_eq!(on(kind), Ok(()), "{kind}");
@@ -513,91 +659,109 @@ mod tests {
     #[test]
     fn no_change_is_made_over_the_network_nor_on_fat() {
         let (_root, r) = disk();
-        let on = |kind: &str, may: &str| {
-            let family = place(&r, "/family", "\"everyone\"").replace("read =", may);
-            let all = format!("1 1 0:40 / / rw - {kind} x rw\n");
-            let mounts = Mounts::parse(all.as_bytes()).unwrap();
-            open_among(&config(&r, &family), &mounts).map(drop)
+        let on = |kind: &str| {
+            let mounts = mounts(&format!("1 1 0:40 / / rw - {kind} x rw\n"));
+            let family = open(Path::new(&format!("{r}/family")), true).unwrap();
+            Found::of(&family, &mounts).unwrap().never_changed()
         };
         for kind in ["nfs4", "cifs", "smb3", "vfat", "exfat"] {
-            let e = on(kind, "write =").unwrap_err();
-            assert!(e.contains(kind) && e.contains("safely"), "{e}");
-            assert_eq!(on(kind, "read ="), Ok(()), "{kind}");
+            assert_eq!(on(kind).as_deref(), Some(kind));
         }
-        assert_eq!(on("ext4", "write ="), Ok(()));
-        assert_eq!(on("overlay", "write ="), Ok(()));
+        for kind in ["ext4", "overlay", "tmpfs"] {
+            assert_eq!(on(kind), None, "{kind}");
+        }
     }
 
     #[test]
     fn each_file_is_under_one_rule() {
-        let (_root, r) = disk();
-        let two = |a: &str, b: &str| {
-            format!(
-                "[[place]]\nname = \"A\"\npath = \"{r}{a}\"\nread = \"adults\"\n\
-                 [[place]]\nname = \"B\"\npath = \"{r}{b}\"\nread = \"adults\"\n"
-            )
-        };
-        assert_eq!(on_disk(&r, &two("/family", "/films")), Ok(()));
+        let (root, r) = disk();
+        std::fs::create_dir(root.path().join("family/ours")).unwrap();
         for (a, b) in [
             ("/family", "/family"),
-            ("/home", "/home/{person}"),
-            // The second holds the first (and the library: the overlap is
-            // found first).
-            ("/films", ""),
+            ("/family", "/family/ours"),
+            ("/family/ours", "/family"),
         ] {
-            let places = two(a, b).replace(
-                &format!("\"{r}/home/{{person}}\"\nread = \"adults\""),
-                &format!("\"{r}/home/{{person}}\"\nread = \"self\""),
-            );
-            let e = on_disk(&r, &places).unwrap_err();
-            assert!(e.contains("two rules"), "{a} {b}: {e}");
+            let e = on_disk(&r, &[a, b]).unwrap_err();
+            assert!(e.contains("two rules") && e.contains(a), "{a} {b}: {e}");
         }
     }
 
+    /// Which places a folder of the library's to be would meet, and which
+    /// place a folder is: not the same, for a folder that holds one.
     #[test]
-    fn no_place_shows_the_drives_own_key() {
-        let (root, r) = disk();
-        std::fs::create_dir(root.path().join("state/deep")).unwrap();
-        for path in ["/state", "/state/deep"] {
-            let e = on_disk(&r, &place(&r, path, "\"adults\"")).unwrap_err();
-            assert!(e.contains("pass for the drive"), "{path}: {e}");
+    fn a_folder_that_holds_a_place_meets_it_and_is_not_it() {
+        let (_root, r) = disk();
+        let mut around = Around::new(Mounts::now().unwrap());
+        around
+            .keep(&Path::new(&r).join("books"), Why::Library)
+            .unwrap();
+        let find = |path: &str| {
+            let folder = open(Path::new(&format!("{r}{path}")), false).unwrap();
+            Found::of(&folder, &Mounts::now().unwrap()).unwrap()
+        };
+        around.add(&rule("films"), find("/films"));
+        around.add(&rule("home"), find("/home"));
+        let met = |path: &str| -> Vec<String> {
+            let met = around.places_met(&find(path)).unwrap();
+            met.into_iter().map(|met| met.name).collect()
+        };
+        assert_eq!(met("/films"), ["films"]);
+        assert_eq!(met(""), ["films", "home"]);
+        assert_eq!(met("/family"), [""; 0]);
+        assert_eq!(around.place(&find("/films")), Some("id of films"));
+        assert_eq!(around.place(&find("")), None);
+        // What is never shared is shown to no one; what holds it is.
+        for (path, hidden) in [("/books", true), ("/books/kids", true), ("", false)] {
+            assert_eq!(around.hides(&find(path)), hidden, "{path}");
         }
-        let above = Config::parse(&format!(
-            "state = \"{r}/state\"\nlibrary = []\n{}",
-            place(&r, "", "\"adults\"")
-        ))
-        .unwrap();
-        let e = open(&above).map(drop).unwrap_err();
-        assert!(e.contains("pass for the drive"), "{e}");
+        // As it is by a mount elsewhere, or of what is mounted in it.
+        let one = |device, path: &str| Found {
+            real: "/".into(),
+            up: vec![(9, 9)],
+            holds: vec![is(device, path)],
+            kind: Vec::new(),
+        };
+        let shelf = Found {
+            holds: vec![is((8, 1), "/books"), is((8, 2), "/more")],
+            up: vec![(9, 8)],
+            ..one((8, 1), "/books")
+        };
+        for (found, inside) in [
+            (one((8, 1), "/books/kids"), true),
+            (one((8, 2), "/more/of/it"), true),
+            (one((8, 2), "/"), false),
+            (one((8, 3), "/books"), false),
+        ] {
+            assert_eq!(found.is_in(&shelf), inside, "{found:?}");
+        }
     }
 
+    /// Nothing can be told apart from a folder that is not there.
     #[test]
-    fn a_folder_that_is_not_there_is_refused() {
+    fn what_is_never_shared_must_be_there() {
         let (root, r) = disk();
+        for gone in ["books", "state", "depot"] {
+            std::fs::rename(root.path().join(gone), root.path().join("away")).unwrap();
+            let e = on_disk(&r, &["/films"]).unwrap_err();
+            assert!(e.contains(gone) && e.contains("until it is there"), "{e}");
+            std::fs::rename(root.path().join("away"), root.path().join(gone)).unwrap();
+        }
+        assert_eq!(on_disk(&r, &["/films"]), Ok(()));
         std::fs::write(root.path().join("file"), "").unwrap();
-        for (path, why) in [("/nope", "nope"), ("/file", "not a folder")] {
-            let e = on_disk(&r, &place(&r, path, "\"adults\"")).unwrap_err();
-            assert!(e.contains(why), "{e}");
-        }
-        for gone in ["books", "state"] {
-            let _ = std::fs::remove_dir_all(root.path().join(gone));
-            let e = on_disk(&r, &place(&r, "/films", "\"adults\"")).unwrap_err();
-            assert!(e.contains(gone), "{gone}: {e}");
-            std::fs::create_dir(root.path().join(gone)).unwrap();
+        for path in ["file", "nope"] {
+            open(&root.path().join(path), true).unwrap_err();
         }
     }
 
     #[test]
     fn a_folder_is_one_drives_at_a_time() {
         let (_root, r) = disk();
-        let family = config(&r, &place(&r, "/family", "\"everyone\""));
-        let first = open(&family).unwrap();
-        hold(&first[0], "another drive").unwrap();
-        let second = open(&family).unwrap();
-        let e = hold(&second[0], "another drive").unwrap_err();
-        assert!(e.contains("another drive"), "{e}");
+        let family = || open(Path::new(&format!("{r}/family")), true).unwrap();
+        let (first, second) = (family(), family());
+        hold(&first, "taken").unwrap();
+        assert_eq!(hold(&second, "taken"), Err("taken".into()));
         drop(first);
-        hold(&second[0], "another drive").unwrap();
+        hold(&second, "taken").unwrap();
     }
 
     fn at(mounts: &str, path: &str) -> At {

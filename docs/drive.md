@@ -20,17 +20,17 @@ drive promises, and to whom.
 ## What it does not do
 
 The drive is the open part: browsing, fetching, adding, moving and taking
-away files, in the folders a home chose to share. Sharing links, a file's
-earlier versions, rights finer than a folder, audit, and documents edited
-together are not here; an organisation's layer adds them above this one,
-through the same contract. Nor does it search inside files, make
+away files, in the folders the home's owners chose to share. Sharing links,
+a file's earlier versions, rights finer than a folder, audit, and documents
+edited together are not here; an organisation's layer adds them above this
+one, through the same contract. Nor does it search inside files, make
 thumbnails or play anything: books are read through pub's library, and
 films and music will be played through their own app, from the same
 folders.
 
 Know these too before you rely on it:
 
-- pub's front has no place for the drive yet. What is here is the server and
+- pub's front has no screen for the drive yet. What is here is the server and
   its contract, for a program to call.
 - It is no backup. The trash is on the same disk as the files.
 - The trash is emptied by hand ([The trash](#the-trash)). Until then what
@@ -92,23 +92,35 @@ The names and paths below are examples.
    find /srv/family -type f -exec chmod 660 {} +
    ```
 
-3. **Say what it serves**, in `/etc/kuri-pub-drive.toml`:
+3. **Say where it may share from**, in `/etc/kuri-pub-drive.toml`:
 
    ```toml
-   state = "/var/lib/kuri-pub-drive"  # its key and the gateway's address
-   library = ["/srv/books"]           # the folders pub's library serves, or []
-
-   [[place]]
-   name = "Family"
-   path = "/srv/family"
-   write = "everyone"
+   # Where the drive keeps its key, the gateway's address, and the places.
+   state = "/var/lib/kuri-pub-drive"
+   # The folders it may make places in. The home's owners pick from what is in
+   # them, in the app, and nothing outside them is ever shared.
+   roots = ["/srv"]
+   # Folders in the roots that no place may meet and no one is shown.
+   keep_out = ["/srv/depot"]
+   # The folders pub's library serves, or [] if there is no library.
+   library = ["/srv/books"]
    ```
 
-   `library` must be said. [Places](#places) has the rest: who may read and
-   who may change each, and a folder of each person's own. Keep out of every
-   place what other services keep to themselves: the gateway's directory, a
-   depot's store, the library bridge's `state`, and this file. The drive
-   knows only of its own.
+   `state` and `roots` must be said. The drive shares nothing for being
+   given a root: what is shared, and with whom, the owners say later
+   ([Places](#places)).
+
+   In `keep_out`, list what other programs on this machine keep to
+   themselves inside a root: the gateway's directory, a depot's store, the
+   library bridge's `state`. The drive knows by itself only of its own
+   `state`.
+
+   `library` is for a home that has no setup ([setup.md](setup.md)). With
+   one, leave it out: setup tells the drive, and until then the drive
+   answers nobody else. What is said here and what setup tells are both
+   kept out.
+
+   `max_file_gib` is the largest file a `put` takes: 64 if it is not said.
 
 4. **Pair it with the gateway.** On the gateway's machine, as the user that
    runs the gateway:
@@ -132,21 +144,22 @@ The names and paths below are examples.
    ```
 
    ```text
-   serving pub-drive as 3f1c7a09d2 through the gateway 9a04be61f7: Family (/srv/family)
+   serving pub-drive as 3f1c7a09d2 through the gateway 9a04be61f7
+   no place yet: an owner of the home adds them, in the app
    registered with the gateway: devices paired with it reach the drive
    ```
 
    It pairs, removes the ticket, and finds the gateway by itself from then
-   on. This first time it may say, before the second line, that the gateway
+   on. This first time it may say, before the last line, that the gateway
    refused it: it had asked before it was paired. If it does not start, it
-   says why and which folder it is about. Then have the system start it,
-   after the disks are mounted. With systemd, in
+   says why, and if a folder it was given is not there, it says so. Then
+   have the system start it, after the disks are mounted. With systemd, in
    `/etc/systemd/system/kuri-pub-drive.service`:
 
    ```ini
    [Unit]
    Description=pub's drive
-   RequiresMountsFor=/srv/family /srv/books
+   RequiresMountsFor=/srv
    Wants=network-online.target
    After=network-online.target
 
@@ -168,133 +181,139 @@ The names and paths below are examples.
    the gateway's machine:
 
    ```text
+   kuri-link-gateway pair phone --role app --app pub-drive --person di --owner
    kuri-link-gateway pair phone --role app --app pub-drive --person ana --adult
    kuri-link-gateway pair phone --role app --app pub-drive --person bo
    kuri-link-gateway household
    ```
 
-   `ana` is an adult, and `bo`, of whom nothing else is said, under age. Add
-   `--app` once more for each other app the device may use. For a device
-   already paired, `kuri-link-gateway scope KEY` with every `--app` it is to
-   have, the drive's among them, gives it those; `kuri-link-gateway status`
-   shows the keys. [Who](#who) says what each person and device gets.
+   `di` is an owner of the home, who says what is shared; `ana` is an adult,
+   and `bo`, of whom nothing else is said, under age. Add `--app` once more
+   for each other app the device may use. For a device already paired,
+   `kuri-link-gateway scope KEY` with every `--app` it is to have, the
+   drive's among them, gives it those; `kuri-link-gateway status` shows the
+   keys. [Who](#who) says what each person and device gets.
 
-Start the drive again after changing its config, and after mounting or moving
-any folder it names.
+7. **Share a folder.** From here on nothing is done on this machine. On an
+   owner's device, pick a folder in one of the roots and give it a name. It
+   is the owners' alone until you say who reads it and who changes it.
+
+Start the drive again after changing its config.
 
 ### Moving over an installation from before
 
-One whose config lists the `adults` moves over in this order. Until the last
-step everything works as it did.
+A drive whose config lists its places, or the `adults`, moves over in this
+order. Until the last step everything works as it did.
 
 1. Bring the gateway to Kuri Link 0.7.0 or later. Copy its directory first:
    an older gateway does not start on what a newer one has written.
 2. Say who lives in the home, each person once, with `--adult` or `--owner`
-   for those who are:
+   for those who are. At least one is an owner:
 
    ```text
+   kuri-link-gateway pair phone --nothing --person di --owner
    kuri-link-gateway pair phone --nothing --person ana --adult
    kuri-link-gateway pair phone --nothing --person bo
    kuri-link-gateway household
    ```
 
-   Saying it is all the first two are for. Each also prints a ticket, which
+   Saying it is all the first three are for. Each also prints a ticket, which
    no device needs: withdraw it (`kuri-link-gateway withdraw NAME`, with the
    ticket's name) or let it expire. Check the names against `household`
    before going on: by hand, someone said to be an adult cannot be made a
    minor again. Someone left out is refused by the drive from the last step
    on. If the library's bridge has moved over already, this is done.
-3. Stop the drive, take the line `adults` out of its config, add `library`
-   if it is not there, and start the new one.
+3. Write down the places. Then stop the drive, take the line `adults` and
+   every `[[place]]` out of its config, add `roots`, which are folders that
+   hold those of the places, and `library` if it is not there, and start the
+   new one.
+4. As an owner, add each place again, with the folder it had and who reads
+   and changes it. One whose path ended in `{person}` is now each person's
+   own, in the folder before that. Until then no one sees any of them.
 
-The places, their files and their trash stay as they are. Two things change:
+The files stay as they are, and so does the trash in each folder. Two things
+change:
 
 - A device paired before there were roles is a `preview`, which only looks,
   and a role never changes. To add files from it, unpair it
   (`kuri-link-gateway unpair KEY`) and pair it anew with `--role app`.
-- The new drive does not start on a config the old one took if two folders in
-  it meet, or it cannot tell whether they do, or a place that is changed is
-  on a network share or a FAT disk. It says which.
+- Adding a place is refused, and says why, if its folder meets another or
+  the drive cannot tell whether it does, and one on a network share or a FAT
+  disk is only read.
 
 ## Places
 
-> **Changing:** [setup.md](setup.md#the-drive). Places move out of the config
-> file into the drive's state. An owner's device adds them one at a time,
-> through [owner methods](#the-owners-and-setups-methods), and a fresh drive
-> shares nothing. What follows describes the config this replaces.
-
 A home does not give the drive its disks. It names **places**: folders on
-this machine, each with who may see it and who may change it.
+this machine, each with who may read it and who may change it. The home's
+owners add them, one at a time, from the app or the setup page, and nothing
+on this machine is edited for it. A fresh drive has none and shares nothing.
 
-```toml
-[[place]]
-name = "Mine"                     # what the front shows
-path = "/srv/home/{person}"       # {person}: each person's own folder
-write = "self"
+A place is a folder in one of the roots, and:
 
-[[place]]
-name = "Family"
-path = "/srv/family"
-read = ["ana", "bo", "di"]
-write = ["ana", "bo"]
+- **a name**, which the front shows. It may change; the folder does not.
+- **who reads it and who changes it**: the owners, the adults or everyone,
+  and any others by name. Whoever changes a place reads it. A new one is
+  the owners' alone until they say otherwise. Who is an owner or an adult,
+  and that a person named is still of the household, is said by the home's
+  gateway on each request, below.
+- **nobody**, for who changes it, makes a place that is only read, by the
+  owners too: the drive puts nothing of its own there, so the drive's user
+  needs no right to write it, and its disk may be mounted read-only.
+- **each person's own, in this folder**, for a place that is added once and
+  is another folder for each person: `/srv/home` holds `/srv/home/ana` and
+  `/srv/home/bo`, each made the first time they ask, and no one else's, not
+  even an owner's to look into. Who reads and who changes it says who has
+  one.
+- **what is in it** (`files`, `books`, `video`, `music` or `games`), which
+  tells the front which app opens it. The drive itself treats every place
+  alike.
 
-[[place]]
-name = "Films"
-path = "/srv/films"
-read = "adults"
-kind = "video"                    # a hint for the front, below
-```
+Three things hold whoever asks:
 
-- `read` and `write` are a list of persons, `adults`, `everyone`, or `self`
-  for a place with `{person}`. Write takes in read. A place no one may read
-  is refused at start. Who is an adult, and that a person named is still of
-  the household, is said by the home's gateway on each request, below.
-- A place with `{person}`, which must be the last name of its path, is a
-  different folder for each person, made the first time they ask, and no
-  one else's: its `read` and `write` can only be `self`.
-- A place with no `write` is only ever read: the drive puts nothing of its
-  own there, not even a person's own folder, so it may be mounted
-  read-only.
-- No place's folder is, holds or is inside another's, so each file is
-  under one rule. Nor may one meet the drive's own `state`, where its key
-  is.
-- `kind` (`files` by default, `books`, `video`, `music`, `games`; any
-  other word is refused) tells the front which app opens what is inside.
-  The drive itself treats every place alike.
-- `max_file_gib`, beside `state` at the top, is the largest file a `put`
-  takes: 64 if it is not said.
+- **Each file is under one rule.** No place's folder is, holds or is inside
+  another's.
+- **What is not to be shared is not to be picked**: the drive's own `state`,
+  where its key is, and whatever `keep_out` lists. Neither is shown when an
+  owner looks for a folder.
 - **Books stay with the library.** A minor's books are kept from them by
   their age rating, which only the library applies. A folder the library
   serves is therefore never in a place, whoever may read it: a place for
-  adults alone would be one word in this file away from giving every book to
-  a minor. The config's `library` lists those
-  folders, `[]` if there is none, and the drive refuses to start with a
-  place whose folder is, holds or is inside one of them. Adults manage the
-  library's files over the home's share.
+  adults alone would be one tap away from giving every book to a minor.
+  Setup tells the drive which folders those are, before the library serves
+  them, and is refused one that a place has; the drive refuses a place that
+  is, holds or is inside one. Adults manage the library's files over the
+  home's share.
 
-One drive at a time changes a folder: a second, started on a folder of the
+When a person leaves the home, or the drive is taken from them, their next
+request is refused, and setup has the drive take them out of every place's
+list. Their own folder and all files stay where they are.
+
+One drive at a time changes a folder: a second, given a folder of the
 first's, is refused.
 
 ### How folders are told apart
 
-Before it answers anyone, the drive opens each place's folder and finds each
-of the library's, and goes by the folders themselves, not by their paths: a
-link to a library folder is that folder, and so is a mount of it, or of a
-part of a disk that holds it, wherever it is mounted (a container's volumes
-are such mounts), or one mounted somewhere inside a place. From then on it
-serves the folders it opened, whatever their paths lead to later. So:
+When a place is added, when the library is given a folder, and as the drive
+starts, it opens the folders and goes by those themselves, not by their
+paths: a link to a library folder is that folder, and so is a mount of it, or
+of a part of a disk that holds it, wherever it is mounted (a container's
+volumes are such mounts), or one mounted somewhere inside a place. From then
+on it serves the folder it opened, whatever its path leads to later. So:
 
-- The drive must see the library's folders, though it needs no right to read
-  what is in them. In a container, mount them too, read-only. One that is not
-  there stops the drive from starting.
-- Start it once the disks are mounted, and again after mounting or moving
-  any of these folders: it looks once, as it starts.
-- Where it cannot tell whether two folders meet, it does not start either.
+- The drive must see the library's folders and those in `keep_out`, though
+  it needs no right to read what is in them. In a container, mount them too,
+  read-only. While one is not there nothing can be told apart from it: no
+  place is added, and as the drive starts all are closed.
+- Start it once the disks are mounted, and again after mounting something
+  inside a place or a folder of the library's: it does not see that by
+  itself.
+- Where it cannot tell whether two folders meet, the second is refused.
   Three kinds of mount show files that are somewhere else as well and do not
   say where:
   - a union of disks (mergerfs, overlayfs). Two folders of one union are told
-    apart by their paths on it, so give the places, `library` and `state` all
-    as folders of the union, or all as folders of the disks under it;
+    apart by their paths on it, so give the roots, `library`, `keep_out` and
+    `state` all as folders of the union, or all as folders of the disks
+    under it;
   - a network share, which may be this machine's own. Give the folder as it
     is on the disk;
   - the root of a chroot, which the kernel does not list among the mounts.
@@ -303,6 +322,10 @@ serves the folders it opened, whatever their paths lead to later. So:
 - It does not see that a file in a place is a copy of a book, or a hard link
   to one.
 
+A place whose folder is not there, or no longer apart from the rest, does not
+keep the drive from starting. It is **closed**: the others are served, the
+owners see why, and it is served again by itself once that is put right.
+
 ### What a place is on
 
 A place that is changed is on a file system of this machine's own disks, and
@@ -310,7 +333,8 @@ one that keeps files apart from each other: ext4, XFS, Btrfs, ZFS and the
 like. Over a network share (NFS, SMB, a virtual machine's shared folder) the
 drive would learn late or never that a PC changed a file, and FAT and exFAT
 keep too little of a file to tell. The drive refuses to change anything on
-those, by name. A place that is only read may be on them.
+those, by name. A place that is only read may be on them, and one added
+there, or on a disk mounted read-only, is that by itself.
 
 A disk mounted inside a place is only read as well, since nothing can be
 renamed from one file system to another: every change there is refused,
@@ -335,8 +359,12 @@ the household, and under age.
   drive at once; their folder and its files stay where they are.
 - Someone of the household no place names is someone all the same: `places`
   answers them with an empty list, and a place they name is `not_found`.
-- `everyone` is every person of the household. `adults` are those of them it
-  says are not minors.
+- `everyone` is every person of the household. `adults` are the owners, and
+  those of the others it says are not minors.
+- **Owners** say what is shared, from a device paired as `app` or `setup`.
+  An owner on any other device is told `read_only`, as anyone else is: the
+  everyday page is code that the home's own assistant may change, so nothing
+  that could widen what is shared is done from there.
 - What a device may do for its person goes by the role it was paired with
   ([setup.md](setup.md), "What a device may use"). An `app` or `page` device
   may do all its person may. A `preview` device only looks: every change is
@@ -352,6 +380,9 @@ the household, and under age.
 
 A config from before that lists the `adults` itself is refused at start
 ([Moving over](#moving-over-an-installation-from-before)).
+
+Other services of the home ask nothing of the drive but what setup does,
+[below](#the-owners-and-setups-methods), and none is answered as a person.
 
 The drive runs as one user of this machine, which owns the places' folders
 or may write them, and nothing else. Every person's rights are the drive's
@@ -524,13 +555,13 @@ where `group` is `nobody`, `owners`, `adults` or `everyone`.
   reads. `persons` are let in besides the group: a list alone is `owners`
   and those persons. `nobody`, for `write` alone, is a place that is only
   read, by owners too. Who changes a place reads it, whatever `read` says.
-- **`add_place`** makes a place of a folder that is there, below one of the
-  roots. What it does not say is the narrowest: `read` and `write` are the
-  owners' alone, or `write` is nobody's where the disk takes no change
-  (`only_read`). With `each` it is each person's own: a folder for each in
-  this one, made when they first ask, for those `read` and `write` name. No
-  one reaches another's, not even an owner. A place never becomes one or
-  stops being one, nor changes its folder: remove it and add another.
+- **`add_place`** makes a place of a folder that is there: one of the roots,
+  or one below it. What it does not say is the narrowest: `read` and `write`
+  are the owners' alone, or `write` is nobody's where the disk takes no
+  change (`only_read`). With `each` it is each person's own: a folder for
+  each in this one, made when they first ask, for those `read` and `write`
+  name. No one reaches another's, not even an owner. A place never becomes
+  one or stops being one, nor changes its folder: remove it and add another.
 - **`change_place`** changes what it names and leaves the rest. It and
   `remove_place` take the place's `tag` as last seen, and are `conflict` if
   it changed since, so of two owners who change one place at once, one is
@@ -578,8 +609,9 @@ Their faults, besides those above:
   [cannot tell](#how-folders-are-told-apart). The detail says which.
 - `not_found`: no such root, folder or place.
 - `conflict`: the place changed since its `tag` was seen.
-- `bad_name`: the name breaks the rule above or is another place's, or a
-  list names no person.
+- `bad_name`: the name breaks the rule above or is another place's; a list
+  names someone who can be no person; or a `group` or a `kind` is none the
+  drive knows, as one of a later version. Nothing is changed then.
 - `read_only`: also a `write` other than nobody's where the disk takes no
   change.
 - `too_large`: more places, persons or folders than there may be.
@@ -634,5 +666,32 @@ running. This is what was removed from `/srv/family` more than 30 days ago:
 find /srv/family/.kuri-drive/trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} +
 ```
 
-A place with `{person}` has a trash in each person's folder:
+A place that is each person's own has a trash in each person's folder:
 `/srv/home/*/.kuri-drive/trash`.
+
+### What the drive keeps
+
+In its `state`, which is the drive's user's alone (0700):
+
+| File | What |
+|---|---|
+| `backend.key` | its key: whoever has it can pass for the drive |
+| `gateway` | where the gateway is |
+| `gateway.ticket` | the ticket it is paired with, gone once it is |
+| `places.json` | the places, who reads and who changes each, the library's folders as setup told them, and whom it was asked to forget |
+
+`places.json` is one file, 0600, written whole for each change: to a new file
+beside it, brought to the disk, and only then given its name. A change is
+answered after that, so a drive killed at any moment, or one whose power
+fails, comes back with the list before the change or the one after, whole.
+Should the disk fail between the name and the answer, the change is made and
+answered with `storage`, which says that it may not last.
+
+A `places.json` that is damaged stops the drive from starting: starting with
+none would forget which folders are the library's. So does one that a later
+version of the drive wrote and that says something this one does not know, a
+group it has not heard of or who of a group is left out: read without that, a
+place could be shown to more people than its owners said. Put back a copy, or
+move it away to begin with no place, and add them again. The files stay where
+they are either way, and each folder keeps its trash. A `state` other users
+can write is refused too, since whoever writes there says who reads what.

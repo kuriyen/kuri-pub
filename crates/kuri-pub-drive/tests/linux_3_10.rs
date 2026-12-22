@@ -8,18 +8,17 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use std::sync::Arc;
+mod home;
 
-use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Service, Value};
+use home::{Setup, answered, call, call_as, di, open, place, service, setup};
 use kuri_pub::drive::{
-    self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place, PutArgs, PutResult,
-    RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
+    self, BrowseArgs, ChangePlaceArgs, Entry, EntryPage, FolderPage, GetArgs, Group,
+    LibraryFoldersArgs, ListArgs, MoveArgs, PathArgs, Place, PlaceRule, PutArgs, RemoveArgs,
+    RemovePlaceArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
 };
-use kuri_pub_drive::config::Config;
-use kuri_pub_drive::service::Drive;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use rustix::fs::{AtFlags, CWD, RenameFlags, StatxFlags};
 use rustix::io::Errno;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The first call of this architecture's table that Linux 3.10 has not:
 /// `sched_setattr`, of 3.14. Calls are only ever added at the end.
@@ -79,60 +78,10 @@ fn as_linux_3_10() {
     );
 }
 
-fn ana() -> Caller {
-    let said = |k: &str, v| (Value::Text(k.into()), v);
-    Caller {
-        origin: Origin::Peer(NodeKey::generate().public()),
-        claims: Value::Map(vec![
-            said("person", Value::Text("ana".into())),
-            said("role", Value::Text("app".into())),
-            said("household", Value::Bool(true)),
-        ]),
-    }
-}
-
-async fn call<T: serde::de::DeserializeOwned>(
-    drive: &Arc<Drive>,
-    method: &str,
-    args: impl serde::Serialize,
-) -> Result<T, String> {
-    let args = kuri_link::to_value(&args).unwrap();
-    match drive.clone().call(ana(), method.into(), args).await {
-        Ok(value) => Ok(kuri_link::from_value(value).unwrap()),
-        Err(AppError::Failed(detail)) => Err(detail),
-        Err(e) => panic!("{method}: {e}"),
-    }
-}
-
-async fn open(
-    drive: &Arc<Drive>,
-    method: &str,
-    args: impl serde::Serialize,
-    send: &[u8],
-) -> Result<Vec<u8>, String> {
-    let args = kuri_link::to_value(&args).unwrap();
-    let run = match drive.clone().accept_open(ana(), method.into(), args).await {
-        Ok(run) => run,
-        Err(AppError::Failed(detail)) => return Err(detail),
-        Err(e) => panic!("{method}: {e}"),
-    };
-    let (ours, theirs) = tokio::io::duplex(1 << 16);
-    let (recv, sender) = tokio::io::split(ours);
-    let (mut from, mut to) = tokio::io::split(theirs);
-    let server = tokio::spawn(run(Duplex {
-        send: Box::new(sender),
-        recv: Box::new(recv),
-    }));
-    to.write_all(send).await.unwrap();
-    to.shutdown().await.unwrap();
-    let mut got = Vec::new();
-    from.read_to_end(&mut got).await.unwrap();
-    server.await.unwrap();
-    Ok(got)
-}
+const ANA: Option<&str> = Some("ana");
 
 async fn put(
-    drive: &Arc<Drive>,
+    s: &Setup,
     place: &str,
     path: &str,
     bytes: &[u8],
@@ -144,9 +93,7 @@ async fn put(
         size: bytes.len() as u64,
         replace,
     };
-    let got = open(drive, drive::PUT, args, bytes).await?;
-    let result: PutResult = ciborium::from_reader(got.as_slice()).unwrap();
-    result.into_result().map_err(|fault| fault.to_string())
+    answered(&open(s, ANA, drive::PUT, args, bytes).await?)
 }
 
 #[test]
@@ -159,48 +106,37 @@ fn all_the_drive_does_is_done_with_the_calls_of_linux_3_10() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(everything());
+            .block_on(async {
+                files(&setup().await).await;
+                places(setup().await).await;
+            });
     })
     .join()
     .unwrap();
 }
 
-async fn everything() {
-    let root = tempfile::tempdir().unwrap();
-    for dir in ["home", "family", "books", "state"] {
-        std::fs::create_dir(root.path().join(dir)).unwrap();
-    }
-    let r = root.path().display();
-    let config = Config::parse(&format!(
-        "state = \"{r}/state\"\nlibrary = [\"{r}/books\"]\n\
-         [[place]]\nname = \"Mine\"\npath = \"{r}/home/{{person}}\"\nwrite = \"self\"\n\
-         [[place]]\nname = \"Family\"\npath = \"{r}/family\"\nwrite = \"everyone\"\n"
-    ))
-    .unwrap();
-    let drive = &Arc::new(Drive::new(config).unwrap());
-    let places: Vec<Place> = call(drive, drive::PLACES, ()).await.unwrap();
-    assert_eq!(places.len(), 2);
-
+/// All that is done with files.
+async fn files(s: &Setup) {
     for place in ["Mine", "Family"] {
         let at = |path: &str| PathArgs {
             place: place.into(),
             path: path.into(),
         };
-        let folder: Entry = call(drive, drive::MKDIR, at("d")).await.unwrap();
-        let one = put(drive, place, "d/a", b"one", None).await.unwrap();
+        let folder: Entry = call(s, ANA, drive::MKDIR, at("d")).await.unwrap();
+        let one = put(s, place, "d/a", b"one", None).await.unwrap();
         // Nothing is replaced unseen, and what is seen is.
-        let e = put(drive, place, "d/a", b"two", None).await.unwrap_err();
+        let e = put(s, place, "d/a", b"two", None).await.unwrap_err();
         assert!(e.starts_with("conflict"), "{e}");
-        let e = put(drive, place, "d/a", b"2", Some("old".into())).await;
+        let e = put(s, place, "d/a", b"2", Some("old".into())).await;
         assert!(e.unwrap_err().starts_with("conflict"));
-        let two = put(drive, place, "d/a", b"the second", Some(one.tag)).await;
+        let two = put(s, place, "d/a", b"the second", Some(one.tag)).await;
         let get = GetArgs {
             place: place.into(),
             path: "d/a".into(),
             offset: Some(4),
             tag: Some(two.unwrap().tag),
         };
-        assert_eq!(open(drive, drive::GET, get, b"").await.unwrap(), b"second");
+        assert_eq!(open(s, ANA, drive::GET, get, b"").await.unwrap(), b"second");
 
         // A file and a folder moved, and neither to a name that is taken.
         let mv = |from: &str, to: &str, tag: &str| MoveArgs {
@@ -209,27 +145,28 @@ async fn everything() {
             to: to.into(),
             tag: tag.into(),
         };
-        put(drive, place, "b", b"b", None).await.unwrap();
-        let a: Entry = call(drive, drive::STAT, at("d/a")).await.unwrap();
+        put(s, place, "b", b"b", None).await.unwrap();
+        let a: Entry = call(s, ANA, drive::STAT, at("d/a")).await.unwrap();
         for to in ["b", "d"] {
-            let e = call::<Entry>(drive, drive::MOVE, mv("d/a", to, &a.tag)).await;
+            let e = call::<Entry>(s, ANA, drive::MOVE, mv("d/a", to, &a.tag)).await;
             assert!(e.unwrap_err().starts_with("conflict"), "{to}");
         }
-        let a: Entry = call(drive, drive::MOVE, mv("d/a", "a", &a.tag))
+        let a: Entry = call(s, ANA, drive::MOVE, mv("d/a", "a", &a.tag))
             .await
             .unwrap();
-        let d: Entry = call(drive, drive::STAT, at("d")).await.unwrap();
+        let d: Entry = call(s, ANA, drive::STAT, at("d")).await.unwrap();
         assert_ne!(d.tag, folder.tag);
         for to in ["a", "d/d"] {
-            let e = call::<Entry>(drive, drive::MOVE, mv("d", to, &d.tag)).await;
+            let e = call::<Entry>(s, ANA, drive::MOVE, mv("d", to, &d.tag)).await;
             assert!(e.is_err(), "{to}");
         }
-        call::<Entry>(drive, drive::MOVE, mv("d", "e", &d.tag))
+        call::<Entry>(s, ANA, drive::MOVE, mv("d", "e", &d.tag))
             .await
             .unwrap();
 
         let gone: Removed = call(
-            drive,
+            s,
+            ANA,
             drive::REMOVE,
             RemoveArgs {
                 place: place.into(),
@@ -247,10 +184,11 @@ async fn everything() {
         };
         let names =
             |page: EntryPage| -> Vec<String> { page.items.into_iter().map(|e| e.name).collect() };
-        let page: EntryPage = call(drive, drive::LIST, list()).await.unwrap();
+        let page: EntryPage = call(s, ANA, drive::LIST, list()).await.unwrap();
         assert_eq!(names(page), ["b", "e"]);
         let trash: TrashPage = call(
-            drive,
+            s,
+            ANA,
             drive::TRASH,
             TrashArgs {
                 place: place.into(),
@@ -267,8 +205,67 @@ async fn everything() {
             place: place.into(),
             trashed: gone.trashed,
         };
-        call::<Entry>(drive, drive::RESTORE, restore).await.unwrap();
-        let page: EntryPage = call(drive, drive::LIST, list()).await.unwrap();
+        call::<Entry>(s, ANA, drive::RESTORE, restore)
+            .await
+            .unwrap();
+        let page: EntryPage = call(s, ANA, drive::LIST, list()).await.unwrap();
         assert_eq!(names(page), ["a", "b", "e"]);
     }
+}
+
+/// All that is done with places, and that they are there again.
+async fn places(mut s: Setup) {
+    std::fs::create_dir(s.root.path().join("new")).unwrap();
+    let browse = BrowseArgs {
+        root: s.at(),
+        dir: String::new(),
+        after: None,
+        limit: None,
+    };
+    let page: FolderPage = call_as(&s, di("app"), drive::BROWSE, browse).await.unwrap();
+    let free: Vec<&str> = (page.items.iter())
+        .filter(|f| f.free)
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(free, ["new"]);
+    let new = s.add(place("New", "new")).await.unwrap();
+    let to_all = ChangePlaceArgs {
+        place: new.place,
+        tag: new.tag,
+        name: None,
+        kind: None,
+        read: Some(Group::Everyone.into()),
+        write: Some(home::who(Group::Owners, &["ana"])),
+    };
+    let open: PlaceRule = call_as(&s, di("app"), drive::CHANGE_PLACE, to_all)
+        .await
+        .unwrap();
+    put(&s, "New", "a", b"a", None).await.unwrap();
+    let library = LibraryFoldersArgs {
+        folders: vec![s.path("books")],
+    };
+    call_as::<()>(&s, service("setup"), drive::LIBRARY_FOLDERS, library)
+        .await
+        .unwrap();
+    let ana = ForgetArgs {
+        person: "ana".into(),
+        number: 1,
+    };
+    call_as::<()>(&s, service("setup"), FORGET, ana)
+        .await
+        .unwrap();
+
+    let s = s.again(false);
+    let new = s.rule("New").await;
+    assert_eq!((new.place, new.closed), (open.place, None));
+    assert_eq!(new.write, Group::Owners.into());
+    let gone = RemovePlaceArgs {
+        place: "New".into(),
+        tag: new.tag,
+    };
+    call_as::<()>(&s, di("app"), drive::REMOVE_PLACE, gone)
+        .await
+        .unwrap();
+    let places: Vec<Place> = call(&s, ANA, drive::PLACES, ()).await.unwrap();
+    assert_eq!(places.len(), 3);
 }

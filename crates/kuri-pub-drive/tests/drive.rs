@@ -1,169 +1,23 @@
 //! The drive as a Kuri Link service: who may do what in which place, and
 //! the bytes of a file both ways on its streams.
 
+mod home;
+
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Service, Value};
+use home::{
+    Setup, call, call_as, caller, claiming, code, config, device, di, fresh, open, place, service,
+    setup, start, within,
+};
+use kuri_link::{AppError, Caller, Duplex, Service, Value};
 use kuri_pub::access::{self, MethodKind};
 use kuri_pub::drive::{
-    self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place, PlaceKind, PutArgs,
-    PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
+    self, AddPlaceArgs, Entry, EntryPage, GetArgs, Group, ListArgs, MoveArgs, PathArgs, Place,
+    PlaceKind, PutArgs, PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
 };
-use kuri_pub_drive::config::Config;
 use kuri_pub_drive::service::Drive;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// A caller of whom the gateway says `claims`.
-fn claiming(claims: &[(&str, Value)]) -> Caller {
-    Caller {
-        origin: Origin::Peer(NodeKey::generate().public()),
-        claims: Value::Map(
-            claims
-                .iter()
-                .map(|(k, v)| (Value::Text((*k).into()), v.clone()))
-                .collect(),
-        ),
-    }
-}
-
-/// `person`'s device, as the gateway says it: whether they are of the
-/// household, and whether they are under age.
-fn device(person: &str, household: bool, minor: bool) -> Caller {
-    claiming(&[
-        ("person", Value::Text(person.into())),
-        ("role", Value::Text("app".into())),
-        ("household", Value::Bool(household)),
-        ("minor", Value::Bool(minor)),
-        ("owner", Value::Bool(false)),
-    ])
-}
-
-/// A caller the gateway says is `person`'s, or no one's. In this household
-/// ana is the adult; everyone else is under age.
-fn caller(person: Option<&str>) -> Caller {
-    match person {
-        Some(name) => device(name, true, name != "ana"),
-        None => claiming(&[("role", Value::Text("preview".into()))]),
-    }
-}
-
-struct Setup {
-    drive: Arc<Drive>,
-    root: tempfile::TempDir,
-}
-
-/// A drive with each person's own folder, a family folder everyone reads
-/// and ana and bo change, and films only adults read.
-fn setup() -> Setup {
-    let root = tempfile::tempdir().unwrap();
-    for dir in ["home", "family", "films", "books", "state"] {
-        std::fs::create_dir(root.path().join(dir)).unwrap();
-    }
-    std::fs::write(root.path().join("films/film.mkv"), b"0123456789").unwrap();
-    Setup {
-        drive: Arc::new(Drive::new(config(root.path())).unwrap()),
-        root,
-    }
-}
-
-fn config(root: &std::path::Path) -> Config {
-    let r = root.display();
-    Config::parse(&format!(
-        r#"
-        state = "{r}/state"
-        library = ["{r}/books"]
-        max_file_gib = 1
-
-        [[place]]
-        name = "Mine"
-        path = "{r}/home/{{person}}"
-        write = "self"
-
-        [[place]]
-        name = "Family"
-        path = "{r}/family"
-        read = "everyone"
-        write = ["ana", "bo"]
-
-        [[place]]
-        name = "Films"
-        path = "{r}/films"
-        read = "adults"
-        kind = "video"
-        "#
-    ))
-    .unwrap()
-}
-
-async fn call<T: serde::de::DeserializeOwned>(
-    s: &Setup,
-    who: Option<&str>,
-    method: &str,
-    args: impl serde::Serialize,
-) -> Result<T, String> {
-    call_as(s, caller(who), method, args).await
-}
-
-async fn call_as<T: serde::de::DeserializeOwned>(
-    s: &Setup,
-    who: Caller,
-    method: &str,
-    args: impl serde::Serialize,
-) -> Result<T, String> {
-    match s
-        .drive
-        .clone()
-        .call(who, method.into(), kuri_link::to_value(&args).unwrap())
-        .await
-    {
-        Ok(value) => Ok(kuri_link::from_value(value).unwrap()),
-        Err(AppError::Failed(detail)) => Err(detail),
-        Err(e) => panic!("{e}"),
-    }
-}
-
-/// Opens a stream, writes `send` and closes our side, and reads all that
-/// comes back.
-async fn open(
-    s: &Setup,
-    who: Option<&str>,
-    method: &str,
-    args: impl serde::Serialize,
-    send: &[u8],
-) -> Result<Vec<u8>, String> {
-    let run = match s
-        .drive
-        .clone()
-        .accept_open(
-            caller(who),
-            method.into(),
-            kuri_link::to_value(&args).unwrap(),
-        )
-        .await
-    {
-        Ok(run) => run,
-        Err(AppError::Failed(detail)) => return Err(detail),
-        Err(e) => panic!("{e}"),
-    };
-    let (ours, theirs) = tokio::io::duplex(1 << 16);
-    let (ours_recv, ours_send) = tokio::io::split(ours);
-    let (mut theirs_recv, mut theirs_send) = tokio::io::split(theirs);
-    let server = tokio::spawn(run(Duplex {
-        send: Box::new(ours_send),
-        recv: Box::new(ours_recv),
-    }));
-    theirs_send.write_all(send).await.unwrap();
-    theirs_send.shutdown().await.unwrap();
-    let mut got = Vec::new();
-    theirs_recv.read_to_end(&mut got).await.unwrap();
-    server.await.unwrap();
-    Ok(got)
-}
-
-fn code(detail: &str) -> &str {
-    detail.split(':').next().unwrap()
-}
 
 fn list(place: &str, dir: &str) -> ListArgs {
     ListArgs {
@@ -198,39 +52,39 @@ async fn refusal_at(s: &Setup, who: Caller, method: &str, place: &str, at: &str)
     let (place, tag) = (place.to_owned(), "a tag".to_owned());
     let at = at.to_owned();
     let args = match method {
-        drive::PLACES => kuri_link::to_value(&()),
-        drive::LIST if at == "plan.txt" => kuri_link::to_value(&list(&place, "")),
-        drive::LIST => kuri_link::to_value(&list(&place, &at)),
-        drive::STAT | drive::MKDIR => kuri_link::to_value(&path(&place, &at)),
-        drive::GET => kuri_link::to_value(&GetArgs {
+        drive::PLACES => s.by_id(()),
+        drive::LIST if at == "plan.txt" => s.by_id(list(&place, "")),
+        drive::LIST => s.by_id(list(&place, &at)),
+        drive::STAT | drive::MKDIR => s.by_id(path(&place, &at)),
+        drive::GET => s.by_id(GetArgs {
             place,
             path: at,
             offset: None,
             tag: None,
         }),
-        drive::PUT => kuri_link::to_value(&PutArgs {
+        drive::PUT => s.by_id(PutArgs {
             place,
             path: at,
             size: 1,
             replace: None,
         }),
-        drive::MOVE => kuri_link::to_value(&MoveArgs {
+        drive::MOVE => s.by_id(MoveArgs {
             place,
             from: at,
             to: "other.txt".into(),
             tag,
         }),
-        drive::REMOVE => kuri_link::to_value(&RemoveArgs {
+        drive::REMOVE => s.by_id(RemoveArgs {
             place,
             path: at,
             tag,
         }),
-        drive::TRASH => kuri_link::to_value(&TrashArgs {
+        drive::TRASH => s.by_id(TrashArgs {
             place,
             after: None,
             limit: None,
         }),
-        drive::RESTORE => kuri_link::to_value(&RestoreArgs {
+        drive::RESTORE => s.by_id(RestoreArgs {
             place,
             trashed: if at == "plan.txt" {
                 "00000000000000000001-x".into()
@@ -239,8 +93,7 @@ async fn refusal_at(s: &Setup, who: Caller, method: &str, place: &str, at: &str)
             },
         }),
         other => panic!("{other} is not a method of the drive"),
-    }
-    .unwrap();
+    };
     let answer = if drive::OPENS.contains(&method) {
         let opened = s.drive.clone().accept_open(who, method.into(), args).await;
         opened.map(drop)
@@ -253,7 +106,7 @@ async fn refusal_at(s: &Setup, who: Caller, method: &str, place: &str, at: &str)
     };
     match answer {
         Ok(()) => None,
-        Err(AppError::Failed(detail)) => Some(detail),
+        Err(kuri_link::AppError::Failed(detail)) => Some(detail),
         Err(e) => panic!("{method}: {e}"),
     }
 }
@@ -272,7 +125,7 @@ async fn put(s: &Setup, who: &str, place: &str, at: &str, bytes: &[u8]) -> Resul
 
 #[tokio::test]
 async fn a_device_paired_for_no_one_gets_nothing() {
-    let s = setup();
+    let s = setup().await;
     let e = call::<Vec<Place>>(&s, None, drive::PLACES, ())
         .await
         .unwrap_err();
@@ -287,12 +140,12 @@ async fn a_device_paired_for_no_one_gets_nothing() {
 /// on each request.
 #[tokio::test]
 async fn who_is_an_adult_is_what_the_household_says_now() {
-    let s = setup();
+    let s = setup().await;
     let films = |who: Caller| {
         let s = &s;
         async move {
             let places: Vec<Place> = call_as(s, who, drive::PLACES, ()).await.unwrap();
-            places.iter().any(|p| p.place == "Films")
+            places.iter().any(|p| p.name == "Films")
         }
     };
     let bo = |minor| device("bo", true, minor);
@@ -315,7 +168,7 @@ async fn who_is_an_adult_is_what_the_household_says_now() {
 /// household has the person still.
 #[tokio::test]
 async fn a_person_removed_from_the_household_gets_nothing() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "bo", "Family", "plan.txt", b"plan").await.unwrap();
     // Bo is on Family's list, and was given a folder of his own.
     let gone = || device("bo", false, false);
@@ -338,7 +191,7 @@ async fn a_person_removed_from_the_household_gets_nothing() {
 /// one paired for every method by hand.
 #[tokio::test]
 async fn a_device_does_only_what_its_role_is_for() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "bo", "Family", "plan.txt", b"plan").await.unwrap();
     let text = |t: &str| Value::Text(t.into());
     // Bo may change Family, and is an owner or not.
@@ -369,12 +222,11 @@ async fn a_device_does_only_what_its_role_is_for() {
         (&["app", "app"], true, &nothing),
     ];
     for (roles, owner, expected) in cases {
-        let theirs = |m: &&access::Method| matches!(m.kind, MethodKind::Read | MethodKind::Member);
-        for method in access::DRIVE.iter().filter(theirs) {
-            let what = format!("{roles:?} {owner} {}", method.name);
-            let e = refusal(&s, bo(roles, owner), method.name, "Family").await;
+        for method in persons() {
+            let what = format!("{roles:?} {owner} {method}");
+            let e = refusal(&s, bo(roles, owner), method, "Family").await;
             let e = e.as_deref().map(code);
-            match expected(method.kind) {
+            match expected(access::Method::of(access::DRIVE, method).unwrap().kind) {
                 Some(refused) => assert_eq!(e, Some(refused), "{what}"),
                 // Whatever the disk then says of the arguments.
                 None => assert!(
@@ -389,35 +241,19 @@ async fn a_device_does_only_what_its_role_is_for() {
         let places: Vec<Place> = call_as(&s, bo(&[role], true), drive::PLACES, ())
             .await
             .unwrap();
-        let family = places.iter().find(|p| p.place == "Family").unwrap();
+        let family = places.iter().find(|p| p.name == "Family").unwrap();
         assert_eq!(family.write, write, "{role}");
     }
 }
 
-/// The check against the library is made on the folders the drive opens, so
-/// there is no drive without it, and it is those folders that are served,
-/// whatever their paths lead to afterwards.
+/// A place's folder is seen to be apart from the library's once, as it is
+/// opened, so it is that folder which is served from then on, whatever its
+/// path leads to.
 #[tokio::test]
 async fn no_drive_serves_a_folder_it_did_not_check() {
-    let root = tempfile::tempdir().unwrap();
-    let r = root.path();
-    for dir in ["home", "family", "books", "state"] {
-        std::fs::create_dir(r.join(dir)).unwrap();
-    }
-    // Films are the library's, by a link.
-    std::os::unix::fs::symlink(r.join("books"), r.join("films")).unwrap();
-    let e = Drive::new(config(r)).unwrap_err();
-    assert!(e.contains("Films") && e.contains("age rating"), "{e}");
-
-    std::fs::remove_file(r.join("films")).unwrap();
-    std::fs::create_dir(r.join("films")).unwrap();
-    std::fs::write(r.join("books/book.pdf"), b"a book").unwrap();
-    std::fs::create_dir(r.join("books/bo")).unwrap();
-    let s = Setup {
-        drive: Arc::new(Drive::new(config(r)).unwrap()),
-        root,
-    };
+    let s = setup().await;
     let r = s.root.path();
+    std::fs::create_dir(r.join("books/bo")).unwrap();
     // The folder for everyone's own, and the family's, now lead there.
     for dir in ["home", "family"] {
         std::fs::rename(r.join(dir), r.join(format!("{dir} before"))).unwrap();
@@ -434,77 +270,94 @@ async fn no_drive_serves_a_folder_it_did_not_check() {
     assert!(r.join("family before/new").exists());
     assert_eq!(std::fs::read_dir(r.join("books")).unwrap().count(), 2);
     assert_eq!(std::fs::read_dir(r.join("books/bo")).unwrap().count(), 0);
+
+    // Nor does it once it has started again: no link is followed.
+    let s = s.again(true);
+    for place in ["Mine", "Family"] {
+        let e = refusal(&s, caller(Some("bo")), drive::LIST, place).await;
+        assert_eq!(code(&e.unwrap()), "storage", "{place}");
+    }
 }
 
 /// Two drives would each clear what the other has on its way in.
 #[tokio::test]
 async fn a_folder_that_is_changed_is_one_drives_at_a_time() {
-    let s = setup();
-    put(&s, "ana", "Mine", "a", b"a").await.unwrap();
-    let e = Drive::new(config(s.root.path())).unwrap_err();
-    assert!(e.contains("Mine") && e.contains("another drive"), "{e}");
-    let Setup { drive, root } = s;
-    drop(drive);
-    Drive::new(config(root.path())).unwrap();
+    let s = setup().await;
+    let mut other = Setup {
+        drive: Arc::new(Drive::new(config(s.root.path(), "other", true)).unwrap()),
+        root: tempfile::tempdir().unwrap(),
+        ids: Default::default(),
+    };
+    let family = || AddPlaceArgs {
+        root: s.at(),
+        ..place("Family", "family")
+    };
+    let e = other.add(family()).await.unwrap_err();
+    assert_eq!(code(&e), "storage");
+    assert!(e.contains("another drive"), "{e}");
+    // One it only reads may be another's as well.
+    let read = AddPlaceArgs {
+        write: Some(Group::Nobody.into()),
+        ..family()
+    };
+    other.add(read).await.unwrap();
+    assert!(!s.root.path().join("other/.kuri-drive").exists());
 }
 
 /// A place no one may change is a folder the drive needs no right to write:
 /// nothing of its own is put there, and it may be mounted read-only.
 #[tokio::test]
 async fn a_place_no_one_changes_is_only_read() {
-    let root = tempfile::tempdir().unwrap();
-    let r = root.path();
-    for dir in ["films", "scans/bo", "state"] {
+    let mut s = fresh(true);
+    let r = s.root.path().to_owned();
+    for dir in ["shows", "scans/bo"] {
         std::fs::create_dir_all(r.join(dir)).unwrap();
     }
-    std::fs::write(r.join("films/film.mkv"), b"film").unwrap();
+    std::fs::write(r.join("shows/show.mkv"), b"show").unwrap();
     std::fs::write(r.join("scans/bo/page.pdf"), b"page").unwrap();
-    let at = r.display();
-    let config = || {
-        Config::parse(&format!(
-            "state = \"{at}/state\"\nlibrary = []\n\
-             [[place]]\nname = \"Films\"\npath = \"{at}/films\"\nread = \"everyone\"\n\
-             [[place]]\nname = \"Scans\"\npath = \"{at}/scans/{{person}}\"\nread = \"self\"\n"
-        ))
-        .unwrap()
-    };
     let read_only = |yes: bool| {
-        for dir in ["films", "scans/bo", "scans"] {
+        for dir in ["shows", "scans/bo", "scans"] {
             let mode = if yes { 0o555 } else { 0o755 };
             std::fs::set_permissions(r.join(dir), std::fs::Permissions::from_mode(mode)).unwrap();
         }
     };
     read_only(true);
-    let s = Setup {
-        drive: Arc::new(Drive::new(config()).unwrap()),
-        root: tempfile::tempdir().unwrap(),
-    };
-    for (place, name) in [("Films", "film.mkv"), ("Scans", "page.pdf")] {
+    for (name, dir, each) in [("Shows", "shows", false), ("Scans", "scans", true)] {
+        let args = AddPlaceArgs {
+            each,
+            read: Some(Group::Everyone.into()),
+            write: Some(Group::Nobody.into()),
+            ..place(name, dir)
+        };
+        s.add(args).await.unwrap();
+    }
+    for (place, name) in [("Shows", "show.mkv"), ("Scans", "page.pdf")] {
         let page: EntryPage = call(&s, Some("bo"), drive::LIST, list(place, ""))
             .await
             .unwrap();
         let names: Vec<&str> = page.items.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, [name]);
-        let e = refusal(&s, caller(Some("bo")), drive::PUT, place).await;
-        assert_eq!(code(&e.unwrap()), "read_only");
+        // Not by an owner of the home either.
+        for who in [caller(Some("bo")), di("app")] {
+            let e = refusal(&s, who, drive::PUT, place).await;
+            assert_eq!(code(&e.unwrap()), "read_only");
+        }
     }
     // No scans of ana's yet: no folder is made for her.
     let e = refusal(&s, caller(Some("ana")), drive::LIST, "Scans").await;
     assert_eq!(code(&e.unwrap()), "not_found");
-    // Another drive may read them as well.
-    Drive::new(config()).unwrap();
     read_only(false);
     let held = |dir: &str| std::fs::read_dir(r.join(dir)).unwrap().count();
-    assert_eq!((held("films"), held("scans"), held("scans/bo")), (1, 1, 1));
+    assert_eq!((held("shows"), held("scans"), held("scans/bo")), (1, 1, 1));
 }
 
 #[tokio::test]
 async fn each_person_sees_the_places_they_may_read() {
-    let s = setup();
+    let s = setup().await;
     let ana: Vec<Place> = call(&s, Some("ana"), drive::PLACES, ()).await.unwrap();
     let seen: Vec<(&str, bool, PlaceKind)> = ana
         .iter()
-        .map(|p| (p.place.as_str(), p.write, p.kind))
+        .map(|p| (p.name.as_str(), p.write, p.kind))
         .collect();
     assert_eq!(
         seen,
@@ -515,7 +368,7 @@ async fn each_person_sees_the_places_they_may_read() {
         ]
     );
     let cy: Vec<Place> = call(&s, Some("cy"), drive::PLACES, ()).await.unwrap();
-    let seen: Vec<(&str, bool)> = cy.iter().map(|p| (p.place.as_str(), p.write)).collect();
+    let seen: Vec<(&str, bool)> = cy.iter().map(|p| (p.name.as_str(), p.write)).collect();
     assert_eq!(seen, [("Mine", true), ("Family", false)]);
 
     // A place one may not read is not there, as one that does not exist.
@@ -546,30 +399,37 @@ async fn each_person_sees_the_places_they_may_read() {
 /// method.
 #[tokio::test]
 async fn a_field_the_drive_does_not_know_is_refused() {
-    let s = setup();
-    let ana = || caller(Some("ana"));
-    for method in persons() {
+    let s = setup().await;
+    for method in access::DRIVE {
+        let (who, name) = match method.kind {
+            MethodKind::Read | MethodKind::Member => (caller(Some("ana")), method.name),
+            MethodKind::Owner => (di("app"), method.name),
+            MethodKind::Service => (service("setup"), method.name),
+            MethodKind::Agent => panic!("the drive has none of these"),
+        };
         let more = Value::Map(vec![("only_if_older".into(), 7.into())]);
         let drive = s.drive.clone();
-        let refused = if drive::OPENS.contains(&method) {
-            drive.accept_open(ana(), method.into(), more).await.err()
+        let refused = if drive::OPENS.contains(&name) {
+            drive.accept_open(who, name.into(), more).await.err()
         } else {
-            drive.call(ana(), method.into(), more).await.err()
+            drive.call(who, name.into(), more).await.err()
         };
-        let e = refused.unwrap_or_else(|| panic!("{method} took it"));
-        assert!(matches!(e, AppError::BadArgs(_)), "{method}: {e}");
-        assert!(e.to_string().contains("only_if_older"), "{method}: {e}");
+        let e = refused.unwrap_or_else(|| panic!("{name} took it"));
+        assert!(matches!(e, AppError::BadArgs(_)), "{name}: {e}");
+        assert!(e.to_string().contains("only_if_older"), "{name}: {e}");
     }
     // Having none to give is no fault: an empty map, or null.
     for none in [Value::Map(Vec::new()), Value::Null] {
-        let places = s.drive.clone().call(ana(), drive::PLACES.into(), none);
-        places.await.unwrap();
+        for method in [drive::PLACES, drive::ALL_PLACES, drive::ROOTS] {
+            let answer = s.drive.clone().call(di("app"), method.into(), none.clone());
+            answer.await.unwrap_or_else(|e| panic!("{method}: {e}"));
+        }
     }
 }
 
 #[tokio::test]
 async fn a_place_one_reads_and_may_not_change_refuses_every_change() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "ana", "Family", "plan.txt", b"plan").await.unwrap();
     let plan: Entry = call(&s, Some("cy"), drive::STAT, path("Family", "plan.txt"))
         .await
@@ -636,7 +496,7 @@ async fn a_place_one_reads_and_may_not_change_refuses_every_change() {
 
 #[tokio::test]
 async fn each_persons_own_folder_is_theirs_alone() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "ana", "Mine", "diary.txt", b"ana's").await.unwrap();
     put(&s, "bo", "Mine", "diary.txt", b"bo's").await.unwrap();
     assert_eq!(
@@ -661,7 +521,7 @@ async fn each_persons_own_folder_is_theirs_alone() {
 
 #[tokio::test]
 async fn a_file_comes_whole_or_from_where_a_fetch_stopped() {
-    let s = setup();
+    let s = setup().await;
     let get = |offset: Option<u64>, tag: Option<String>| GetArgs {
         place: "Films".into(),
         path: "film.mkv".into(),
@@ -718,7 +578,7 @@ async fn a_file_comes_whole_or_from_where_a_fetch_stopped() {
 }
 
 /// Opens a stream and runs it to its end, doing `meanwhile` between the
-/// open and the run; what came, and whether the server ended it cleanly.
+/// open and the run; what came of it.
 async fn open_then(
     s: &Setup,
     who: &str,
@@ -726,34 +586,28 @@ async fn open_then(
     args: impl serde::Serialize,
     meanwhile: impl FnOnce(),
 ) -> Vec<u8> {
-    let run = s
-        .drive
-        .clone()
-        .accept_open(
-            caller(Some(who)),
-            method.into(),
-            kuri_link::to_value(&args).unwrap(),
-        )
+    let run = (s.drive.clone())
+        .accept_open(caller(Some(who)), method.into(), s.by_id(args))
         .await
         .unwrap();
     meanwhile();
     let (ours, theirs) = tokio::io::duplex(1 << 16);
-    let (ours_recv, ours_send) = tokio::io::split(ours);
-    let (mut theirs_recv, theirs_send) = tokio::io::split(theirs);
-    drop(theirs_send);
-    run(Duplex {
-        send: Box::new(ours_send),
-        recv: Box::new(ours_recv),
-    })
-    .await;
+    let (recv, send) = tokio::io::split(ours);
+    let (mut from, to) = tokio::io::split(theirs);
+    drop(to);
+    let sent = run(Duplex {
+        send: Box::new(send),
+        recv: Box::new(recv),
+    });
+    within(sent).await;
     let mut got = Vec::new();
-    theirs_recv.read_to_end(&mut got).await.unwrap();
+    within(from.read_to_end(&mut got)).await.unwrap();
     got
 }
 
 #[tokio::test]
 async fn a_file_that_changes_while_it_is_sent_never_comes_whole() {
-    let s = setup();
+    let s = setup().await;
     let args = GetArgs {
         place: "Films".into(),
         path: "film.mkv".into(),
@@ -773,7 +627,7 @@ async fn a_file_that_changes_while_it_is_sent_never_comes_whole() {
 
 #[tokio::test]
 async fn a_put_keeps_its_bytes_only_whole() {
-    let s = setup();
+    let s = setup().await;
     let kept = put(&s, "bo", "Family", "photo.jpg", b"jpeg").await.unwrap();
     assert_eq!(kept.size, 4);
     let e = put(&s, "bo", "Family", "photo.jpg", b"again")
@@ -815,7 +669,7 @@ async fn a_put_keeps_its_bytes_only_whole() {
 
 #[tokio::test]
 async fn a_put_to_a_name_taken_is_refused_at_the_open() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "bo", "Family", "photo.jpg", b"jpeg").await.unwrap();
     let args = PutArgs {
         place: "Family".into(),
@@ -831,7 +685,7 @@ async fn a_put_to_a_name_taken_is_refused_at_the_open() {
 
 #[tokio::test]
 async fn a_put_of_more_than_it_said_keeps_nothing() {
-    let s = setup();
+    let s = setup().await;
     let args = PutArgs {
         place: "Family".into(),
         path: "long.bin".into(),
@@ -853,34 +707,20 @@ async fn a_put_of_more_than_it_said_keeps_nothing() {
 /// not once the disk is full.
 #[tokio::test]
 async fn a_put_that_does_not_end_is_refused_at_the_size_it_said() {
-    let s = setup();
+    let s = setup().await;
     let args = PutArgs {
         place: "Family".into(),
         path: "endless.bin".into(),
         size: 2,
         replace: None,
     };
-    let run = s
-        .drive
-        .clone()
-        .accept_open(
-            caller(Some("bo")),
-            drive::PUT.into(),
-            kuri_link::to_value(&args).unwrap(),
-        )
+    let mut stream = start(&s, caller(Some("bo")), drive::PUT, args)
         .await
         .unwrap();
-    let (ours, theirs) = tokio::io::duplex(1 << 16);
-    let (recv, send) = tokio::io::split(ours);
-    let (mut from, mut to) = tokio::io::split(theirs);
-    let server = tokio::spawn(run(Duplex {
-        send: Box::new(send),
-        recv: Box::new(recv),
-    }));
-    to.write_all(b"abc").await.unwrap();
+    stream.to.write_all(b"abc").await.unwrap();
     // Answered, though the bytes have not ended.
     let mut got = Vec::new();
-    let answer = from.read_to_end(&mut got);
+    let answer = stream.from.read_to_end(&mut got);
     tokio::time::timeout(std::time::Duration::from_secs(20), answer)
         .await
         .expect("an answer before the end of the bytes")
@@ -890,41 +730,27 @@ async fn a_put_that_does_not_end_is_refused_at_the_size_it_said() {
         result.into_result().unwrap_err().code,
         kuri_pub::Code::SizeMismatch
     );
-    server.await.unwrap();
+    stream.server.await.unwrap();
     assert!(!s.root.path().join("family/endless.bin").exists());
 }
 
 #[tokio::test]
 async fn a_put_dropped_midway_leaves_nothing() {
-    let s = setup();
+    let s = setup().await;
     let args = PutArgs {
         place: "Family".into(),
         path: "half.bin".into(),
         size: 1 << 20,
         replace: None,
     };
-    let run = s
-        .drive
-        .clone()
-        .accept_open(
-            caller(Some("bo")),
-            drive::PUT.into(),
-            kuri_link::to_value(&args).unwrap(),
-        )
+    let mut stream = start(&s, caller(Some("bo")), drive::PUT, args)
         .await
         .unwrap();
-    let (ours, theirs) = tokio::io::duplex(1 << 16);
-    let (ours_recv, ours_send) = tokio::io::split(ours);
-    let (_theirs_recv, mut theirs_send) = tokio::io::split(theirs);
-    let server = tokio::spawn(run(Duplex {
-        send: Box::new(ours_send),
-        recv: Box::new(ours_recv),
-    }));
-    theirs_send.write_all(&[7u8; 4096]).await.unwrap();
+    stream.to.write_all(&[7u8; 4096]).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     // The connection goes: the stream's task is dropped.
-    server.abort();
-    let _ = server.await;
+    stream.server.abort();
+    let _ = stream.server.await;
     let tmp = s.root.path().join("family/.kuri-drive/tmp");
     assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
     assert!(!s.root.path().join("family/half.bin").exists());
@@ -935,7 +761,7 @@ async fn a_put_dropped_midway_leaves_nothing() {
 /// the tag it had, since the file there is as it was.
 #[tokio::test]
 async fn an_upload_broken_partway_is_begun_again() {
-    let s = setup();
+    let s = setup().await;
     let whole = vec![7u8; 300 << 10];
     let args = |path: &str, replace: Option<String>| PutArgs {
         place: "Family".into(),
@@ -976,7 +802,7 @@ async fn an_upload_broken_partway_is_begun_again() {
 #[tokio::test]
 async fn a_very_large_file_is_fetched_from_where_a_fetch_stopped() {
     use std::io::{Seek, Write};
-    let s = setup();
+    let s = setup().await;
     let size = 5u64 << 30;
     let mut film = std::fs::File::create(s.root.path().join("films/long.mkv")).unwrap();
     film.seek(std::io::SeekFrom::Start(size - 7)).unwrap();
@@ -1000,7 +826,7 @@ async fn a_very_large_file_is_fetched_from_where_a_fetch_stopped() {
 /// What is not a path in a place is told so, by every method that takes one.
 #[tokio::test]
 async fn every_method_refuses_a_path_out_of_its_place() {
-    let s = setup();
+    let s = setup().await;
     put(&s, "ana", "Family", "plan.txt", b"plan").await.unwrap();
     for method in persons() {
         if [drive::PLACES, drive::TRASH].contains(&method) {
@@ -1023,7 +849,7 @@ async fn every_method_refuses_a_path_out_of_its_place() {
 
 #[tokio::test]
 async fn a_file_is_replaced_moved_removed_and_restored_through_the_drive() {
-    let s = setup();
+    let s = setup().await;
     let one = put(&s, "ana", "Family", "plan.txt", b"one").await.unwrap();
     let args = PutArgs {
         place: "Family".into(),
@@ -1102,7 +928,7 @@ async fn a_file_is_replaced_moved_removed_and_restored_through_the_drive() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_persons_first_requests_at_once_all_keep_their_files() {
-    let s = Arc::new(setup());
+    let s = Arc::new(setup().await);
     let mut set = tokio::task::JoinSet::new();
     for n in 0..16 {
         let s = s.clone();

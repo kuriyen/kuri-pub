@@ -7,11 +7,15 @@
 //! nothing of this machine. Where none may be made, as in many a container,
 //! it says so and checks nothing.
 
+mod home;
+
 use std::fs;
 use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::process::Command;
 
+use home::{Setup, place as new_place};
+use kuri_pub::drive::{AddPlaceArgs, FolderPage, Group, PlaceRule};
 use kuri_pub_drive::config::Config;
 use kuri_pub_drive::fs::{Error, Place};
 use kuri_pub_drive::service::Drive;
@@ -45,21 +49,56 @@ fn inside(test: &str, script: &str) -> bool {
     false
 }
 
-/// A drive with the folder `place`, which everyone may read and, if `write`,
-/// change; all paths are in the folder this runs in.
-fn drive(place: &str, write: bool) -> Result<Drive, String> {
+/// A drive whose one root is the folder this runs in, where its state is
+/// `state` and the library's folder `books`. It has no place yet.
+fn drive() -> Setup {
     let here = std::env::current_dir().unwrap();
-    let at = |name: &str| here.join(name).display().to_string();
-    let who = if write { "write" } else { "read" };
-    let config = Config::parse(&format!(
-        "state = {:?}\nlibrary = [{:?}]\n\
-         [[place]]\nname = \"P\"\npath = {:?}\n{who} = \"everyone\"\n",
-        at("state"),
-        at("books"),
-        at(place),
-    ))
-    .unwrap();
-    Drive::new(config)
+    let r = here.display();
+    let config = format!("state = \"{r}/state\"\nroots = [\"{r}\"]\nlibrary = [\"{r}/books\"]\n");
+    fs::set_permissions("state", std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    Setup {
+        drive: std::sync::Arc::new(Drive::new(Config::parse(&config).unwrap()).unwrap()),
+        // Of no use here, and where no one is shown it.
+        root: tempfile::tempdir_in("state").unwrap(),
+        ids: Default::default(),
+    }
+}
+
+/// Runs what a drive is asked to its end.
+fn now<T>(asked: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(asked)
+}
+
+/// Makes the folder `dir`, of those this runs in, a place, which everyone may
+/// read and, if `write`, change; and stops sharing it again.
+fn try_place(s: &mut Setup, dir: &str, write: bool) -> Result<PlaceRule, String> {
+    let who = if write {
+        Group::Everyone
+    } else {
+        Group::Nobody
+    };
+    now(async {
+        let added = s
+            .add(AddPlaceArgs {
+                root: std::env::current_dir().unwrap().display().to_string(),
+                read: Some(Group::Everyone.into()),
+                write: Some(who.into()),
+                ..new_place("P", dir)
+            })
+            .await?;
+        let gone = kuri_pub::drive::RemovePlaceArgs {
+            place: added.place.clone(),
+            tag: added.tag.clone(),
+        };
+        let method = kuri_pub::drive::REMOVE_PLACE;
+        home::call_as::<()>(s, home::di("app"), method, gone).await?;
+        Ok(added)
+    })
 }
 
 /// The place whose folder is `path`, ready to be changed.
@@ -90,30 +129,32 @@ fn left(path: &str) -> (usize, usize) {
 fn a_volume_of_the_library_is_the_library() {
     if !inside(
         "a_volume_of_the_library_is_the_library",
-        "mkdir -p disk/books/kids disk/family disk/films/ours disk/state data books state
+        "mkdir -p disk/media/books/kids disk/family disk/films/ours disk/state data books state
          mount --bind disk data
-         mount --bind disk/books books
+         mount --bind disk/media/books books
          mount --bind disk/state state
-         mount --bind disk/books/kids disk/films/ours",
+         mount --bind disk/media/books/kids disk/films/ours",
     ) {
         return;
     }
+    let mut s = drive();
     for (place, why) in [
-        // The disk, which holds the books; they themselves, by their other
-        // path; a part of them.
-        ("data", "age rating"),
-        ("data/books", "age rating"),
-        ("data/books/kids", "age rating"),
+        // A folder that holds the books, by their other path; they themselves;
+        // a part of them.
+        ("data/media", "age rating"),
+        ("data/media/books", "age rating"),
+        ("data/media/books/kids", "age rating"),
         // A shelf mounted inside the place.
         ("disk/films", "age rating"),
         ("data/state", "pass for the drive"),
+        ("data", "pass for the drive"),
     ] {
-        let e = drive(place, false).unwrap_err();
+        let e = try_place(&mut s, place, false).unwrap_err();
         assert!(e.contains(why), "{place}: {e}");
     }
     // Its other path does not show the shelf mounted there: no book is in it.
     for place in ["data/family", "data/films"] {
-        drive(place, true).unwrap();
+        try_place(&mut s, place, true).unwrap();
     }
 }
 
@@ -131,11 +172,12 @@ fn what_a_chroot_hides_is_refused() {
     }
     std::os::unix::fs::chroot("root").unwrap();
     std::env::set_current_dir("/").unwrap();
-    let e = drive("shelf", false).unwrap_err();
+    let mut s = drive();
+    let e = try_place(&mut s, "shelf", false).unwrap_err();
     assert!(e.contains("cannot tell") && e.contains("chroot"), "{e}");
     // All on the mount not shown: their paths there are enough.
-    drive("films", true).unwrap();
-    let e = drive("books/kids", false).unwrap_err();
+    try_place(&mut s, "films", true).unwrap();
+    let e = try_place(&mut s, "books/kids", false).unwrap_err();
     assert!(e.contains("age rating"), "{e}");
 }
 
@@ -145,9 +187,9 @@ fn what_a_chroot_hides_is_refused() {
 fn a_union_of_disks_is_told_apart_only_from_itself() {
     if !inside(
         "a_union_of_disks_is_told_apart_only_from_itself",
-        "mkdir -p one/books/kids one/state two/films books state union
+        "mkdir -p one/books/kids one/state two/films work books state union
          mount --bind one/books books
-         mount -t overlay overlay -o lowerdir=one:two union || {
+         mount -t overlay overlay -o lowerdir=two,upperdir=one,workdir=work union || {
              echo 'not checked: no union may be mounted here'
              exit 0
          }",
@@ -155,18 +197,21 @@ fn a_union_of_disks_is_told_apart_only_from_itself() {
         return;
     }
     // The second is the library, for all the drive can see.
+    let mut s = drive();
     for place in ["union/films", "union/books"] {
-        let e = drive(place, false).unwrap_err();
+        let e = try_place(&mut s, place, false).unwrap_err();
         assert!(e.contains("cannot tell") && e.contains("union"), "{e}");
     }
+    drop(s);
     // Once all are on the union, their paths there tell.
     for dir in ["books", "state"] {
         let from = format!("union/{dir}");
         let mounted = Command::new("mount").args(["--bind", &from, dir]).status();
         assert!(mounted.unwrap().success());
     }
-    drive("union/films", false).unwrap();
-    let e = drive("union/books/kids", false).unwrap_err();
+    let mut s = drive();
+    try_place(&mut s, "union/films", false).unwrap();
+    let e = try_place(&mut s, "union/books/kids", false).unwrap_err();
     assert!(e.contains("age rating"), "{e}");
 }
 
@@ -183,9 +228,77 @@ fn a_disk_mounted_read_only_is_for_reading() {
     ) {
         return;
     }
-    drive("films", false).unwrap();
-    let e = drive("films", true).unwrap_err();
-    assert!(e.contains("Read-only"), "{e}");
+    let mut s = drive();
+    let films = try_place(&mut s, "films", false).unwrap();
+    assert!(films.only_read);
+    let e = try_place(&mut s, "films", true).unwrap_err();
+    assert!(e.starts_with("read_only") && e.contains("read-only"), "{e}");
+    // Not said, it is nobody's, for there is nothing else it can be.
+    let here = std::env::current_dir().unwrap().display().to_string();
+    let films = AddPlaceArgs {
+        root: here.clone(),
+        ..new_place("Films", "films")
+    };
+    let films = now(s.add(films)).unwrap();
+    assert_eq!(films.write, Group::Nobody.into());
+    // Nor can it be changed to anything else, and it is served as it was.
+    let to_all = kuri_pub::drive::ChangePlaceArgs {
+        place: films.place.clone(),
+        tag: films.tag.clone(),
+        name: None,
+        kind: None,
+        read: None,
+        write: Some(Group::Everyone.into()),
+    };
+    let method = kuri_pub::drive::CHANGE_PLACE;
+    let e = now(home::call_as::<PlaceRule>(
+        &s,
+        home::di("app"),
+        method,
+        to_all,
+    ))
+    .unwrap_err();
+    assert!(e.starts_with("read_only"), "{e}");
+    assert_eq!(now(s.rule("Films")), films);
+    let books = AddPlaceArgs {
+        root: here,
+        ..new_place("Disk", "disk")
+    };
+    // The same folder, by its other path.
+    let e = now(s.add(books)).unwrap_err();
+    assert!(e.contains("two rules"), "{e}");
+}
+
+/// A folder of the library's that is there by another path as well is shown
+/// by neither, and one that holds it cannot be picked.
+#[test]
+fn browsing_shows_no_folder_of_the_librarys_by_any_path() {
+    if !inside(
+        "browsing_shows_no_folder_of_the_librarys_by_any_path",
+        "mkdir -p disk/books/kids disk/family books shelf state
+         mount --bind disk/books books
+         mount --bind disk/books/kids shelf",
+    ) {
+        return;
+    }
+    let s = drive();
+    let browse = |dir: &str| {
+        let args = kuri_pub::drive::BrowseArgs {
+            root: std::env::current_dir().unwrap().display().to_string(),
+            dir: dir.into(),
+            after: None,
+            limit: None,
+        };
+        let method = kuri_pub::drive::BROWSE;
+        let page: FolderPage = now(home::call_as(&s, home::di("app"), method, args))?;
+        let items = page.items.into_iter().map(|f| (f.name, f.free));
+        Ok::<Vec<(String, bool)>, String>(items.collect())
+    };
+    assert_eq!(browse("").unwrap(), [("disk".to_owned(), false)]);
+    assert_eq!(browse("disk").unwrap(), [("family".to_owned(), true)]);
+    for dir in ["books", "shelf", "disk/books", "disk/books/kids"] {
+        assert!(browse(dir).unwrap_err().starts_with("not_found"), "{dir}");
+    }
 }
 
 /// Nothing is renamed from one file system to another, which every change

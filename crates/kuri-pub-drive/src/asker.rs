@@ -99,6 +99,33 @@ pub(crate) fn is_change(method: &str) -> bool {
     Method::of(access::DRIVE, method).is_none_or(|m| m.kind != MethodKind::Read)
 }
 
+/// Refuses `caller` a method of the home's owners, unless they are one, on a
+/// device whose program no change made at home can reach. It is told the same
+/// whatever it asked for, so it learns nothing of what is there.
+pub fn owner(caller: &Caller) -> Result<(), Fault> {
+    person(caller)?;
+    if !access::decides(&caller.claims) {
+        return Err(Fault::new(
+            Code::ReadOnly,
+            "an owner of the home says which folders it shares, in the app or on the setup page",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses `caller` a method that one service of the home asks of another,
+/// unless it is a service `method` names.
+pub fn service(caller: &Caller, method: &str) -> Result<(), Fault> {
+    let named = Method::of(access::DRIVE, method);
+    match caller.service() {
+        Some(service) if named.is_some_and(|m| m.serves(service.as_str())) => Ok(()),
+        _ => Err(Fault::new(
+            Code::ReadOnly,
+            "a service of the home asks this, and no one else",
+        )),
+    }
+}
+
 /// The person of the household `caller`'s device is.
 fn person(caller: &Caller) -> Result<Person, Fault> {
     let Some(person) = caller.person() else {

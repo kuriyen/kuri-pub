@@ -34,7 +34,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use kuri_pub::drive::{Entry, EntryPage, OWN_FOLDER, TrashPage, Trashed};
 use kuri_pub::names::check_segment;
-use rustix::fs::{AtFlags, Dir, FileType, Gid, Mode, OFlags, RenameFlags, Stat};
+use rustix::fs::{AtFlags, Dir, DirEntry, FileType, Gid, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
 
 /// The most a page of the trash holds: the path of each may be as long as a
@@ -152,7 +152,7 @@ fn names(path: &str) -> Result<Vec<&str>, Error> {
     let names: Vec<&str> = path.split('/').collect();
     // Whatever its case: a folder that ignores case, or a PC over the share,
     // reads `.Kuri-Drive` as the drive's own.
-    if names[0].eq_ignore_ascii_case(OWN_FOLDER) {
+    if is_own(names[0].as_bytes()) {
         return Err(Error::BadName(format!("{OWN_FOLDER} is the drive's own")));
     }
     for name in &names {
@@ -407,6 +407,69 @@ fn walk_to_change(root: &OwnedFd, names: &[&str]) -> Result<OwnedFd, Error> {
     Ok(dir)
 }
 
+/// The folder `dir` below `root`, a folder places are made in, walked one
+/// name at a time and following no link. The drive's own folder in a place is
+/// not there, nor is anything in it, though the place was removed since.
+pub(crate) fn below(root: &OwnedFd, dir: &str) -> Result<OwnedFd, Error> {
+    let names = names(dir)?;
+    if names.iter().any(|name| is_own(name.as_bytes())) {
+        return Err(Error::NotFound);
+    }
+    walk_from(root, &names)
+}
+
+/// Whether `name` is that of the drive's own folder in a place, in any case.
+fn is_own(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(OWN_FOLDER.as_bytes())
+}
+
+/// Whether the open folder `fd` was removed from the disk.
+pub(crate) fn is_gone(fd: &OwnedFd) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|st| st.st_nlink == 0)
+}
+
+/// One page of the folders in a folder.
+pub(crate) struct Folders {
+    /// Each by its name as listed, and what it is; nothing is said of one
+    /// whose name is not UTF-8.
+    pub(crate) items: Vec<(String, Option<Stat>)>,
+    /// The name to go on after, if there may be more.
+    pub(crate) next: Option<String>,
+}
+
+/// One page of the folders in `dir`, in bytewise order of their names, those
+/// after `after`. Files are left out, and links, and the drive's own folder.
+pub(crate) fn folders_in(dir: &OwnedFd, after: Option<&str>, limit: u32) -> Result<Folders, Error> {
+    let skip = |item: &DirEntry| {
+        let is_folder = match item.file_type() {
+            FileType::Directory => true,
+            // Some file systems do not say here.
+            FileType::Unknown => stat_at(dir, item.file_name()).is_ok_and(|st| is_dir(&st)),
+            _ => false,
+        };
+        !is_folder || is_own(item.file_name().to_bytes())
+    };
+    let (first, more) = first_names(dir, after, limit.max(1) as usize, skip)?;
+    let last = first.keys().next_back().cloned();
+    let mut items = Vec::new();
+    for (shown, raws) in first {
+        for raw in raws {
+            match raw.to_str() {
+                Err(_) => items.push((shown.clone(), None)),
+                // Gone, or something else by now: no folder.
+                Ok(_) => match stat_at(dir, raw.as_c_str()) {
+                    Ok(st) if is_dir(&st) => items.push((shown.clone(), Some(st))),
+                    _ => {}
+                },
+            }
+        }
+    }
+    Ok(Folders {
+        items,
+        next: if more { last } else { None },
+    })
+}
+
 /// Which folder or file an open handle is: its device and inode.
 fn identity(fd: &OwnedFd) -> Result<(u64, u64), Error> {
     Ok(id_of(&rustix::fs::fstat(fd).map_err(from_errno)?))
@@ -442,7 +505,7 @@ fn first_names(
     dir: &OwnedFd,
     after: Option<&str>,
     limit: usize,
-    skip: impl Fn(&CStr) -> bool,
+    skip: impl Fn(&DirEntry) -> bool,
 ) -> Result<(BTreeMap<String, Vec<CString>>, bool), Error> {
     let mut first: BTreeMap<String, Vec<CString>> = BTreeMap::new();
     let (mut count, mut more) = (0, false);
@@ -450,7 +513,7 @@ fn first_names(
         let item = item.map_err(from_errno)?;
         let raw = item.file_name();
         let shown = String::from_utf8_lossy(raw.to_bytes());
-        if is_dots(raw) || skip(raw) || after.is_some_and(|after| *shown <= *after) {
+        if is_dots(raw) || after.is_some_and(|after| *shown <= *after) || skip(&item) {
             continue;
         }
         let raws = first.entry(shown.into_owned()).or_default();
@@ -631,7 +694,7 @@ fn removal_time() -> u64 {
     }
 }
 
-fn random_hex() -> Result<String, Error> {
+pub(crate) fn random_hex() -> Result<String, Error> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(storage)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -776,9 +839,7 @@ impl Place {
         let names = names(dir)?;
         let _turn = self.turn.look();
         let fd = self.walk(&names)?;
-        let own = |raw: &CStr| {
-            names.is_empty() && raw.to_bytes().eq_ignore_ascii_case(OWN_FOLDER.as_bytes())
-        };
+        let own = |item: &DirEntry| names.is_empty() && is_own(item.file_name().to_bytes());
         let limit = limit.max(1) as usize;
         let mut after = after.map(str::to_owned);
         loop {
