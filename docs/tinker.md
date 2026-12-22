@@ -19,8 +19,8 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 |---|---|---|
 | `open follow` | `{log?: text, since?: uint}` | server → client: what the assistant says and does, as it happens, below |
 | `call say` | `{text}` | `{message, turn?, ahead?}`: the person's words, at most 32 KiB. `turn` when the assistant works on them now, `ahead` when they wait behind that many others |
-| `call answer` | `{question, allow: bool}` | whether the assistant may do what it asked about |
-| `call stop` | `{turn}` | ends the turn that runs; the event `ended` says when it is over |
+| `call answer` | `{log, question, allow: bool}` | whether the assistant may do what it asked about |
+| `call stop` | `{log, turn}` | ends the turn that runs; the event `ended` says when it is over |
 
 `follow` answers with a CBOR sequence (RFC 8742) of maps of one key, at most 64 KiB each:
 
@@ -28,7 +28,11 @@ On `pub-tinker`. `kuri_pub::tinker` is this section in code.
 - `{event: {n, at, kind, …}}`: something happened. `n` rises by one, `at` is in milliseconds since 1970-01-01 UTC.
 - `{still: true}`: nothing did for 15 seconds, and the stream is not broken.
 
-**Coming back.** A reader keeps `log` and the newest `n`, and opens the next `follow` with them as `log` and `since`. If the welcome names another `log`, or says a `missed` other than 0, it forgets what it has and takes what comes as new. Without `log` and `since` it gets everything that is still kept.
+**Coming back.** A reader keeps `log` and the newest `n`, and opens the next `follow` with them as `log` and `since`. If the welcome names another `log`, or says a `missed` other than 0, it forgets what it has and takes what comes as new.
+
+What comes then, and to a reader without `log` and `since`, is everything that is still kept: the last events, and before them whatever is not over yet, however old it is (the turn that runs, a message that waits, a question nobody answered). So a reader that forgets loses nothing it still has to act on. The assistant's own program, asked for what came `since`, leaves the older of these out; where some of what came since is gone, the bridge asks it for everything instead.
+
+**An answer is to a question that was read.** A question and a turn are named within one log: an assistant that began anew gives the same names to others. So `answer` and `stop` say the `log` their event came in, which a reader keeps with the question it shows and does not take from the newest welcome. If the assistant is in another log by now, they are refused with `not_found` and it hears nothing of them.
 
 | `kind` | Says | |
 |---|---|---|

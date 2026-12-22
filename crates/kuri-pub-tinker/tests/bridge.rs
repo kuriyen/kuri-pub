@@ -63,6 +63,9 @@ impl Authorizer for Known {
 struct Assistant {
     account: &'static str,
     welcome: &'static str,
+    /// What it says instead to one who asks for what came since, when it
+    /// no longer keeps all of that: a welcome, and the first line it has.
+    gone: Option<(&'static str, &'static str)>,
     /// How long it stops in the middle of a line.
     pause: Duration,
     kept: Arc<Mutex<Vec<String>>>,
@@ -77,6 +80,7 @@ impl Assistant {
         Assistant {
             account,
             welcome: r#""log":"L1","last":2,"missed":0"#,
+            gone: None,
             pause: Duration::from_millis(20),
             kept: Arc::default(),
             news: broadcast::channel(64).0,
@@ -105,13 +109,17 @@ impl Assistant {
         };
         self.heard.lock().unwrap().push(first.clone());
         let mut news = self.news.subscribe();
+        let mut kept = self.kept.lock().unwrap().clone();
+        let mut welcome = self.welcome;
+        if let Some((gone, line)) = self.gone.filter(|_| first.contains("since")) {
+            (welcome, kept) = (gone, vec![line.into()]);
+        }
         let welcome = format!(
-            r#"{{"result":"welcome","v":1,"host":"stand-in","app":"pub","account":"{}",{}}}"#,
-            self.account, self.welcome
+            r#"{{"result":"welcome","v":1,"host":"stand-in","app":"pub","account":"{}",{welcome}}}"#,
+            self.account
         );
         let _ = to.write_all(format!("{welcome}\n").as_bytes()).await;
         if first.contains("follow") {
-            let kept = self.kept.lock().unwrap().clone();
             for line in kept {
                 let _ = to.write_all(format!("{line}\n").as_bytes()).await;
             }
@@ -260,6 +268,22 @@ async fn say(client: &Client, words: &str) -> Result<Said, Code> {
     said.await.expect("an answer in time").map_err(code)
 }
 
+async fn answer(client: &Client, log: &str, question: &str, allow: bool) -> Result<(), Code> {
+    let (log, question) = (log.into(), question.into());
+    let args = AnswerArgs {
+        log,
+        question,
+        allow,
+    };
+    client.call_typed(ANSWER, &args).await.map_err(code)
+}
+
+async fn stop(client: &Client, log: &str, turn: &str) -> Result<(), Code> {
+    let (log, turn) = (log.into(), turn.into());
+    let args = StopArgs { log, turn };
+    client.call_typed(STOP, &args).await.map_err(code)
+}
+
 /// A `follow`, read item by item.
 struct Reader {
     io: kuri_link::Duplex,
@@ -342,15 +366,8 @@ async fn a_conversation_is_its_own_persons_on_an_owners_app_or_setup_page() {
     ] {
         let client = home.client(device).await;
         assert_eq!(say(&client, "hello").await, Err(why.clone()), "{device}");
-        let args = AnswerArgs {
-            question: "q1".into(),
-            allow: true,
-        };
-        let answered = client.call_typed::<_, ()>(ANSWER, &args).await;
-        assert_eq!(code(answered.unwrap_err()), why, "{device}");
-        let turn = StopArgs { turn: "t1".into() };
-        let stopped = client.call_typed::<_, ()>(STOP, &turn).await;
-        assert_eq!(code(stopped.unwrap_err()), why, "{device}");
+        assert_eq!(answer(&client, "L1", "q1", true).await, Err(why.clone()));
+        assert_eq!(stop(&client, "L1", "t1").await, Err(why.clone()));
         let followed = follow(&client, FollowArgs::default()).await;
         assert_eq!(followed.err(), Some(why), "{device}");
     }
@@ -404,6 +421,40 @@ async fn a_reader_sees_what_was_and_what_happens_and_goes_on_from_there() {
         let any = last.contains("log") || last.contains("since");
         assert_eq!((both, any), (told, told), "{last}");
     }
+}
+
+/// The assistant's program leaves what is not over yet out of what came
+/// since, when that is older: a reader who missed something would never hear
+/// of the question that waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_who_missed_something_is_told_everything_again() {
+    let mut home = Home::new(LONG, LONG).await;
+    let mut long = Assistant::new("ana");
+    long.welcome = r#""log":"L1","last":120,"missed":0"#;
+    let later = r#"{"n":93,"at":2,"kind":"remark","turn":"t1","text":"later"}"#;
+    long.gone = Some((r#""log":"L1","last":120,"missed":87"#, later));
+    let ana = long.at(&socket(home.dir.path(), "ana"));
+    ana.kept.lock().unwrap().extend([
+        r#"{"n":1,"at":1,"kind":"question","question":"q1","turn":"t1","tool":"Bash","detail":"rm x"}"#.into(),
+        later.into(),
+    ]);
+    let client = home.client("ana's app").await;
+    let after = FollowArgs {
+        log: Some("L1".into()),
+        since: Some(5),
+    };
+    let mut reader = follow(&client, after).await.unwrap();
+    // It is told that it missed something, though the program, asked for
+    // everything, no longer says so.
+    let welcome = Welcome {
+        log: "L1".into(),
+        last: 120,
+        missed: 87,
+    };
+    assert_eq!(reader.next().await, Some(Item::Welcome(welcome)));
+    let waits = reader.event().await;
+    assert_eq!((waits.n, waits.text("question")), (1, Some("q1")));
+    assert_eq!(reader.event().await.n, 93);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -512,15 +563,12 @@ async fn what_the_person_says_is_handed_over_as_they_said_it() {
     ana.answer("answer", done);
     ana.answer("stop", done);
     for (allow, word) in [(true, r#""allow""#), (false, r#""deny""#)] {
-        let question = "q5".into();
-        let args = AnswerArgs { question, allow };
-        client.call_typed::<_, ()>(ANSWER, &args).await.unwrap();
+        answer(&client, "L1", "q5", allow).await.unwrap();
         let heard = ana.heard();
         let last = heard.lines().last().unwrap();
         assert!(last.contains(word) && last.contains("q5"), "{last}");
     }
-    let turn = StopArgs { turn: "t9".into() };
-    client.call_typed::<_, ()>(STOP, &turn).await.unwrap();
+    stop(&client, "L1", "t9").await.unwrap();
     let heard = ana.heard();
     let last = heard.lines().last().unwrap();
     assert!(last.contains("stop") && last.contains("t9"), "{last}");
@@ -530,11 +578,39 @@ async fn what_the_person_says_is_handed_over_as_they_said_it() {
     assert_eq!(say(&client, " \n").await, Err(Code::BadName));
     let long = "x".repeat(MAX_TEXT + 1);
     assert_eq!(say(&client, &long).await, Err(Code::TooLarge));
-    for turn in [String::new(), "t".repeat(300)] {
-        let stopped = client.call_typed::<_, ()>(STOP, &StopArgs { turn }).await;
-        assert_eq!(code(stopped.unwrap_err()), Code::BadName);
+    for no_name in [String::new(), "t".repeat(300)] {
+        for (log, name) in [("L1", no_name.as_str()), (&no_name, "t9")] {
+            assert_eq!(stop(&client, log, name).await, Err(Code::BadName));
+            let answered = answer(&client, log, name, true).await;
+            assert_eq!(answered, Err(Code::BadName));
+        }
     }
     assert_eq!(ana.heard(), before);
+}
+
+/// An assistant's program that began anew names its questions and turns from
+/// the start again: `q5` of before is not the `q5` that waits now.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_was_read_is_answered_and_stopped() {
+    let mut home = Home::new(LONG, LONG).await;
+    let mut anew = Assistant::new("ana");
+    anew.welcome = r#""log":"L2","last":0,"missed":0"#;
+    let ana = anew.at(&socket(home.dir.path(), "ana"));
+    let done = r#"{"id":1,"result":"done"}"#;
+    ana.answer("answer", done);
+    ana.answer("stop", done);
+    let client = home.client("ana's app").await;
+
+    let of_before = answer(&client, "L1", "q5", true).await;
+    assert_eq!(of_before, Err(Code::NotFound));
+    assert_eq!(stop(&client, "L1", "t1").await, Err(Code::NotFound));
+    let heard = ana.heard();
+    assert!(!heard.contains("q5") && !heard.contains("t1"), "{heard}");
+
+    answer(&client, "L2", "q5", true).await.unwrap();
+    stop(&client, "L2", "t1").await.unwrap();
+    let heard = ana.heard();
+    assert!(heard.contains("q5") && heard.contains("t1"), "{heard}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

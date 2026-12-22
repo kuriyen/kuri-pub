@@ -83,6 +83,10 @@ pub struct Said {
 /// Arguments of [`ANSWER`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerArgs {
+    /// The log its event was read in, from [`Welcome::log`]. An assistant
+    /// that began anew gives the same names to other questions, and no one
+    /// is to allow what they never saw.
+    pub log: String,
     /// The question, as its event named it.
     pub question: String,
     /// Whether it may.
@@ -92,6 +96,8 @@ pub struct AnswerArgs {
 /// Arguments of [`STOP`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopArgs {
+    /// The log its event was read in, as in [`AnswerArgs::log`].
+    pub log: String,
     /// The turn, as its event named it: one that ended meanwhile stops
     /// nothing else.
     pub turn: String,
@@ -105,8 +111,9 @@ pub struct Welcome {
     pub log: String,
     /// The newest event there was: up to it is history, after it is news.
     pub last: u64,
-    /// How many events after `since` are no longer kept. Unless it is 0, a
-    /// reader forgets what it has and takes what comes.
+    /// How many events after `since` are no longer kept. Unless it is 0,
+    /// what comes begins anew, with whatever is not over yet first, and a
+    /// reader forgets what it has.
     #[serde(default)]
     pub missed: u64,
 }

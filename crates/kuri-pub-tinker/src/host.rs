@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use kuri_link::Value;
-use kuri_pub::tinker::{Event, FollowArgs, MAX_TEXT, Said, Welcome};
+use kuri_pub::tinker::{AnswerArgs, Event, FollowArgs, MAX_TEXT, Said, StopArgs, Welcome};
 use kuri_pub::{Code, Fault};
 use serde_json::{Map, Value as Json, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -229,22 +229,46 @@ impl Host {
         Ok((lines, to, welcome))
     }
 
-    /// The conversation, after what the reader has.
+    /// The conversation, after what the reader has, or from its beginning
+    /// where some of what came after that is gone.
+    ///
+    /// The host keeps whatever is not over yet, however old it is, such as
+    /// the turn that runs and a question nobody answered. It says so to one
+    /// who asks for everything, and to one who asks for what came since it
+    /// says only that. So a reader who missed something, and who will forget
+    /// what it has, is told everything.
     pub async fn follow(&self, after: &FollowArgs) -> Result<(Welcome, Events), Fault> {
-        let mut first = json!({"v": VERSION, "open": "follow"});
+        let all = json!({"v": VERSION, "open": "follow"});
+        let mut missed = 0;
         if let (Some(log), Some(since)) = (&after.log, after.since) {
+            let mut first = all.clone();
             first["log"] = json!(log);
             first["since"] = json!(since);
+            let (lines, to, welcome) = soon(self.open(first)).await?;
+            if welcome.missed == 0 {
+                return Ok((welcome, Events { lines, _to: to }));
+            }
+            missed = welcome.missed;
         }
-        let (lines, to, welcome) = soon(self.open(first)).await?;
+        let (lines, to, mut welcome) = soon(self.open(all)).await?;
+        // Whatever the host counts from the beginning: this is what tells
+        // the reader to forget.
+        welcome.missed = welcome.missed.max(missed);
         Ok((welcome, Events { lines, _to: to }))
     }
 
-    /// Makes one request, and reads its answer.
-    async fn ask(&self, mut what: Json) -> Result<Map<String, Json>, Fault> {
+    /// Makes one request, and reads its answer. `log` is where the reader
+    /// had the names it uses from: a host that began anew uses them for
+    /// other things. It is held against the welcome on the connection the
+    /// request goes over, so no host can begin anew in between.
+    async fn ask(&self, log: Option<&str>, mut what: Json) -> Result<Map<String, Json>, Fault> {
         what["id"] = json!(1);
         let first = json!({"v": VERSION, "open": "send"});
-        let (mut lines, mut to, _) = soon(self.open(first)).await?;
+        let (mut lines, mut to, welcome) = soon(self.open(first)).await?;
+        if log.is_some_and(|log| log != welcome.log) {
+            let why = "the assistant's program began anew since, and that is over";
+            return Err(Fault::new(Code::NotFound, why));
+        }
         let answer = soon(async {
             write(&mut to, what).await?;
             lines.next().await
@@ -266,7 +290,7 @@ impl Host {
 
     /// Hands the assistant the person's words.
     pub async fn say(&self, words: &str) -> Result<Said, Fault> {
-        let line = self.ask(json!({"do": "say", "text": words})).await?;
+        let line = self.ask(None, json!({"do": "say", "text": words})).await?;
         let message = text(&line, "message").ok_or_else(|| broken("no message's name"))?;
         Ok(Said {
             message: message.to_owned(),
@@ -276,17 +300,16 @@ impl Host {
     }
 
     /// Says whether the assistant may do what it asked about.
-    pub async fn answer(&self, question: &str, allow: bool) -> Result<(), Fault> {
-        let answer = if allow { "allow" } else { "deny" };
-        let ask = json!({"do": "answer", "question": question, "answer": answer});
-        self.ask(ask).await.map(drop)
+    pub async fn answer(&self, args: &AnswerArgs) -> Result<(), Fault> {
+        let answer = if args.allow { "allow" } else { "deny" };
+        let ask = json!({"do": "answer", "question": args.question, "answer": answer});
+        self.ask(Some(&args.log), ask).await.map(drop)
     }
 
     /// Stops a turn.
-    pub async fn stop(&self, turn: &str) -> Result<(), Fault> {
-        self.ask(json!({"do": "stop", "turn": turn}))
-            .await
-            .map(drop)
+    pub async fn stop(&self, args: &StopArgs) -> Result<(), Fault> {
+        let ask = json!({"do": "stop", "turn": args.turn});
+        self.ask(Some(&args.log), ask).await.map(drop)
     }
 }
 

@@ -129,14 +129,16 @@ impl Bridge {
                 encoded(&host.say(&text).await?)
             }
             tinker::ANSWER => {
-                let AnswerArgs { question, allow } = read(method, args)?;
-                short("question", &question)?;
-                encoded(&host.answer(&question, allow).await?)
+                let args: AnswerArgs = read(method, args)?;
+                short("log", &args.log)?;
+                short("question", &args.question)?;
+                encoded(&host.answer(&args).await?)
             }
             _ => {
-                let StopArgs { turn } = read(method, args)?;
-                short("turn", &turn)?;
-                encoded(&host.stop(&turn).await?)
+                let args: StopArgs = read(method, args)?;
+                short("log", &args.log)?;
+                short("turn", &args.turn)?;
+                encoded(&host.stop(&args).await?)
             }
         }
     }
