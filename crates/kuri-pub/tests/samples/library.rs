@@ -2,11 +2,13 @@
 
 use ciborium::Value;
 use kuri_link::AppError;
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::library::{
-    self, Chapter, ChapterArgs, Collection, ContinueArgs, DEFAULT_PER_PAGE, Format, Found, Library,
-    ListItem, MAX_PER_PAGE, MAX_QUERY, PageArgs, Paging, Progress, ReadingList, ReadingListArgs,
-    ReadingListPage, SearchArgs, Series, SeriesArgs, SeriesPage, SetProgressArgs, Volume,
-    VolumesArgs, WantArgs, WantedArgs,
+    self, AddLibraryArgs, AgeRating, Chapter, ChapterArgs, Checked, Collection, ContinueArgs,
+    DEFAULT_PER_PAGE, Format, Found, Library, LibraryFolders, LibraryRule, ListItem, MAX_PER_PAGE,
+    MAX_QUERY, Need, Needed, PageArgs, Paging, Progress, RateArgs, Readers, ReadingList,
+    ReadingListArgs, ReadingListPage, Rules, SearchArgs, Series, SeriesArgs, SeriesPage,
+    SetProgressArgs, SetReaders, SetRulesArgs, Volume, VolumesArgs, WantArgs, WantedArgs,
 };
 use kuri_pub::methods::Empty;
 use kuri_pub::{Code, access};
@@ -16,7 +18,7 @@ use crate::folder::{self, App, Folder};
 pub const APP: App = App {
     name: library::APP,
     methods: access::LIBRARY,
-    no_reply: &[library::SET_PROGRESS, library::WANT],
+    no_reply: &[library::SET_PROGRESS, library::WANT, library::RATE, FORGET],
     module: include_str!("../../src/library.rs"),
     not_methods: &["APP"],
     document: include_str!("../../../../docs/library.md"),
@@ -54,6 +56,8 @@ fn make(f: &mut Folder) {
     shelves(f);
     reading(f);
     lists(f);
+    owners(f);
+    setting_up(f);
     f.faults(
         &[
             (
@@ -69,6 +73,24 @@ fn make(f: &mut Folder) {
                 Code::NoPerson,
                 "this device is no one's: pair it for a person to read the library",
             ),
+            (
+                Code::ReadOnly,
+                "who reads what is an owner's to say, in the app or on the setup page",
+            ),
+            (
+                Code::NotReady,
+                "the library is not set up yet: an owner does that on the setup page",
+            ),
+            (
+                Code::Conflict,
+                "there is a library named \"Comics\" already, of another folder",
+            ),
+            (
+                Code::NotApart,
+                "\"/volume1/books/tales/old\" is, holds or is inside a folder of the library \
+                 \"Tales\"",
+            ),
+            (Code::BadName, "a library's name is 1 to 100 characters"),
         ],
         // What it says of arguments of another shape.
         Some(AppError::BadArgs(folder::unknown_field::<VolumesArgs>())),
@@ -257,4 +279,151 @@ fn lists(f: &mut Folder) {
     f.reply(library::READING_LIST, "", &items);
     // Someone else's list of books this person may not read.
     f.reply(library::READING_LIST, "empty", &Vec::<ListItem>::new());
+}
+
+/// What an owner is shown of who reads what, and what they say of it.
+fn owners(f: &mut Folder) {
+    let rule = |id, name: &str, readers| LibraryRule {
+        id,
+        name: name.into(),
+        readers,
+    };
+    let ratings = [
+        (2, "Early Childhood"),
+        (3, "Everyone"),
+        (8, "Teen"),
+        (13, "Adults Only 18+"),
+    ];
+    let rating = |(rating, title): (i32, &str)| AgeRating {
+        rating,
+        title: title.into(),
+    };
+    let rules = Rules {
+        libraries: vec![
+            rule(Some(FAR), "Comics", Readers::Adults),
+            rule(Some(3), "New", Readers::Nobody),
+            rule(Some(1), "書房", Readers::Everyone),
+        ],
+        minor_age_rating: 3,
+        minor_unrated: false,
+        ratings: ratings.map(rating).into(),
+    };
+    f.args(library::RULES, "", &Empty {});
+    f.reply(library::RULES, "", &rules);
+    // The reading server has none by this name any more.
+    let gone = Rules {
+        libraries: vec![rule(None, "Attic", Readers::Adults)],
+        ..rules.clone()
+    };
+    f.reply(library::RULES, "gone", &gone);
+    let read = f.later("rules.reply.readers", &rules, |v| {
+        let first = folder::at(v, "libraries");
+        *folder::at(first, "readers") = Value::Text("teens".into());
+    });
+    assert_eq!(read.libraries[0].readers, Readers::Other);
+
+    let readers = |name: &str, readers| SetReaders {
+        name: name.into(),
+        readers,
+    };
+    let all = SetRulesArgs {
+        libraries: vec![
+            readers("New", Readers::Everyone),
+            readers("Comics", Readers::Nobody),
+        ],
+        minor_age_rating: Some(8),
+        minor_unrated: Some(true),
+    };
+    f.args(library::SET_RULES, "", &all);
+    let one = SetRulesArgs {
+        libraries: vec![readers("書房", Readers::Adults)],
+        ..SetRulesArgs::default()
+    };
+    f.args(library::SET_RULES, "one", &one);
+    f.reply(library::SET_RULES, "", &rules);
+
+    f.args(library::UNRATED, "", &Paging::default());
+    let second = Paging {
+        page: Some(2),
+        per_page: Some(MAX_PER_PAGE),
+    };
+    f.args(library::UNRATED, "page", &second);
+    let unrated = SeriesPage {
+        items: vec![
+            series(7, "史記", 4_210, Format::Pdf),
+            series(FAR, "Sandman", 1_928, Format::Images),
+        ],
+        more: false,
+    };
+    f.reply(library::UNRATED, "", &unrated);
+    pages_of_series(f, library::UNRATED);
+    let rate = RateArgs {
+        series: FAR,
+        rating: 8,
+    };
+    f.args(library::RATE, "", &rate);
+}
+
+/// What the home's setup asks, and no device.
+fn setting_up(f: &mut Folder) {
+    f.args(library::CHECK, "", &Empty {});
+    let checked = |ready, server: Option<&str>, needs| Checked {
+        ready,
+        server: server.map(str::to_owned),
+        needs,
+    };
+    let need = |what, detail: &str| Need {
+        what,
+        detail: detail.into(),
+    };
+    let version = Some("0.9.1.4");
+    f.reply(library::CHECK, "", &checked(true, version, None));
+    let server = need(
+        Needed::Server,
+        "the library's server does not answer; it may be starting",
+    );
+    let starting = checked(false, None, Some(server));
+    f.reply(library::CHECK, "server", &starting);
+    let admin = need(
+        Needed::Admin,
+        "the library's server has an admin the library does not know",
+    );
+    f.reply(library::CHECK, "admin", &checked(false, None, Some(admin)));
+    let folder = need(Needed::Library, "no folder is a library yet");
+    let first = checked(false, version, Some(folder));
+    f.reply(library::CHECK, "library", &first);
+    let read = f.later("check.reply.what", &starting, |v| {
+        *folder::at(folder::at(v, "needs"), "what") = Value::Text("disk".into());
+    });
+    assert_eq!(read.needs.unwrap().what, Needed::Other);
+
+    let of = |id, name: &str, folders: &[&str], elsewhere: &[&str]| LibraryFolders {
+        id,
+        name: name.into(),
+        folders: folders.iter().map(|f| (*f).to_owned()).collect(),
+        elsewhere: elsewhere.iter().map(|f| (*f).to_owned()).collect(),
+    };
+    let comics = of(FAR, "Comics", &["/volume1/books/comics"], &[]);
+    f.args(library::FOLDERS, "", &Empty {});
+    f.reply(
+        library::FOLDERS,
+        "",
+        &vec![
+            comics.clone(),
+            of(1, "書房", &["/volume1/books/書房"], &["/old/books"]),
+        ],
+    );
+    f.reply(library::FOLDERS, "empty", &Vec::<LibraryFolders>::new());
+    let add = AddLibraryArgs {
+        name: comics.name.clone(),
+        folder: comics.folders[0].clone(),
+    };
+    f.args(library::ADD_LIBRARY, "", &add);
+    f.reply(library::ADD_LIBRARY, "", &comics);
+
+    let gone = ForgetArgs {
+        person: "bo".into(),
+        number: 41,
+    };
+    f.args(FORGET, "", &gone);
 }

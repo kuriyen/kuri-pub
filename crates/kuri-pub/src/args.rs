@@ -41,8 +41,9 @@ macro_rules! arguments {
 }
 
 arguments! {
-    methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, drive::PLACES,
-        drive::ALL_PLACES, drive::ROOTS, files::SERVICES;
+    methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, library::RULES,
+        library::CHECK, library::FOLDERS, drive::PLACES, drive::ALL_PLACES, drive::ROOTS,
+        files::SERVICES;
 
     methods::ListArgs: methods::LIST;
     methods::VersionsArgs: methods::VERSIONS;
@@ -63,10 +64,13 @@ arguments! {
     library::SetProgressArgs: library::SET_PROGRESS;
     library::ContinueArgs: library::CONTINUE;
     library::SearchArgs: library::SEARCH;
-    library::Paging: library::WANT_TO_READ, library::READING_LISTS;
+    library::Paging: library::WANT_TO_READ, library::READING_LISTS, library::UNRATED;
     library::WantArgs: library::WANT;
     library::WantedArgs: library::WANTED;
     library::ReadingListArgs: library::READING_LIST;
+    library::SetRulesArgs: library::SET_RULES;
+    library::RateArgs: library::RATE;
+    library::AddLibraryArgs: library::ADD_LIBRARY;
 
     drive::ListArgs: drive::LIST;
     drive::PathArgs: drive::STAT, drive::MKDIR;
@@ -202,6 +206,7 @@ mod tests {
                 "methods::Empty",
                 "library::SeriesArgs",
                 "library::Paging",
+                "library::SetRulesArgs",
                 "tinker::FollowArgs",
                 "tinker::LinkArgs",
                 "build::BaseArgs"

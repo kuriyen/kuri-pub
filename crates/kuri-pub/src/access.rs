@@ -100,6 +100,14 @@ pub const LIBRARY: &[Method] = &[
     method(library::READING_LIST, Read, &[]),
     method(library::SET_PROGRESS, Member, &[]),
     method(library::WANT, Member, &[]),
+    method(library::RULES, Owner, &[]),
+    method(library::SET_RULES, Owner, &[]),
+    method(library::UNRATED, Owner, &[]),
+    method(library::RATE, Owner, &[]),
+    method(library::CHECK, Service, &[SETUP]),
+    method(library::FOLDERS, Service, &[SETUP]),
+    method(library::ADD_LIBRARY, Service, &[SETUP]),
+    method(forget::FORGET, Service, &[SETUP]),
 ];
 
 /// The drive's methods, of the app [`drive::APP`].
@@ -266,6 +274,17 @@ mod tests {
             };
             assert_eq!((method.kind, method.services), whose);
         }
+        // Who reads which book, and what the ratings are, which say it too.
+        for name in ["rules", "set_rules", "unrated", "rate"] {
+            let method = Method::of(LIBRARY, name).unwrap();
+            assert_eq!((method.kind, method.services), (Owner, &[][..]), "{name}");
+        }
+        // Only setup has looked where a folder is before it is a library.
+        for name in ["check", "folders", "add_library"] {
+            let method = Method::of(LIBRARY, name).unwrap();
+            let whose = (method.kind, method.services);
+            assert_eq!(whose, (Service, &[SETUP][..]), "{name}");
+        }
         // Which services run where the files are.
         for method in FILES {
             assert_eq!((method.kind, method.services), (Service, &[SETUP][..]));
@@ -276,7 +295,7 @@ mod tests {
         }
         assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
         // Each keeps something of a person, and setup says when no more.
-        for table in [PUB, DRIVE, BUILD, PREVIEW, TINKER] {
+        for table in [PUB, LIBRARY, DRIVE, BUILD, PREVIEW, TINKER] {
             let forget = Method::of(table, forget::FORGET).unwrap();
             assert_eq!((forget.kind, forget.services), (Service, &[SETUP][..]));
         }

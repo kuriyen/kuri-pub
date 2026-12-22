@@ -56,15 +56,76 @@ and `Chapter` is `{id, title, pages, format}`, whose `title` may be empty.
   the way shows only when it does not decode to its end, and the reader asks
   for it again.
 
+**An owner's.** These are asked on the setup page, or in the native app, by
+a person the household says is an owner (setup.md, "Kinds of method"). They
+show the home's whole library, not what the owner themselves may read:
+
+| Method | Args | Answers |
+|---|---|---|
+| `rules` | none | `Rules`: who reads each library, and what a minor is kept from |
+| `set_rules` | `{libraries?, minor_age_rating?, minor_unrated?}` | `Rules`, as they are then: changes what is said, and nothing else |
+| `unrated` | `{page?, per_page?}` | `{items: [Series], more: bool}`: the series no one has rated yet |
+| `rate` | `{series, rating}` | nothing: gives the series that age rating |
+
+- `Rules` is `{libraries, minor_age_rating, minor_unrated, ratings}`.
+  `libraries` is `[{id?, name, readers}]`, and `readers` is `nobody`,
+  `adults` or `everyone`; a word that is new reads as `other`. With
+  `everyone`, a minor reads it too, up to `minor_age_rating`, and is shown a
+  series with no age rating only if `minor_unrated` is true.
+- A library with no `id` is one there is a rule for and that Kavita no longer
+  has. Whoever is to read it and is new, or is to be given something else than
+  before, is refused meanwhile, so that no one is given less than the rules
+  say without being told: say `nobody` for it, or make it again.
+- `set_rules` names a library by its `name`, as `[{name, readers}]`. Those it
+  does not name stay as they are.
+- `ratings` is `[{rating, title}]`, every age rating there is, from the
+  lowest: `minor_age_rating` and `rate`'s `rating` are one of its numbers.
+- A series that is rated leaves the pages of `unrated`, and those behind it
+  move up: ask for the first page again rather than for the next.
+
+**Setup's.** No device may ask these, only the home's setup, as itself:
+
+| Method | Args | Answers |
+|---|---|---|
+| `check` | none | `{ready, server?, needs?}`: whether the library answers and is set up |
+| `folders` | none | `[{id, name, folders, elsewhere?}]`: every library there is, with its folders |
+| `add_library` | `{name, folder}` | `{id, name, folders, elsewhere?}`: the library it made of that folder, for adults to read until an owner says otherwise |
+| `forget` | `{person, number}` | nothing: the person no longer has the library |
+
+- `ready` says that the library answers its readers; `server` is Kavita's
+  version, there when Kavita answers and says it. `needs` is what is in the
+  way, `{what, detail}`: `what` is `server` (Kavita does not answer yet: ask
+  again), `admin` (Kavita has an admin the bridge does not know) or `library`
+  (there is none yet), and a word that is new reads as `other`; `detail` is
+  for the owner to read.
+- `folder` and `folders` are paths on the machine that stores the files, as
+  the drive is told them (drive.md). A library's folders that are not in the
+  books share are in `elsewhere`, by their paths in Kavita.
+- `add_library` asked again with the same `name` and `folder` answers with
+  the library there is, so a caller that did not hear the answer asks again.
+
 Faults are kuri-pub's (`code: detail`, contract.md §4):
 
 - `no_person`: the calling device is paired for no one, for someone who is
   not of the household, or for someone the bridge has no Kavita key for.
+- `not_ready`: the library is not set up yet. Until it is, whatever a reader
+  asks is refused with this; only the owner's methods and setup's answer, and
+  these too are refused with it when they need Kavita's admin and there is
+  none the bridge knows.
+- `read_only`: an owner's method asked by anyone else, or from the app's own
+  page; or one of setup's asked by a device.
 - `not_found`: no such book, or not the person's to read. The two are not told
-  apart, as Kavita does not tell them apart.
+  apart, as Kavita does not tell them apart. From an owner's method or one of
+  setup's: no such library, series or folder.
 - `bad_range`: a page past a chapter's last, a page of a chapter that is read
-  as text, or a `query` of no characters or too many.
-- `storage`: Kavita does not answer, or not as it should.
+  as text, or a `query` of no characters or too many; an age rating there is
+  none of.
+- `bad_name`: a name no library can have, a folder that is not a whole path of
+  plain names, or a library named twice in one `set_rules`.
+- `conflict`: `add_library` would take a name another library has.
+- `not_apart`: its folder is, holds or is inside another library's.
+- `storage`: Kavita does not answer, or not as it should; or the bridge
+  cannot keep what it was told.
 
 Arguments the bridge cannot read, a field it does not know included, are Kuri
 Link's own fault `bad_request`.

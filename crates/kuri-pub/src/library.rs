@@ -23,8 +23,21 @@
 //! the archive holds it (JPEG, PNG, WebP, GIF). Either is told apart by its
 //! first bytes. A refusal (no such page, not the person's) is a fault on
 //! the open, never a stream that ends early.
+//!
+//! **Who reads what** is for the home's owners to say: [`RULES`],
+//! [`SET_RULES`], [`UNRATED`] and [`RATE`] are theirs. They are answered for
+//! the home and not for the person: they show every library and series there
+//! is, whoever may read it. A person who asks for one and is not an owner is
+//! refused with [`Code::ReadOnly`](crate::Code::ReadOnly).
+//!
+//! **Setting it up** is setup's, with [`CHECK`], [`FOLDERS`],
+//! [`ADD_LIBRARY`] and [`FORGET`](crate::forget::FORGET). Until it is set
+//! up, whatever a person asks to read is refused with
+//! [`Code::NotReady`](crate::Code::NotReady).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::forget::FORGET;
 
 /// The Kuri Link app the bridge serves.
 pub const APP: &str = "pub-library";
@@ -69,8 +82,36 @@ pub const READING_LISTS: &str = "reading_lists";
 /// `Vec<ListItem>`, all in one reply, as the reading server gives them.
 pub const READING_LIST: &str = "reading_list";
 
+/// Which libraries there are, who reads each and what a minor is kept from:
+/// [`Empty`](crate::methods::Empty) → [`Rules`].
+pub const RULES: &str = "rules";
+/// Changes that, in what is said of it and in nothing else:
+/// [`SetRulesArgs`] → [`Rules`], as they are then. Whoever reads the library
+/// already has it with their next request.
+pub const SET_RULES: &str = "set_rules";
+/// One page of the series no one has rated yet, in every library: [`Paging`]
+/// → [`SeriesPage`]. One that is rated is on no page after that, and those
+/// behind it move up.
+pub const UNRATED: &str = "unrated";
+/// Gives a series an age rating, in place of any it had: [`RateArgs`] → ().
+/// It stays, whatever the series' files say of themselves.
+pub const RATE: &str = "rate";
+
+/// Whether the library answers and is set up:
+/// [`Empty`](crate::methods::Empty) → [`Checked`]. What the reading server
+/// needs first the bridge does when it is asked this, and says what it could
+/// not.
+pub const CHECK: &str = "check";
+/// The libraries there are, with their folders:
+/// [`Empty`](crate::methods::Empty) → `Vec<LibraryFolders>`.
+pub const FOLDERS: &str = "folders";
+/// Makes a library of a folder in the books share: [`AddLibraryArgs`] →
+/// [`LibraryFolders`]. Asked again with the same name and folder, it answers
+/// with the library there is.
+pub const ADD_LIBRARY: &str = "add_library";
+
 /// Every call (one request, one reply).
-pub const CALLS: [&str; 13] = [
+pub const CALLS: [&str; 21] = [
     LIBRARIES,
     SERIES,
     VOLUMES,
@@ -84,6 +125,14 @@ pub const CALLS: [&str; 13] = [
     COLLECTIONS,
     READING_LISTS,
     READING_LIST,
+    RULES,
+    SET_RULES,
+    UNRATED,
+    RATE,
+    CHECK,
+    FOLDERS,
+    ADD_LIBRARY,
+    FORGET,
 ];
 
 /// Every method opened as a stream.
@@ -95,6 +144,10 @@ pub const MAX_PER_PAGE: u32 = 200;
 pub const DEFAULT_PER_PAGE: u32 = 50;
 /// The longest text [`SEARCH`] takes, in characters.
 pub const MAX_QUERY: usize = 200;
+/// The longest name [`ADD_LIBRARY`] gives a library, in characters.
+pub const MAX_LIBRARY_NAME: usize = 100;
+/// The longest path of a folder [`ADD_LIBRARY`] takes, in bytes.
+pub const MAX_FOLDER: usize = 1024;
 
 /// A library the person may read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,9 +406,194 @@ pub struct ListItem {
     pub format: Format,
 }
 
+/// Who reads which library, and what a minor is kept from: the reply of
+/// [`RULES`] and of [`SET_RULES`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    /// Every library the reading server has, and every one there is a rule
+    /// for that it no longer has; by name.
+    pub libraries: Vec<LibraryRule>,
+    /// The highest age rating a minor may read: one of [`Rules::ratings`], or
+    /// lower than all of them, and then they read nothing that is rated.
+    pub minor_age_rating: i32,
+    /// Whether a minor is shown a series that has no age rating.
+    pub minor_unrated: bool,
+    /// The age ratings there are, from the lowest.
+    pub ratings: Vec<AgeRating>,
+}
+
+/// Who reads one library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryRule {
+    /// The reading server's id; absent if it has no library by this name.
+    /// Until it has one again, or `readers` is [`Readers::Nobody`], whoever
+    /// is to read it is not made a reader of anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    /// Its name.
+    pub name: String,
+    /// Who reads it.
+    pub readers: Readers,
+}
+
+/// Who among those the library was given to reads one of its libraries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readers {
+    /// No one: a library no rule names is no one's either.
+    Nobody,
+    /// Adults, and no minor.
+    Adults,
+    /// Minors too, up to the age rating they may read.
+    Everyone,
+    /// A word this contract does not know. No request may say it.
+    #[serde(other)]
+    Other,
+}
+
+/// An age rating of the reading server's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgeRating {
+    /// Its number: a higher one is for older readers.
+    pub rating: i32,
+    /// What it is called.
+    pub title: String,
+}
+
+/// What [`SET_RULES`] changes. What is left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRulesArgs {
+    /// Who reads each of these libraries from now on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<SetReaders>,
+    /// The highest age rating a minor may read, one of [`Rules::ratings`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minor_age_rating: Option<i32>,
+    /// Whether a minor is shown a series that has no age rating.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minor_unrated: Option<bool>,
+}
+
+/// Who is to read one library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetReaders {
+    /// The library, by its name in [`Rules::libraries`].
+    pub name: String,
+    /// Who reads it.
+    #[serde(deserialize_with = "known")]
+    pub readers: Readers,
+}
+
+/// Readers a request asks for: a word nobody knows is no one to give a
+/// library to, and passing it over would leave them who they were.
+fn known<'de, D: Deserializer<'de>>(asked: D) -> Result<Readers, D::Error> {
+    match Readers::deserialize(asked)? {
+        Readers::Other => Err(serde::de::Error::custom(
+            "readers is nobody, adults or everyone",
+        )),
+        readers => Ok(readers),
+    }
+}
+
+/// Arguments of [`RATE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RateArgs {
+    /// Which series.
+    pub series: i64,
+    /// Its age rating from now on, one of [`Rules::ratings`].
+    pub rating: i32,
+}
+
+/// What [`CHECK`] answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    /// Whether the library is set up. Until it is, no one reads.
+    pub ready: bool,
+    /// The reading server's version, if it answers and says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// What is in the way, of setting it up or of what it does once it is;
+    /// absent if nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Need>,
+}
+
+/// Something the library needs, and does not get by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Need {
+    /// What it is.
+    pub what: Needed,
+    /// The same for the owner, and what to do about it.
+    pub detail: String,
+}
+
+/// What a library that is not set up may need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Needed {
+    /// The reading server does not answer. It may be starting: ask again.
+    Server,
+    /// The reading server has an admin the bridge does not know, and the
+    /// bridge makes itself one only in a server that has none.
+    Admin,
+    /// A first library: [`ADD_LIBRARY`].
+    Library,
+    /// Something this contract does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// Arguments of [`ADD_LIBRARY`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddLibraryArgs {
+    /// What the library is called, 1 to [`MAX_LIBRARY_NAME`] characters.
+    pub name: String,
+    /// Its folder, by its path on the machine that stores the files, at most
+    /// [`MAX_FOLDER`] bytes: the books share, or a folder in it.
+    pub folder: String,
+}
+
+/// A library and its folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryFolders {
+    /// The reading server's id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// Its folders in the books share, by their paths on the machine that
+    /// stores the files.
+    pub folders: Vec<String>,
+    /// Its folders that are not in the books share, as far as the bridge
+    /// knows, by their paths where the reading server runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readers_nobody_knows_are_read_in_a_reply_and_refused_in_a_request() {
+        let rule = |readers: &str| {
+            let fields = [("name", "Comics"), ("readers", readers)];
+            let fields = fields.map(|(k, v)| (k.into(), v.into()));
+            ciborium::Value::Map(fields.into())
+        };
+        let asked = |readers| rule(readers).deserialized::<SetReaders>();
+        let told = |readers| rule(readers).deserialized::<LibraryRule>().unwrap();
+        assert_eq!(asked("adults").unwrap().readers, Readers::Adults);
+        assert_eq!(told("adults").readers, Readers::Adults);
+        assert_eq!(told("teens").readers, Readers::Other);
+        for word in ["teens", "other"] {
+            let refused = asked(word).unwrap_err().to_string();
+            assert!(refused.contains("nobody, adults or everyone"), "{refused}");
+        }
+    }
 
     #[test]
     fn a_format_this_contract_does_not_know_reads_as_other() {

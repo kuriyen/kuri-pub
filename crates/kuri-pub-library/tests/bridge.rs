@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, Caller, Duplex, NodeKey, Origin, Person, Service, Value};
 use kuri_pub::Code;
+use kuri_pub::access::{self, MethodKind};
 use kuri_pub::library::{
     self, ChapterArgs, Collection, ContinueArgs, Format, Found, ListItem, PageArgs, Paging,
     ReadingList, ReadingListArgs, SearchArgs, SeriesArgs, SeriesPage, SetProgressArgs, VolumesArgs,
@@ -987,14 +988,16 @@ async fn a_token_kavita_no_longer_takes_is_replaced_once() {
     );
 }
 
-/// A field the library does not know is refused by every method, those that
-/// take no arguments as well.
+/// A field the library does not know is refused by every method a reader
+/// calls, those that take no arguments as well.
 #[tokio::test]
 async fn a_field_the_library_does_not_know_is_refused() {
     let s = setup().await;
     let bridge = Arc::new(s.bridge);
     let ana = caller(Some("ana"));
-    for method in library::CALLS.into_iter().chain(library::OPENS) {
+    let readers = [MethodKind::Read, MethodKind::Member];
+    for method in access::LIBRARY.iter().filter(|m| readers.contains(&m.kind)) {
+        let method = method.name;
         let more = Value::Map(vec![("unread".into(), true.into())]);
         let (bridge, ana) = (bridge.clone(), ana.clone());
         let refused = if library::OPENS.contains(&method) {

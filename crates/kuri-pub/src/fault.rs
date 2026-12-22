@@ -55,16 +55,17 @@ pub enum Code {
     NoPerson,
     /// From `pub-drive`: the person may read the place and not change it.
     /// From a depot: only an owner keeps a candidate, and only the home's
-    /// builder offers one.
+    /// builder offers one. From `pub-library`: only an owner says who reads
+    /// what, and only the home's setup sets the library up.
     ReadOnly,
     /// From `pub-tinker`: the person has no assistant here.
     NotLinked,
     /// From `pub-tinker`: the assistant's conversation is not running. It
     /// may come back by itself.
     NoConversation,
-    /// From `pub-drive`: a folder is, holds or is inside one that it must be
-    /// apart from, a place's or the library's, or the drive cannot tell
-    /// whether it is.
+    /// From `pub-drive` and `pub-library`: a folder is, holds or is inside one
+    /// that it must be apart from, a place's or a library's, or the drive
+    /// cannot tell whether it is.
     NotApart,
     /// From a service whose own setup is not done yet, and `pub-drive` until
     /// it was told the library's folders: it answers nothing else before.
