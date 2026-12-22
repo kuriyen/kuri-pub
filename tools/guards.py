@@ -18,9 +18,10 @@ the log on each append, of the snapshot before it replaces the old one).
 Failed appends are injected in the index's own unit tests. Nor the arm in
 `Share::place` that sends only `no_hard_links` errors to the rename: no
 filesystem a test can make refuses hard links. `no_hard_links` is tested.
-Nor that `kuri-pub-files` starts a service as another user, which only root
-can do, or that it asks each folder whether it is another machine's, for which
-there would have to be one. How it reads the answer is tested.
+Nor that `kuri-pub-files` starts a service as another user or gives one a
+folder, which only root can do, or that it asks each folder whether it is
+another machine's, for which there would have to be one. How it reads the
+answer is tested, and so is which folder it would give.
 """
 import os, signal, subprocess, sys, pathlib
 
@@ -501,7 +502,14 @@ M = [
  ("files: every folder is tried", "child.rs", "            wrong.push(format!(\"{}: {e}\", at.display()));\n", "            wrong = vec![format!(\"{}: {e}\", at.display())];\n", 9),
  ("files: a trial leaves nothing", "child.rs", "        let _ = fs::remove_file(name);\n", "        let _ = name;\n", 9),
  ("files: a channel in use is left", "child.rs", "        Ok(found) => {\n            let at = found.manifest.version();", "        Ok(found) => {\n            let _ = depot.set_channel(ready.manifest(), &channel, None).await;\n            let at = found.manifest.version();", 9),
- ("files: no folder made for a disk", "keeper.rs", "    match std::fs::DirBuilder::new().mode(mode).create(at) {", "    match std::fs::DirBuilder::new().recursive(true).mode(mode).create(at) {", 9),
+ ("files: no folder made for a disk", "folder.rs", "    let dir = openat(CWD, within, flags, Mode::empty())?;\n", "    std::fs::create_dir_all(within)?;\n    let dir = openat(CWD, within, flags, Mode::empty())?;\n", 9),
+ ("folder: what is there is not given", "folder.rs", "Err(Errno::EXIST) => return Ok(()),", "Err(Errno::EXIST) => {}", 9),
+ ("folder: no link is given", "folder.rs", "OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC", "OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC", 9),
+ ("folder: nobody else's is given", "folder.rs", "if fstat(&made)?.st_uid != own {", "if false {", 9),
+ ("folder: only an empty one is given", "folder.rs", "if !matches!(entry?.file_name().to_bytes(), b\".\" | b\"..\") {", "if entry.is_err() {", 9),
+ ("folder: others cannot turn the way", "folder.rs", "        leads_there(within)?;\n", "", 9),
+ ("folder: nor behind a link", "folder.rs", "for way in [dir.to_owned(), dir.canonicalize()?] {", "for way in [dir.to_owned()] {", 9),
+ ("folder: a group can turn it too", "folder.rs", "is.mode() & 0o002 != 0 || is.mode() & 0o020 != 0 && is.gid() != 0", "is.mode() & 0o002 != 0", 9),
  ("files: the store is the depot's alone", "keeper.rs", "let mode = if at == store { 0o700 } else { 0o755 };", "let mode = 0o755;", 9),
  ("mark: another name each time", "mark.rs", "format!(\"{START}{}\", random::<8>()?)", "format!(\"{START}0011223344556677\")", 9),
  ("mark: readable by others", "mark.rs", "from_mode(0o644)", "from_mode(0o600)", 9),

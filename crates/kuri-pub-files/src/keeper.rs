@@ -33,6 +33,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::child::{AS_SERVICE, GATEWAY, Job, KEY, Release, TICKET, Told};
 use crate::config::{Config, Name, OWN, Service, Settings};
+use crate::folder;
 
 /// How long a service may take to pair. A gateway that is there answers in a
 /// second or two.
@@ -96,14 +97,6 @@ fn storage(at: &Path, e: &io::Error) -> Fault {
     Fault::new(Code::Storage, format!("{}: {e}", at.display()))
 }
 
-/// Makes the folder `at`, open to no one else, unless it is there.
-fn make(at: &Path, mode: u32) -> io::Result<()> {
-    match std::fs::DirBuilder::new().mode(mode).create(at) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        made => made,
-    }
-}
-
 impl Keeper {
     /// Takes the state of `config`, which no other such program may have.
     /// Nothing runs yet.
@@ -125,7 +118,7 @@ impl Keeper {
             return Err(said(&state, &why));
         }
         let own = state.join(OWN);
-        make(&own, 0o700).map_err(|e| said(&own, &e))?;
+        folder::make(&own, 0o700, None).map_err(|e| said(&own, &e))?;
         let lock = own.join("lock");
         let held = File::options()
             .write(true)
@@ -301,16 +294,7 @@ impl It {
     }
 
     fn make_folder(&self) -> io::Result<()> {
-        make(&self.at, 0o700)?;
-        self.give(&self.at)
-    }
-
-    /// Gives what this program made to the service's user.
-    fn give(&self, at: &Path) -> io::Result<()> {
-        let Some(user) = self.service.user else {
-            return Ok(());
-        };
-        std::os::unix::fs::chown(at, Some(user.uid), Some(user.gid))
+        folder::make(&self.at, 0o700, self.service.user)
     }
 
     /// Makes those of the folders it works in that are not there. Not what
@@ -319,13 +303,10 @@ impl It {
     fn make_folders(&self) -> Result<(), String> {
         let mut wrong = Vec::new();
         for at in self.service.settings.folders() {
-            if at.exists() {
-                continue;
-            }
             // The share is for the whole home, the store for no one else.
             let Settings::Depot { store, .. } = &self.service.settings;
             let mode = if at == store { 0o700 } else { 0o755 };
-            if let Err(e) = make(at, mode).and_then(|()| self.give(at)) {
+            if let Err(e) = folder::make(at, mode, self.service.user) {
                 let why = match e.kind() {
                     io::ErrorKind::NotFound => "the folder it is to be in is not there".into(),
                     _ => e.to_string(),
@@ -499,5 +480,54 @@ impl It {
             let line = String::from_utf8_lossy(&line);
             self.say(line.trim_end().to_owned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    use super::*;
+    use crate::config::User;
+
+    /// `sudo` or a container; it changes nothing outside its own folder.
+    #[test]
+    #[ignore = "needs root"]
+    fn only_folders_it_made_are_the_services() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |name: &str| home.path().join(name);
+        let owner = |name: &str| {
+            let is = at(name).symlink_metadata().unwrap();
+            (is.uid(), is.gid())
+        };
+        std::fs::create_dir(at("theirs")).unwrap();
+        symlink(at("nowhere"), at("mods")).unwrap();
+        let it = It {
+            name: Name::Depot,
+            at: at("depot"),
+            service: Service {
+                settings: Settings::Depot {
+                    store: at("store"),
+                    share: Some(at("mods")),
+                },
+                user: Some(User {
+                    uid: 7101,
+                    gid: 7102,
+                }),
+            },
+            up: AtomicBool::new(false),
+            said: Mutex::default(),
+        };
+        it.make_folder().unwrap();
+        it.make_folders().unwrap();
+        assert_eq!(owner("depot"), (7101, 7102));
+        assert_eq!(owner("store"), (7101, 7102));
+        // A link that leads nowhere yet, and to a folder of root's then.
+        assert_eq!(owner("mods"), (0, 0));
+        assert!(!at("nowhere").exists());
+        std::fs::remove_file(at("mods")).unwrap();
+        symlink(at("theirs"), at("mods")).unwrap();
+        it.make_folders().unwrap();
+        assert_eq!((owner("mods"), owner("theirs")), ((0, 0), (0, 0)));
     }
 }

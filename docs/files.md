@@ -68,7 +68,7 @@ user = "pub-depot"
 ```
 
 - `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that others can look into.
-- `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose they are.
+- `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose a folder is that was there before it.
 - The state, the store and the share are to be apart: none is, holds or is inside another. The whole home reads the share, so a key in it would be no key, and a store in it would show everyone the candidates made for one person.
 - Every path is written whole, from `/`. A key the file does not know is refused.
 
@@ -82,6 +82,8 @@ kuri-pub-files files.toml
 
 1. **`prepare`** makes the folders that are not there, each for its service's user, and has each service try all of its own as that user: write a file, sync it, lock it, rename it. It names every folder where that fails. It changes nothing that is there, so it can be run again.
    - It does not make the folder a store or a share is to be in. Where a disk is not mounted, or a name is mistyped, that would be made as well, and filled in the wrong place.
+   - It gives a folder to a service's user only if it made that folder itself in the same moment. What has the name already stays whose it was, a link too, wherever it leads. So the folder a store or a share is to be in may be one that others can write to.
+   - The folders above that one may not, unless each there can move only what is their own, as in `/tmp`: whoever could turn the way elsewhere would have root make a folder where nobody meant one. `prepare` then names the folder that others can change and makes nothing. Make the store or the share by hand, for the service's user, and run it again.
    - It refuses a folder that comes from another machine over NFS or SMB. This program belongs on that machine.
 2. **`publish`** puts a first version in the depot's store before the depot runs: the page, from the release, with the source it was built from, so that a builder can change it. It points the channel to it, unless that points somewhere already. The service's own user does it, who has to be able to read both folders. Done as root, it would leave files the depot could not write to.
 3. The first time, leave a ticket from the gateway's `pair back-end` at `state/own/gateway.ticket` before the last command. The program pairs, removes it, and needs none again. It then runs until it is stopped.

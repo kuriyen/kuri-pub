@@ -14,6 +14,7 @@
 
 pub mod child;
 pub mod config;
+mod folder;
 pub mod keeper;
 pub mod mark;
 pub mod service;
