@@ -132,7 +132,7 @@ read a patch record, which is small, to check what it names (below).
   | Key | Type | Required | Meaning |
   |---|---|---|---|
   | `format` | uint | yes | `1`. |
-  | `intent` | array of text, at least one | yes | What the person asked for, in their words, one item for each thing they said, in order. **Cumulative**: a record whose diff holds every change asked for so far holds every request so far, since the intent is what carries a patch to a new upstream when the diff no longer applies. |
+  | `intent` | array of text, at least one | yes | What the person asked for, in their words, one item for each thing they said, in order, as whoever made the patch says. An agent's account is checked by nobody (builder.md), and is shown as the agent's. **Cumulative**: a record whose diff holds every change asked for so far holds every request so far, since the intent is what carries a patch to a new upstream when the diff no longer applies. |
   | `base` | Digest | yes | The manifest digest of the version it changes; the same as the origin's `base`. |
   | `diff` | Digest | yes | A blob holding a unified diff from the base's source tree to the new one, paths relative to the root (`a/` and `b/` prefixes). |
   | `test` | `{passed: bool, log?: Digest}` | yes | The recipe's acceptance test on the new tree; `log` is its output. |

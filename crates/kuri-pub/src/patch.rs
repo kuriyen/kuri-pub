@@ -18,8 +18,8 @@ pub const MAX_PATCH_RECORD: usize = MAX_MANIFEST;
 /// manifest ignores them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchRecord {
-    /// What the person asked for, one item for each thing they said, in
-    /// order. Cumulative, as the diff is.
+    /// What the person asked for, as whoever made the patch says: one item
+    /// for each thing, in order. Cumulative, as the diff is.
     pub intent: Vec<String>,
     /// The manifest digest of the version it changes.
     pub base: Digest,

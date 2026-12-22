@@ -40,6 +40,8 @@ It has no `/.kuri/app.json`, so it offers no changes to itself. To show what pub
 
 **What this does not stop:** a page can always send its own tab to another address, and what it puts in that address leaves the home. So a candidate that means harm can give away what its read-only pairing lets it read, as long as it is open. An owner who looks at someone else's candidate lends it their own reading rights if they pair it. Shown inside a frame of the setup page, whose policy would name the one address the frame may go to, a candidate could not do that either; that waits for the setup page.
 
+All candidates have one address, and so one store in the browser, the key of the read-only pairing in it. One that means harm can read what an earlier one left there, and leave something for the next to find.
+
 ## Running it
 
 ```text

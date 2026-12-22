@@ -66,9 +66,10 @@ pub struct BaseReply {
 pub struct MakeArgs {
     /// The version whose source was changed.
     pub base: Version,
-    /// Everything the person asked for that the tree holds, in their words,
-    /// in order. A tree changed twice from one base names both requests:
-    /// the record says what the whole difference is for.
+    /// What the agent says the person asked for: everything that the tree
+    /// holds, in their words, in order. A tree changed twice from one base
+    /// names both requests: the record says what the whole difference is
+    /// for. Nobody checked it against what the person said.
     pub asked: Vec<String>,
     /// What wrote the change, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]

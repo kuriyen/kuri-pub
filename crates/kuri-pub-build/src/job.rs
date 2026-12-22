@@ -6,8 +6,9 @@
 //!    is read only in the contract's one form (`kuri_pub::tree`), so its
 //!    bytes are the candidate's source as they came.
 //! 2. A change to the recipe is refused. How a candidate is built and tested
-//!    is the base's to say, so that one that passed has passed the test the
-//!    base had, not one the agent wrote.
+//!    is the base's to say, so that one that passed was put to the command
+//!    the base names, and not to one the agent wrote. The tests that command
+//!    runs are in the tree, and the agent can change those.
 //! 3. The tree and what was asked are searched for the agent's secrets
 //!    ([`crate::check`]) before anything is run or kept.
 //! 4. The tree is unpacked again into `build/`, where the build and its test

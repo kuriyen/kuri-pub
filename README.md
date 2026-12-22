@@ -173,6 +173,12 @@ assistant's: without it the root stays where it is, with a complaint,
 though someone moves the channel to such a version. The file is on the
 server and part of no app's source, so no change to an app can say it.
 
+Say it only once every browser that shows the page is paired for the role
+`page` (docs/setup.md), which holds no method of an owner. A browser paired
+before there were roles may still have `put`, `publish` or `set_channel`,
+and a page that was changed can do whatever its pairing may: publish a
+version as a person would, and point the channel at it.
+
 After each swap the follower writes
 `<root>.json`, `{kind, name, channel, version, manifest}`: what the root
 serves from then on. A page whose channel was moved waits until this says
