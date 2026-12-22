@@ -270,6 +270,17 @@ answered that number for that person, or a later one, answers again
 without doing anything: one that setup gave up waiting for may still
 arrive.
 
+**A `forget` that cannot be done.** The depot takes nothing off the disk
+while one of its versions does not read, whoever's it is: it cannot know
+what that one needs. It answers `storage`, and names the version by its
+manifest, a digest. Setup goes on asking, so the owner sees the change as
+waiting, for as long as it takes, with those words beside it, and the
+previewer, which is asked after the depot, has not been asked yet. The
+person already has no way in: the gateway took their scopes back before
+any service was asked. What is left to do is by hand on the machine with
+the files: put `store` back from a backup, or that one blob. Then the next
+time setup asks, it is done.
+
 A service the home no longer runs is not asked, and holds up no change. If
 it is run again, it is first asked to `forget` whoever lost it meanwhile.
 

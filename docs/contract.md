@@ -218,7 +218,7 @@ A **candidate** is a version made for one person, who asked for a change. It is 
 - **When its person no longer has pub** (`forget`; revision 2.6, proposed) their candidates go. Setup asks this, and nobody else may (`read_only`); setup.md, "The household", says when, and what `number` is.
   - The candidates held for that person are versions no longer, all in one step, and what was told for each goes with them. A candidate an owner had kept is everyone's, and stays.
   - Every blob that only these led to is taken off the disk: files, source, patch record, diff and log. One that another version leads to, or another person's candidate, stays. If that fails partway, `forget` answers `storage`, what is left is still held, and asking again finishes it.
-  - A number answered for that person, or an earlier one, is answered again and takes nothing: they may have been given pub back since, and have asked for another change. The number of a version that went may be given again.
+  - A number answered for that person, or an earlier one, is answered again and takes nothing: they may have been given pub back since, and have asked for another change. The number of a version that went may be given again. So the person's name and the number asked with stay in the depot's index, and nothing else of them does.
   - A blob that someone put and has not yet named in a version may go too, if it is one of these. `publish` or `offer` then says `missing_blobs`, and the client puts it again.
   - Setup asks the builder first, and the depot once it has answered. What the builder had under way for that person is then in the depot, and goes with the rest, or never comes.
 
