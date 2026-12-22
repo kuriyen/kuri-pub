@@ -9,19 +9,27 @@
 //! takes it for.
 //!
 //! [`Change`] is kuri-dot's, entry for entry, but for one thing asked of it:
-//! the role `agent`, and the agent's name on the ticket that pairs one.
+//! the role `agent`, and the agent's name on the ticket that pairs one. A
+//! change it writes and this does not know stops setup, so each of its kinds
+//! is here, those that change nothing for the gateway as well.
+//!
+//! **An agent** is of one of two kinds. One the household has ([`Agent`]) is a
+//! dot, as a person is: it is one adult's, has a name no one else ever had,
+//! and talks in chat as itself. Any other name on an agent's ticket is a
+//! program that only acts for the person: the assistant's, say, which is
+//! called the same whoever it acts for.
 //!
 //! See `docs/setup.md`, "The household".
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kuri_link::{PeerId, Person};
+use kuri_link::{PeerId, Person, Scope};
 use kuri_pub::setup;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::forgets::Forgets;
-use crate::grants::Holder;
+use crate::grants::{self, Holder, Services};
 
 /// What a device is paired as. It never changes: a device paired as one is
 /// removed, and paired again to be another.
@@ -107,8 +115,8 @@ pub enum Change {
         /// Whether they are an owner.
         owner: bool,
     },
-    /// A person is removed, with their devices, their tickets and what they
-    /// were given. Their name stays used.
+    /// A person is removed, with their agents, their devices, their tickets
+    /// and what they were given. The names stay used.
     RemovePerson {
         /// Their name.
         person: String,
@@ -126,6 +134,45 @@ pub enum Change {
         person: String,
         /// Whether they are.
         owner: bool,
+    },
+    /// What a person or an agent is called, or that it is nothing but their
+    /// name.
+    SetDisplay {
+        /// The person's name, or the agent's.
+        name: String,
+        /// What they are called, for people to read.
+        #[serde(deserialize_with = "said")]
+        display: Option<String>,
+    },
+    /// Which account outside the home is a person's, or that none is. Setup
+    /// writes none of these. kuri-dot says what an account is for.
+    SetAccount {
+        /// Their name.
+        person: String,
+        /// The account, by the id its own service has for it.
+        #[serde(deserialize_with = "said")]
+        account: Option<String>,
+    },
+    /// An agent of a person's is added.
+    AddAgent {
+        /// Its name.
+        agent: String,
+        /// Whose it is.
+        #[serde(rename = "for")]
+        person: String,
+    },
+    /// An agent is removed. Its name stays used.
+    RemoveAgent {
+        /// Its name.
+        agent: String,
+    },
+    /// Whether a minor may reach agents. None may now, whatever a log from
+    /// before says, and setup writes none of these.
+    SetAgents {
+        /// Their name.
+        person: String,
+        /// Whether they might.
+        allowed: bool,
     },
     /// The gateway issued a ticket that pairs one device.
     IssueTicket {
@@ -185,6 +232,12 @@ pub enum Change {
     },
 }
 
+/// Reads what may be nothing and may not be left out: a change that forgot it
+/// would take away what is there.
+fn said<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(from)
+}
+
 /// The household as the log says it up to some number.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -193,6 +246,10 @@ pub struct Home {
     pub persons: BTreeMap<String, Resident>,
     /// The names of persons removed.
     pub removed: BTreeSet<String>,
+    /// Their agents, by name.
+    pub agents: BTreeMap<String, Agent>,
+    /// The names of agents removed.
+    pub removed_agents: BTreeSet<String>,
     /// The paired devices, by key.
     pub devices: BTreeMap<String, Device>,
     /// The tickets not yet redeemed or withdrawn, by name.
@@ -211,6 +268,23 @@ pub struct Resident {
     pub owner: bool,
     /// The services given to them by name.
     pub given: BTreeSet<String>,
+    /// What they are called, if it is not their name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// Their account outside the home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// An agent in the household.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    /// Whose it is.
+    pub person: String,
+    /// What it is called, if it is not its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 /// A paired device.
@@ -290,7 +364,15 @@ impl Change {
             Change::AddPerson { person, .. }
             | Change::RemovePerson { person }
             | Change::SetMinor { person, .. }
-            | Change::SetOwner { person, .. } => name(person),
+            | Change::SetOwner { person, .. }
+            | Change::SetAccount { person, .. }
+            | Change::SetAgents { person, .. } => name(person),
+            Change::SetDisplay { name: whose, .. } => name(whose),
+            Change::AddAgent { agent, person } => {
+                name(agent)?;
+                name(person)
+            }
+            Change::RemoveAgent { agent } => name(agent),
             Change::IssueTicket {
                 ticket,
                 person,
@@ -326,13 +408,11 @@ impl Home {
                 minor,
                 owner,
             } => {
-                if self.persons.contains_key(person) || self.removed.contains(person) {
-                    return unfit(format!("{person} was in the household already"));
-                }
+                self.unused(person)?;
                 let resident = Resident {
                     minor: *minor,
                     owner: *owner,
-                    given: BTreeSet::new(),
+                    ..Resident::default()
                 };
                 self.persons.insert(person.clone(), resident);
             }
@@ -340,12 +420,46 @@ impl Home {
                 self.resident(person)?;
                 self.persons.remove(person);
                 self.removed.insert(person.clone());
+                let theirs = self
+                    .agents
+                    .extract_if(.., |_, agent| agent.person == *person);
+                self.removed_agents.extend(theirs.map(|(name, _)| name));
                 self.devices.retain(|_, device| device.person != *person);
                 self.tickets
                     .retain(|_, ticket| ticket.pairs.person != *person);
             }
-            Change::SetMinor { person, minor } => self.resident(person)?.minor = *minor,
+            Change::SetMinor { person, minor } => {
+                self.resident(person)?.minor = *minor;
+            }
             Change::SetOwner { person, owner } => self.resident(person)?.owner = *owner,
+            Change::SetDisplay { name, display } => {
+                let called = match self.agents.get_mut(name) {
+                    Some(agent) => &mut agent.display,
+                    None => &mut self.resident(name)?.display,
+                };
+                called.clone_from(display);
+            }
+            Change::SetAccount { person, account } => {
+                self.resident(person)?.account.clone_from(account);
+            }
+            Change::AddAgent { agent, person } => {
+                self.unused(agent)?;
+                self.resident(person)?;
+                let new = Agent {
+                    person: person.clone(),
+                    display: None,
+                };
+                self.agents.insert(agent.clone(), new);
+            }
+            Change::RemoveAgent { agent } => {
+                if self.agents.remove(agent).is_none() {
+                    return unfit(format!("no agent {agent} in the household"));
+                }
+                self.removed_agents.insert(agent.clone());
+            }
+            Change::SetAgents { person, .. } => {
+                self.resident(person)?;
+            }
             Change::IssueTicket {
                 ticket,
                 person,
@@ -421,6 +535,22 @@ impl Home {
         Ok(())
     }
 
+    /// Whether `name` was ever given to a person or an agent, one removed
+    /// since included.
+    pub fn used(&self, name: &str) -> bool {
+        self.persons.contains_key(name)
+            || self.removed.contains(name)
+            || self.agents.contains_key(name)
+            || self.removed_agents.contains(name)
+    }
+
+    fn unused(&self, name: &str) -> Result<(), Unfit> {
+        match self.used(name) {
+            true => unfit(format!("{name} was in the household already")),
+            false => Ok(()),
+        }
+    }
+
     fn resident(&mut self, person: &str) -> Result<&mut Resident, Unfit> {
         match self.persons.get_mut(person) {
             Some(resident) => Ok(resident),
@@ -436,6 +566,17 @@ impl Home {
             given: resident.given.clone(),
             withheld: forgets.withheld(person),
         })
+    }
+
+    /// What `device` may use of `services`, for whom it is and with what
+    /// `forgets` still keeps them from.
+    pub fn allows(&self, device: &Device, forgets: &Forgets, services: &Services) -> Scope {
+        let holder = self.holder(&device.person, forgets);
+        let dot = device.agent.as_ref().and_then(|name| self.agents.get(name));
+        match dot {
+            Some(dot) if dot.person == device.person => grants::dot(holder.as_ref(), services),
+            _ => grants::device(device.role, holder.as_ref(), services),
+        }
     }
 
     /// Everyone in the household and what they were given, as
@@ -459,6 +600,7 @@ mod tests {
     use kuri_link::NodeKey;
 
     use super::*;
+    use crate::catalog::Catalog;
 
     fn s(text: &str) -> String {
         text.to_owned()
@@ -692,6 +834,155 @@ mod tests {
             home.take(&change).expect_err(&format!("{change:?}"));
             assert_eq!(home, self::home(), "{change:?}");
         }
+    }
+
+    /// What kuri-dot may write, one of each kind, as it is in the log; the
+    /// first three as kuri-dot's own tests have them. One that did not read
+    /// would stop setup for good.
+    #[test]
+    fn every_change_kuri_dot_keeps_is_read() {
+        let device = key(3);
+        let changes = [
+            r#"{"change":"add_agent","agent":"helper","for":"ana"}"#.to_owned(),
+            r#"{"change":"add_person","person":"bo","minor":true,"owner":false}"#.into(),
+            r#"{"change":"set_account","person":"bo","account":null}"#.into(),
+            r#"{"change":"set_account","person":"bo","account":"1234:5678"}"#.into(),
+            r#"{"change":"set_display","name":"helper","display":"Den lille hjælper"}"#.into(),
+            r#"{"change":"set_display","name":"bo","display":null}"#.into(),
+            r#"{"change":"set_agents","person":"bo","allowed":true}"#.into(),
+            r#"{"change":"remove_agent","agent":"helper"}"#.into(),
+            r#"{"change":"set_minor","person":"bo","minor":false}"#.into(),
+            r#"{"change":"set_owner","person":"bo","owner":true}"#.into(),
+            r#"{"change":"issue_ticket","ticket":"T1","person":"bo","role":"app","expires":600}"#
+                .into(),
+            r#"{"change":"withdraw_ticket","ticket":"T1"}"#.into(),
+            format!(r#"{{"change":"pair_device","device":"{device}","ticket":"T1"}}"#),
+            format!(r#"{{"change":"remove_device","device":"{device}"}}"#),
+            r#"{"change":"add_service","service":"drive"}"#.into(),
+            r#"{"change":"grant","person":"bo","service":"drive"}"#.into(),
+            r#"{"change":"revoke","person":"bo","service":"drive"}"#.into(),
+            r#"{"change":"remove_service","service":"drive"}"#.into(),
+            r#"{"change":"remove_person","person":"bo"}"#.into(),
+        ];
+        let mut home = after(&[Change::AddPerson {
+            person: s("ana"),
+            minor: false,
+            owner: true,
+        }]);
+        for text in &changes {
+            let change: Change = serde_json::from_str(text).expect(text);
+            let as_json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            let again = serde_json::to_string(&change).unwrap();
+            assert_eq!(as_json(&again), as_json(text), "said the same way");
+            let paired_again = matches!(change, Change::PairDevice { .. });
+            if paired_again {
+                home.take(&issue("T1", "bo", Role::App)).unwrap();
+            }
+            home.take(&change).expect(text);
+        }
+        for refused in [
+            r#"{"change":"set_account","person":"bo"}"#,
+            r#"{"change":"set_display","name":"bo"}"#,
+            r#"{"change":"add_person","person":"bo","owner":false}"#,
+            r#"{"change":"add_person","person":"bo","minor":true,"owner":false,"x":1}"#,
+            r#"{"change":"add_agent","agent":"helper","person":"ana"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Change>(refused).is_err(),
+                "{refused}"
+            );
+        }
+        for not_a_name in [
+            r#"{"change":"add_person","person":"Bo","minor":true,"owner":false}"#,
+            r#"{"change":"add_agent","agent":"-a","for":"ana"}"#,
+            r#"{"change":"set_display","name":"a b","display":null}"#,
+            r#"{"change":"pair_device","device":"nope","ticket":"T1"}"#,
+        ] {
+            let change: Change = serde_json::from_str(not_a_name).unwrap();
+            assert!(change.names().is_err(), "{not_a_name}");
+        }
+    }
+
+    fn add_agent(agent: &str, person: &str) -> Change {
+        Change::AddAgent {
+            agent: s(agent),
+            person: s(person),
+        }
+    }
+
+    /// An agent goes with its person, and no one is ever called as it was.
+    #[test]
+    fn an_agent_goes_with_its_person_and_its_name_stays_used() {
+        let mut home = home();
+        for change in [add_agent("helper", "ana"), add_agent("other", "bo")] {
+            home.take(&change).unwrap();
+        }
+        let display = Some(s("Bo's own"));
+        let called = Change::SetDisplay {
+            name: s("other"),
+            display: display.clone(),
+        };
+        home.take(&called).unwrap();
+        assert_eq!(home.agents["other"].display, display);
+        home.take(&Change::RemovePerson { person: s("bo") })
+            .unwrap();
+        assert_eq!(home.agents.keys().collect::<Vec<_>>(), ["helper"]);
+        home.take(&Change::RemoveAgent { agent: s("helper") })
+            .unwrap();
+        assert!(home.agents.is_empty());
+        let again = Change::AddPerson {
+            person: s("helper"),
+            minor: true,
+            owner: false,
+        };
+        for change in [
+            again,
+            add_agent("helper", "ana"),
+            add_agent("other", "ana"),
+            add_agent("bo", "ana"),
+            Change::RemoveAgent { agent: s("helper") },
+            called,
+        ] {
+            assert!(home.take(&change).is_err(), "{change:?}");
+        }
+        assert!(home.used("helper") && home.used("other") && !home.used("cy"));
+    }
+
+    /// Only an agent the household has, and only for the person whose it is,
+    /// is more than a program that acts for someone.
+    #[test]
+    fn an_agent_of_the_household_talks_in_chat() {
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let mut home = home();
+        for service in ["chat", "builder"] {
+            let service = s(service);
+            home.take(&Change::AddService { service }).unwrap();
+        }
+        home.take(&add_agent("helper", "ana")).unwrap();
+        let scope = |home: &Home, name: &str, person: &str| {
+            let device = Device {
+                person: s(person),
+                role: Role::Agent,
+                agent: Some(s(name)),
+            };
+            let serving = catalog.serving(&home.services);
+            home.allows(&device, &Forgets::default(), &serving)
+        };
+        let makes = |scope: &Scope| scope.allows("pub-build:app:page", "make");
+        let talks = |scope: &Scope| scope.allows("chat", "chat.say");
+        let own = scope(&home, "helper", "ana");
+        assert!(talks(&own) && makes(&own));
+        assert!(!own.allows("chat", "forget") && !own.allows("pub-setup", "apps"));
+        let program = scope(&home, "tinker", "ana");
+        assert!(!talks(&program) && makes(&program));
+        assert!(scope(&home, "helper", "bo").is_none(), "it is ana's");
+        // Someone who has no chat has no agent that talks there.
+        home.take(&Change::SetOwner {
+            person: s("ana"),
+            owner: false,
+        })
+        .unwrap();
+        assert!(!talks(&scope(&home, "helper", "ana")));
     }
 
     /// The log's own words, which kuri-dot refuses when they differ.

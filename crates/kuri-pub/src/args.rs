@@ -96,6 +96,9 @@ arguments! {
     setup::PersonArgs: setup::REMOVE_PERSON;
     setup::SetMinorArgs: setup::SET_MINOR;
     setup::SetOwnerArgs: setup::SET_OWNER;
+    setup::SetDisplayArgs: setup::SET_DISPLAY;
+    setup::AddAgentArgs: setup::ADD_AGENT;
+    setup::AgentArgs: setup::REMOVE_AGENT;
     setup::ServiceArgs: setup::ADD_SERVICE, setup::REMOVE_SERVICE;
     setup::GiveArgs: setup::GIVE, setup::TAKE_BACK;
     setup::PairArgs: setup::PAIR;

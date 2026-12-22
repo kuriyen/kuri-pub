@@ -34,7 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use crate::forgets::Forgets;
-use crate::grants::{self, Services};
+use crate::grants::Services;
 use crate::household::{Device, Home, Role};
 
 /// Why the gateway did not do as told.
@@ -107,7 +107,7 @@ impl Command {
     }
 
     /// The same with what a device may use. Everything is said as nothing:
-    /// setup never works it out ([`grants`]).
+    /// setup never works it out ([`grants`](crate::grants)).
     pub fn allowing(mut self, scope: &Scope) -> Result<Command, ControlError> {
         let mut rules = scope.rules().peekable();
         if rules.peek().is_none() {
@@ -469,8 +469,7 @@ async fn scopes(
                 }
                 continue;
             }
-            let holder = home.holder(&device.person, forgets);
-            let scope = grants::device(device.role, holder.as_ref(), services);
+            let scope = home.allows(device, forgets, services);
             if !give(gateway, key, &scope).await? {
                 astray.insert(key.clone());
             }
@@ -667,6 +666,7 @@ mod tests {
             minor: !owner,
             owner,
             given: given.iter().map(|s| s.to_string()).collect(),
+            ..Resident::default()
         };
         let (a, b, _) = keys();
         Home {
@@ -684,6 +684,7 @@ mod tests {
                 },
             )]),
             services: ["drive".to_owned()].into(),
+            ..Home::default()
         }
     }
 
@@ -736,6 +737,7 @@ mod tests {
                 minor,
                 owner,
                 given,
+                ..Resident::default()
             };
             let persons = BTreeMap::from([("bo".into(), resident)]);
             let home = Home {

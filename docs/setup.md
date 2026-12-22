@@ -286,6 +286,8 @@ gateway's copy is filled from it, never the other way round.
 
 The household in kuri-dot is a numbered log of changes:
 - a person added or removed, `minor`, `owner`;
+- what someone is called;
+- an agent of someone's added or removed;
 - a device paired or removed, with its role;
 - a service given to a person or taken back, a service added or removed.
 
@@ -420,7 +422,7 @@ A device is paired with a role, never with every app:
 | page | the app's web page, for its person | of the services the person was given | never | never |
 | preview | the preview page | read only, of the services the person was given | never | never |
 | service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
-| agent | the assistant, acting for one person | never | never | never; only the agent methods of the apps it may change |
+| agent | a program acting for one person: the assistant, or an agent of their own | chat's, if it is an agent of their own | never | never; only the agent methods of the apps it may change |
 
 Setup itself is not a service anyone is given. Two of its methods are for
 anyone in the home, whatever they were given, and the rest are owner
@@ -461,7 +463,8 @@ conversation is held where no candidate can reach it.
 
 The household page lets an owner:
 - add a person;
-- say whether they are under age;
+- say whether they are under age, and what they are called;
+- give an adult an agent of their own, or take it away;
 - pair one of their devices, with a role (below);
 - see each person's devices;
 - remove a device or a person;
@@ -597,11 +600,14 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 |---|---|---|
 | `apps` | none | which apps the calling device may use; a read method |
 | `look_ticket` | none | a ticket for a preview of the caller's own, and the link that opens the page with it; a member method |
-| `household` | none | everyone, with their devices, their tickets and what they were given; the services, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
+| `household` | none | everyone, with their devices, their agents, their tickets and what they were given; the services, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
 | `set_minor` | `{person, minor}` | says whether they are under age |
 | `set_owner` | `{person, owner}` | makes them an owner, or no longer one |
+| `set_display` | `{name, display?}` | says what a person or an agent is called; nothing, and their name is |
+| `add_agent` | `{person, agent}` | gives an adult an agent of their own, which talks in chat as itself |
+| `remove_agent` | `{agent}` | removes it, and unpairs its programs |
 | `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it |
 | `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back; one that owners alone use is not given |
 | `pair` | `{person, role, agent?, origin?}` | a ticket for one device, and for a page the link that opens it |
@@ -635,15 +641,24 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
   a few seconds after the log holds it if it is not done by then. That is
   no failure: `household` says which service it waits for, and why.
 - **A refusal** is `<code>: <detail>`. kuri-dot's own are passed on, as
-  `name_used`, `no_change`, `last_owner` and `minor_owner`. Setup adds
-  `not_owner`; `gateway`, when the gateway refused or could not be
+  `name_used`, `no_change`, `last_owner`, `minor_owner` and `minor_agent`.
+  Setup adds `not_owner`; `gateway`, when the gateway refused or could not be
   asked, and nothing was changed; `unanswered`, when the log did not
   answer, and the change may have been made or not; and `storage`, as
   kuri-dot does, when this request changed nothing, because the log could
   not be read or its disk failed. Asking again is safe after any of them.
 - **An agent** is paired with the role `agent` and a name of its own, for
   the person it acts for. What it may use follows from what that person was
-  given, as a device's does.
+  given, as a device's does. There are two kinds:
+  - **One of the household's**, which `add_agent` gave an adult. It has an
+    account in chat, and only a program of its own person's can be paired by
+    its name.
+  - **A program that only acts for people**, such as the assistant. It has any
+    other name, which may be the same for everyone, and no account in chat.
+
+  So that neither can pass for the other, a person or an agent is not added
+  under a name that such a program is paired by, and no program is paired by
+  the name of a person, of someone else's agent, or of anyone who left.
 
 **From its own machine.** `kuri-pub-setup CONFIG METHOD [ARGS]` asks the
 setup that runs with CONFIG for a method, with ARGS as JSON, through a
@@ -662,11 +677,15 @@ for an owner who has lost every device.
     that is no longer the newest it refuses with `moved`, unless the same
     change is what was written there.
 
-  It does not take an agent's ticket yet, with the role `agent` and the
-  agent's name: it keeps agents by changes of their own, and gives a name to
-  one agent in the home, where the assistant's is the same for everyone.
-  Until the two agree on one way, setup can pair no agent in a home with
-  kuri-dot itself.
+  Setup reads every change kuri-dot can write, and stops at one it does not
+  know. It has a method for each but two. `set_account` is a text that kuri-dot
+  keeps and does not read yet. `set_agents` let a minor reach agents, and is
+  only in the logs of homes from before no one could. It changes nothing now.
+
+  Its `issue_ticket` has to take the role `agent` with the agent's name: one
+  of the household's for its own person, or any name that no one in the
+  household has or had, the same for several people. Until it does, setup
+  can pair no agent in a home with kuri-dot itself.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, BoxFuture, Caller, Person, Service, Value, from_value, to_value};
 use kuri_pub::{Fault, access};
-use kuri_pub_setup::household::{Change, Home};
+use kuri_pub_setup::household::{Change, Home, Role};
 use kuri_pub_setup::log::{Entry, MOVED, Page, READ, ReadArgs, WRITE, WriteArgs, Written};
 
 /// The most entries one read is answered with: few, so that setup has to ask
@@ -117,6 +117,13 @@ impl Service for Served {
     }
 }
 
+/// Whether kuri-dot lets someone be called this.
+fn can_be_called(text: &str) -> bool {
+    let turns = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let odd = |c: char| c.is_control() || turns(c);
+    text.trim() == text && (1..=64).contains(&text.chars().count()) && !text.contains(odd)
+}
+
 fn fault(code: &str, detail: &str) -> Fault {
     Fault::parse(&format!("{code}: {detail}"))
 }
@@ -139,17 +146,22 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
         false => Err(("not_found", format!("the home runs no {service}"))),
     };
     let refused = |code, why: String| Err((code, why));
+    let unused = |name: &String| {
+        // Its names are Kuri Link's, which may begin with a hyphen.
+        Person::new(name.as_str()).map_err(|e| ("bad_name", e.to_string()))?;
+        match home.used(name) {
+            true => Err(("name_used", format!("{name} was given already"))),
+            false => Ok(()),
+        }
+    };
+    let agents_of = |person: &String| home.agents.values().any(|a| a.person == *person);
     match change {
         Change::AddPerson {
             person,
             minor,
             owner,
         } => {
-            // Its names are Kuri Link's, which may begin with a hyphen.
-            Person::new(person.as_str()).map_err(|e| ("bad_name", e.to_string()))?;
-            if home.persons.contains_key(person) || home.removed.contains(person) {
-                return refused("name_used", format!("{person} was given already"));
-            }
+            unused(person)?;
             if *minor && *owner {
                 return refused("minor_owner", format!("{person} is a minor"));
             }
@@ -169,6 +181,9 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
             if *minor && held(person)?.owner {
                 return refused("minor_owner", format!("{person} is an owner"));
             }
+            if *minor && agents_of(person) {
+                return refused("minor_agent", format!("{person} has an agent"));
+            }
         }
         Change::SetOwner { person, owner } => {
             if held(person)?.owner == *owner {
@@ -181,8 +196,70 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
                 another_owner(person)?;
             }
         }
-        Change::IssueTicket { ticket, person, .. } => {
+        Change::SetDisplay { name, display } => {
+            let called = match home.agents.get(name) {
+                Some(agent) => &agent.display,
+                None => &held(name)?.display,
+            };
+            if display.as_ref().is_some_and(|text| !can_be_called(text)) {
+                return refused(
+                    "bad_name",
+                    format!("{display:?} is not what to call someone"),
+                );
+            }
+            if called == display {
+                return refused("no_change", format!("{name} is called that already"));
+            }
+        }
+        Change::SetAccount { person, account } => {
+            if held(person)?.account == *account {
+                return refused("no_change", format!("{person} has that account already"));
+            }
+            let mut others = home.persons.values();
+            if account.is_some() && others.any(|other| other.account == *account) {
+                return refused("conflict", "that account is someone's".into());
+            }
+        }
+        Change::AddAgent { agent, person } => {
+            unused(agent)?;
+            if held(person)?.minor {
+                return refused("minor_agent", format!("{person} is a minor"));
+            }
+        }
+        Change::RemoveAgent { agent } => {
+            if !home.agents.contains_key(agent) {
+                return refused("not_found", format!("no agent {agent} in the household"));
+            }
+        }
+        Change::SetAgents { person, .. } => {
+            if !held(person)?.minor {
+                return refused("no_change", format!("{person} is that already"));
+            }
+        }
+        Change::IssueTicket {
+            ticket,
+            person,
+            role,
+            agent,
+            ..
+        } => {
             held(person)?;
+            if agent.is_some() != (*role == Role::Agent) {
+                return refused(
+                    "bad_name",
+                    "an agent's ticket names it, and no other".into(),
+                );
+            }
+            // One the household has is that person's own, or no one's to
+            // pair. Any other only acts for them.
+            let own = |name: &String| home.agents.get(name).is_some_and(|a| a.person == *person);
+            let someone = |name: &String| home.agents.contains_key(name) || held(name).is_ok();
+            if agent
+                .as_ref()
+                .is_some_and(|name| someone(name) && !own(name))
+            {
+                return refused("conflict", format!("{agent:?} is no agent of {person}'s"));
+            }
             if home.tickets.contains_key(ticket) {
                 return refused("conflict", format!("ticket {ticket} is written already"));
             }

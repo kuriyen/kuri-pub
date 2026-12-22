@@ -11,10 +11,18 @@ device the gateway refuses them before setup hears of it.
 **Who lives in the home** is in `household.reply.cbor`: an owner, an adult and
 a minor, by `person`, the name everything goes by. So a list of people to pick
 from, for a place of the drive say, is `persons`. A name is never given to
-another person, not even after its own was removed.
+another person, not even after its own was removed. Show `display` if someone
+has one: it is what people call them, in any script, and two may be called the
+same. It is text someone typed, so never put it into a page as markup.
+
+**An agent** is a program that talks in the home's chat as itself. It is one
+adult's, in their `agents`, and has a name and perhaps a `display` as people
+do. `add_agent` makes one, and `pair` with its name then answers with a ticket
+for its program. A program with any other name only acts for the person, as the
+assistant does, and is in no one's `agents`.
 
 **A device** has a `role`, one of `app`, `setup`, `page`, `preview` and
-`agent`, and an `agent` has a name as well. Show one of another role as one you
+`agent`, and with the last the name of the `agent`. Show one of another role as one you
 do not know (`later.household.reply.role.cbor`). One with `paired` false can
 use nothing: the gateway does not hold it as what it is here.
 
@@ -46,5 +54,7 @@ from going on.
 | `household.reply.trouble.cbor` | setup cannot go on, and says why |
 | `add_person.args.owner.cbor` | an owner is an adult. Left out, `minor` is true and `owner` false |
 | `pair.args.page.cbor`, `pair.reply.page.cbor` | for a page: `origin` is one of its addresses in `pages`, the first of them if it is left out, and the answer has the `link` |
+| `set_display.args.none.cbor` | called by their name again: `display` is left out |
 | `pair.args.agent.cbor` | for the assistant, which acts for the person |
+| `pair.args.agent.own.cbor` | for the person's own agent, which `add_agent` added |
 | `take_back.reply.waits.cbor` | the service has not forgotten the person yet |

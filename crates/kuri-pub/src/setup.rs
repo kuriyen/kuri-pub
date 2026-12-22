@@ -26,7 +26,7 @@
 //!
 //! The rules of the household are the log's, and its refusals are passed on
 //! with their codes: `bad_name`, `not_found`, `name_used`, `conflict`,
-//! `no_change`, `last_owner`, `minor_owner`.
+//! `no_change`, `last_owner`, `minor_owner`, `minor_agent`.
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,15 @@ pub const REMOVE_PERSON: &str = "remove_person";
 pub const SET_MINOR: &str = "set_minor";
 /// Makes a person an owner, or no longer one: [`SetOwnerArgs`] → [`Made`].
 pub const SET_OWNER: &str = "set_owner";
+/// Says what people call someone, a person or an agent, or that it is their
+/// name and nothing else: [`SetDisplayArgs`] → [`Made`].
+pub const SET_DISPLAY: &str = "set_display";
+/// Adds an agent, which talks in chat as itself: [`AddAgentArgs`] → [`Made`].
+/// A ticket for its program is asked for after that, with [`PAIR`].
+pub const ADD_AGENT: &str = "add_agent";
+/// Removes an agent, with the programs that are paired as it: [`AgentArgs`] →
+/// [`Made`].
+pub const REMOVE_AGENT: &str = "remove_agent";
 /// The home runs a service from now on: [`ServiceArgs`] → [`Made`].
 pub const ADD_SERVICE: &str = "add_service";
 /// The home stops running a service: [`ServiceArgs`] → [`Made`].
@@ -70,7 +79,7 @@ pub const WITHDRAW: &str = "withdraw";
 pub const UNPAIR: &str = "unpair";
 
 /// The methods, all of them calls.
-pub const CALLS: [&str; 14] = [
+pub const CALLS: [&str; 17] = [
     APPS,
     LOOK_TICKET,
     HOUSEHOLD,
@@ -78,6 +87,9 @@ pub const CALLS: [&str; 14] = [
     REMOVE_PERSON,
     SET_MINOR,
     SET_OWNER,
+    SET_DISPLAY,
+    ADD_AGENT,
+    REMOVE_AGENT,
     ADD_SERVICE,
     REMOVE_SERVICE,
     GIVE,
@@ -165,6 +177,36 @@ pub struct SetOwnerArgs {
     pub owner: bool,
 }
 
+/// Arguments of [`SET_DISPLAY`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetDisplayArgs {
+    /// The person's name, or the agent's.
+    pub name: String,
+    /// What people call them: 1 to 64 characters on one line, in any script.
+    /// Left out, they are called by their name again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+}
+
+/// Arguments of [`ADD_AGENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddAgentArgs {
+    /// Whose it is: an adult.
+    pub person: String,
+    /// Its name, as a person's is, and never given before to either.
+    pub agent: String,
+}
+
+/// Arguments of [`REMOVE_AGENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentArgs {
+    /// Its name.
+    pub agent: String,
+}
+
 /// Arguments of [`ADD_SERVICE`] and [`REMOVE_SERVICE`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,7 +233,10 @@ pub struct PairArgs {
     pub person: String,
     /// What it is paired as.
     pub role: Role,
-    /// The agent's name, for the role `agent` and no other.
+    /// The agent's name, for the role `agent` and no other. One that
+    /// [`ADD_AGENT`] added is that person's own, and talks in chat. Any other
+    /// is a program that only acts for the person, and may be called the same
+    /// for everyone; no person's name, nor one of someone removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Which of the page's addresses the link opens, one of those
@@ -281,19 +326,35 @@ pub struct Household {
 /// A person, in [`Household::persons`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonItem {
-    /// Their name.
+    /// Their name, which says who they are.
     pub person: String,
+    /// What people call them, if it is not their name. Two may be called the
+    /// same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
     /// Whether they are under age.
     pub minor: bool,
     /// Whether they are an owner, who has every service the home runs.
     pub owner: bool,
+    /// Their agents, which talk in chat as themselves, by name.
+    pub agents: Vec<AgentItem>,
     /// The services given to them by name, which they keep when they stop
     /// being an owner.
     pub services: Vec<String>,
-    /// Their devices, and the agents that act for them.
+    /// Their devices, and the programs that act for them.
     pub devices: Vec<DeviceItem>,
     /// The tickets for them that are not redeemed yet.
     pub tickets: Vec<TicketItem>,
+}
+
+/// An agent, in [`PersonItem::agents`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentItem {
+    /// Its name.
+    pub agent: String,
+    /// What people call it, if it is not its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 /// A device, in [`PersonItem::devices`].

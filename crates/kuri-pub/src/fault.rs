@@ -79,7 +79,7 @@ pub enum Code {
     /// From `pub-setup`: the home's gateway refused, or could not be asked,
     /// and nothing was changed.
     Gateway,
-    /// From `pub-setup`, and the household's own rule, as the next three: the
+    /// From `pub-setup`, and the household's own rule, as the next four: the
     /// name was given to someone once, and is never given again.
     NameUsed,
     /// From `pub-setup`: it is so already.
@@ -88,13 +88,15 @@ pub enum Code {
     LastOwner,
     /// From `pub-setup`: an owner is an adult.
     MinorOwner,
+    /// From `pub-setup`: an agent is an adult's.
+    MinorAgent,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 28] = [
+pub const CODES: [Code; 29] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -123,6 +125,7 @@ pub const CODES: [Code; 28] = [
     Code::NoChange,
     Code::LastOwner,
     Code::MinorOwner,
+    Code::MinorAgent,
 ];
 
 impl Code {
@@ -157,6 +160,7 @@ impl Code {
             Code::NoChange => "no_change",
             Code::LastOwner => "last_owner",
             Code::MinorOwner => "minor_owner",
+            Code::MinorAgent => "minor_agent",
             Code::Unknown(code) => code,
         }
     }

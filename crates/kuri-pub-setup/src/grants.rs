@@ -14,6 +14,7 @@ use kuri_link::Scope;
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::setup;
 
+use crate::catalog::CHAT;
 use crate::household::Role;
 
 /// An app a service answers, and its methods.
@@ -67,6 +68,22 @@ pub fn device(role: Role, holder: Option<&Holder>, services: &Services) -> Scope
         |served, method| match (served.app.as_str(), method.name) {
             (setup::APP, setup::LOOK_TICKET) => asks_for_previews(role),
             _ => may(role, holder.owner, method.kind),
+        },
+    )
+}
+
+/// What an agent the household has may use of `services`, paired for the
+/// `holder` whose it is: what any program that acts for them may, and chat, if
+/// they have it. There it talks as itself, and reads nothing of theirs.
+pub fn dot(holder: Option<&Holder>, services: &Services) -> Scope {
+    let Some(holder) = holder else {
+        return Scope::none();
+    };
+    scope(
+        services.iter().filter(|(name, _)| holder.has(name)),
+        |served, method| {
+            let talks = served.app == CHAT && method.kind == MethodKind::Member;
+            talks || may(Role::Agent, holder.owner, method.kind)
         },
     )
 }

@@ -26,9 +26,9 @@ use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
 use kuri_pub::args::{self, Args};
 use kuri_pub::methods::Empty;
 use kuri_pub::setup::{
-    self, AddPersonArgs, Apps, DeviceArgs, DeviceItem, GiveArgs, Household, Issued, Made, Pages,
-    PairArgs, PersonArgs, PersonItem, ServiceArgs, ServiceItem, SetMinorArgs, SetOwnerArgs,
-    TicketArgs, TicketItem, WaitingItem,
+    self, AddAgentArgs, AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs, DeviceItem,
+    GiveArgs, Household, Issued, Made, Pages, PairArgs, PersonArgs, PersonItem, ServiceArgs,
+    ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TicketArgs, TicketItem, WaitingItem,
 };
 use kuri_pub::{Code, Fault, access};
 use serde::Serialize;
@@ -154,6 +154,18 @@ impl Setup {
             setup::SET_OWNER => {
                 let SetOwnerArgs { person, owner } = read(args)?;
                 Change::SetOwner { person, owner }
+            }
+            setup::SET_DISPLAY => {
+                let SetDisplayArgs { name, display } = read(args)?;
+                Change::SetDisplay { name, display }
+            }
+            setup::ADD_AGENT => {
+                let AddAgentArgs { person, agent } = read(args)?;
+                Change::AddAgent { agent, person }
+            }
+            setup::REMOVE_AGENT => {
+                let AgentArgs { agent } = read(args)?;
+                Change::RemoveAgent { agent }
             }
             setup::ADD_SERVICE => {
                 let ServiceArgs { service } = read(args)?;
@@ -312,10 +324,19 @@ impl Setup {
             let devices = devices.filter(|(_, device)| device.person == *person);
             let tickets = view.home.tickets.iter();
             let tickets = tickets.filter(|(_, ticket)| ticket.pairs.person == *person);
+            let agents = view.home.agents.iter();
+            let agents = agents.filter(|(_, agent)| agent.person == *person);
             PersonItem {
                 person: person.clone(),
+                display: resident.display.clone(),
                 minor: resident.minor,
                 owner: resident.owner,
+                agents: agents
+                    .map(|(name, agent)| AgentItem {
+                        agent: name.clone(),
+                        display: agent.display.clone(),
+                    })
+                    .collect(),
                 services: resident.given.iter().cloned().collect(),
                 devices: devices
                     .map(|(key, device)| DeviceItem {

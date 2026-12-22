@@ -192,6 +192,15 @@ impl Handle {
     }
 }
 
+/// A preview page of `person`'s.
+fn preview_of(person: &str) -> Device {
+    Device {
+        person: person.to_owned(),
+        role: Role::Preview,
+        agent: None,
+    }
+}
+
 fn stopping() -> Fault {
     Fault::new(
         Code::Unanswered,
@@ -681,13 +690,37 @@ where
                     format!("{service} is for owners alone, and they all have it"),
                 ));
             }
+            // A program that acts for someone may be called what no one in
+            // the household is. It is not to become someone by that.
+            Change::AddPerson { person: name, .. } | Change::AddAgent { agent: name, .. } => {
+                if let Some(whose) = self.acts_as(name) {
+                    let why = format!("a program called {name} acts for {whose}: unpair it first");
+                    return Err(Fault::new(Code::Conflict, why));
+                }
+            }
+            // The programs paired as it go first, so that none is left that
+            // is no one's agent.
+            Change::RemoveAgent { agent } if self.kept.home.agents.contains_key(agent) => {
+                let is_it = |device: &Device| device.agent.as_ref() == Some(agent);
+                self.withdraw(by, is_it).await?;
+                let devices = self.kept.home.devices.iter();
+                let programs: Vec<String> = devices
+                    .filter(|(_, device)| is_it(device))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for device in programs {
+                    self.write(by, &Change::RemoveDevice { device }).await?;
+                }
+            }
             // No ticket is to make a device that its person could no longer
             // have. An owner who cannot stop being one keeps theirs.
             Change::SetOwner {
                 person,
                 owner: false,
             } if self.has_another_owner(person) => {
-                self.withdraw(by, person, Role::Setup).await?;
+                let role = Role::Setup;
+                self.withdraw(by, |d| d.person == *person && d.role == role)
+                    .await?;
             }
             Change::RemoveDevice { device } => {
                 // One that has just redeemed another ticket would be back at
@@ -697,13 +730,49 @@ where
                 // is removed when it is lost.
                 let removed = self.kept.home.devices.get(device);
                 if let Some(removed) = removed.filter(|d| asks_for_previews(d.role)) {
-                    let person = removed.person.clone();
-                    self.withdraw(by, &person, Role::Preview).await?;
+                    let theirs = preview_of(&removed.person);
+                    self.withdraw(by, |device| *device == theirs).await?;
                 }
             }
             _ => {}
         }
         self.write(by, &change).await
+    }
+
+    /// For whom a program acts, or is about to, that is called `name` and is no
+    /// agent of the household's.
+    fn acts_as(&self, name: &str) -> Option<&str> {
+        let home = &self.kept.home;
+        let tickets = home.tickets.values().map(|ticket| &ticket.pairs);
+        let mut paired = home.devices.values().chain(tickets);
+        let program = paired.find(|device| device.agent.as_deref() == Some(name));
+        program
+            .filter(|_| !home.agents.contains_key(name))
+            .map(|device| device.person.as_str())
+    }
+
+    /// Refuses to pair a program for `person` under the name of someone it is
+    /// not: anyone in the household but that person's own agent, or anyone who
+    /// left it.
+    fn check_agent(&self, name: &str, person: &str) -> Result<(), Fault> {
+        let home = &self.kept.home;
+        let refused = |code, why| Err(Fault::new(code, why));
+        match home.agents.get(name) {
+            Some(agent) if agent.person == person => Ok(()),
+            Some(agent) => {
+                let whose = &agent.person;
+                let why = format!("{name} is {whose}'s agent, and acts for no one else");
+                refused(Code::Conflict, why)
+            }
+            None if home.persons.contains_key(name) => {
+                refused(Code::Conflict, format!("{name} is a person, and no agent"))
+            }
+            None if home.used(name) => {
+                let why = format!("{name} was given to someone who left the household");
+                refused(Code::NameUsed, why)
+            }
+            None => Ok(()),
+        }
     }
 
     fn has_another_owner(&self, person: &str) -> bool {
@@ -745,6 +814,9 @@ where
                 format!("{person} is not an owner, so a setup page of theirs could set nothing up"),
             ));
         }
+        if let Some(agent) = &device.agent {
+            self.check_agent(agent, person)?;
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let expires = (now.unwrap_or_default() + TICKET_LIFE).as_secs();
         let issued = |ticket: &str| Change::IssueTicket {
@@ -778,12 +850,16 @@ where
         }
     }
 
-    /// Withdraws the tickets that would each make a device of `person`'s with
-    /// `role`.
-    async fn withdraw(&mut self, by: Option<&str>, person: &str, role: Role) -> Result<(), Fault> {
+    /// Withdraws the tickets that would each pair a device such as `pairs`
+    /// picks.
+    async fn withdraw(
+        &mut self,
+        by: Option<&str>,
+        pairs: impl Fn(&Device) -> bool,
+    ) -> Result<(), Fault> {
         let tickets = self.kept.home.tickets.iter();
-        let theirs = tickets.filter(|(_, t)| t.pairs.person == person && t.pairs.role == role);
-        let names: Vec<String> = theirs.map(|(name, _)| name.clone()).collect();
+        let picked = tickets.filter(|(_, ticket)| pairs(&ticket.pairs));
+        let names: Vec<String> = picked.map(|(name, _)| name.clone()).collect();
         for ticket in names {
             self.write(by, &Change::WithdrawTicket { ticket }).await?;
         }
@@ -800,11 +876,7 @@ where
                 "only the native app and the setup page of someone in this home may ask for this",
             ));
         };
-        let device = Device {
-            person: asks.person.clone(),
-            role: Role::Preview,
-            agent: None,
-        };
+        let device = preview_of(&asks.person);
         // Those before that no one redeemed go, so that none pile up. A page
         // that has just redeemed one is a device by now, and stays: its
         // ticket withdrawn, it would be unpaired.
@@ -812,7 +884,7 @@ where
             let why = "it did not say whether the ticket before was redeemed; ask again";
             return Err(Fault::new(Code::Gateway, why));
         }
-        self.withdraw(None, &device.person, Role::Preview).await?;
+        self.withdraw(None, |pairs| *pairs == device).await?;
         self.pair(None, device, origin).await
     }
 

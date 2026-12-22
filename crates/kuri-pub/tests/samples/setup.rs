@@ -3,11 +3,12 @@
 use ciborium::Value;
 use kuri_link::{NodeKey, Ticket};
 use kuri_pub::setup::{
-    self, ADD_PERSON, ADD_SERVICE, APPS, AddPersonArgs, Apps, DeviceArgs, DeviceItem, GIVE,
-    GiveArgs, HOUSEHOLD, Household, Issued, LOOK_TICKET, Made, PAIR, Pages, PairArgs, PersonArgs,
-    PersonItem, REMOVE_PERSON, REMOVE_SERVICE, Role, SET_MINOR, SET_OWNER, ServiceArgs,
-    ServiceItem, SetMinorArgs, SetOwnerArgs, TAKE_BACK, TicketArgs, TicketItem, UNPAIR, WITHDRAW,
-    WaitingItem,
+    self, ADD_AGENT, ADD_PERSON, ADD_SERVICE, APPS, AddAgentArgs, AddPersonArgs, AgentArgs,
+    AgentItem, Apps, DeviceArgs, DeviceItem, GIVE, GiveArgs, HOUSEHOLD, Household, Issued,
+    LOOK_TICKET, Made, PAIR, Pages, PairArgs, PersonArgs, PersonItem, REMOVE_AGENT, REMOVE_PERSON,
+    REMOVE_SERVICE, Role, SET_DISPLAY, SET_MINOR, SET_OWNER, ServiceArgs, ServiceItem,
+    SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK, TicketArgs, TicketItem, UNPAIR,
+    WITHDRAW, WaitingItem,
 };
 use kuri_pub::{Code, access, methods};
 
@@ -52,8 +53,10 @@ fn device(seed: u8, role: Role) -> DeviceItem {
 fn person(name: &str, services: &[&str]) -> PersonItem {
     PersonItem {
         person: name.into(),
+        display: None,
         minor: false,
         owner: false,
+        agents: Vec::new(),
         services: services.iter().map(|s| (*s).into()).collect(),
         devices: Vec::new(),
         tickets: Vec::new(),
@@ -61,7 +64,8 @@ fn person(name: &str, services: &[&str]) -> PersonItem {
 }
 
 /// Everyone in the home: an owner, an adult and a minor, with a device of each
-/// role among them, and two tickets that no one has redeemed.
+/// role among them, and two tickets that no one has redeemed. The owner has two
+/// agents, of which one is paired.
 fn persons() -> Vec<PersonItem> {
     let ticket = |text: &str, role, agent: Option<&str>| TicketItem {
         ticket: name_of(text),
@@ -72,10 +76,26 @@ fn persons() -> Vec<PersonItem> {
     vec![
         PersonItem {
             owner: true,
+            display: Some("Ana Sørensen".into()),
+            agents: vec![
+                AgentItem {
+                    agent: "helper".into(),
+                    display: Some("Ana's helper".into()),
+                },
+                AgentItem {
+                    agent: "notes".into(),
+                    display: None,
+                },
+            ],
             devices: vec![
                 device(1, Role::App),
                 device(2, Role::Setup),
+                // The assistant, which only acts for ana, and her own agent.
                 device(3, Role::Agent),
+                DeviceItem {
+                    agent: Some("helper".into()),
+                    ..device(8, Role::Agent)
+                },
             ],
             ..person("ana", &["library"])
         },
@@ -219,6 +239,10 @@ fn make(f: &mut Folder) {
                 Code::MinorOwner,
                 "cy cannot be a minor and an owner: an owner is an adult",
             ),
+            (
+                Code::MinorAgent,
+                "cy cannot be a minor and have agents: an agent is an adult's",
+            ),
         ],
         None,
     );
@@ -250,6 +274,19 @@ fn changes(f: &mut Folder) {
     };
     f.args(SET_OWNER, "", &owner(true));
     f.args(SET_OWNER, "no", &owner(false));
+    let display = |display: Option<&str>| SetDisplayArgs {
+        name: "bo".into(),
+        display: display.map(str::to_owned),
+    };
+    f.args(SET_DISPLAY, "", &display(Some("伯寶")));
+    f.args(SET_DISPLAY, "none", &display(None));
+    let agent = AddAgentArgs {
+        person: "bo".into(),
+        agent: "reminder".into(),
+    };
+    f.args(ADD_AGENT, "", &agent);
+    let AddAgentArgs { agent, .. } = agent;
+    f.args(REMOVE_AGENT, "", &AgentArgs { agent });
     let service = ServiceArgs {
         service: "drive".into(),
     };
@@ -269,6 +306,9 @@ fn changes(f: &mut Folder) {
         (REMOVE_PERSON, true),
         (SET_MINOR, false),
         (SET_OWNER, true),
+        (SET_DISPLAY, false),
+        (ADD_AGENT, false),
+        (REMOVE_AGENT, false),
         (ADD_SERVICE, false),
         (REMOVE_SERVICE, false),
         (GIVE, false),
@@ -304,6 +344,12 @@ fn tickets(f: &mut Folder) {
         ..pair(Role::Agent)
     };
     f.args(PAIR, "agent", &agent);
+    let own = PairArgs {
+        person: "ana".into(),
+        agent: Some("notes".into()),
+        ..pair(Role::Agent)
+    };
+    f.args(PAIR, "agent.own", &own);
     let issued = |ticket: &str, page: Option<&str>| Issued {
         number: 28,
         done: true,

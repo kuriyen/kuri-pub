@@ -714,6 +714,136 @@ async fn everyones_assistant_can_have_the_same_name() {
     }
 }
 
+/// An owner says what people are called, and is shown it.
+#[tokio::test(start_paused = true)]
+async fn an_owner_says_what_someone_is_called() {
+    let home = Home::new().await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
+    let bo = async || home.household().await.persons.remove(1);
+    assert_eq!(bo().await.display, None);
+
+    let name = "\u{4f2f}\u{5b9d} 2";
+    home.make(setup::SET_DISPLAY, json!({"name": "bo", "display": name}))
+        .await;
+    assert_eq!(bo().await.display.as_deref(), Some(name));
+    home.make(setup::SET_DISPLAY, json!({"name": "bo"})).await;
+    assert_eq!(bo().await.display, None);
+
+    for (method, args, code) in [
+        (setup::SET_DISPLAY, json!({"name": "bo"}), "no_change"),
+        (
+            setup::SET_DISPLAY,
+            json!({"name": "bo", "display": " "}),
+            "bad_name",
+        ),
+        (
+            setup::SET_DISPLAY,
+            json!({"name": "cy", "display": "Cy"}),
+            "not_found",
+        ),
+    ] {
+        assert_eq!(home.refused(method, args).await, code, "{method}");
+    }
+}
+
+/// An agent is one adult's and talks in chat as itself. Whatever else is
+/// paired to act for someone does not, and neither is ever taken for the
+/// other, or for someone who lives here.
+#[tokio::test(start_paused = true)]
+async fn an_agent_is_one_adults_and_no_one_elses_name() {
+    let home = Home::new().await;
+    let bo = json!({"person": "bo", "minor": false});
+    home.make(setup::ADD_PERSON, bo).await;
+    home.make(setup::ADD_PERSON, json!({"person": "cy"})).await;
+    home.make(setup::ADD_SERVICE, json!({"service": "chat"}))
+        .await;
+    let helper = json!({"person": "ana", "agent": "helper"});
+    home.make(setup::ADD_AGENT, helper).await;
+    let called = json!({"name": "helper", "display": "The helper"});
+    home.make(setup::SET_DISPLAY, called).await;
+    let ana = &home.household().await.persons[0];
+    let shown: Vec<_> = ana.agents.iter().map(|a| (&*a.agent, &a.display)).collect();
+    assert_eq!(shown, [("helper", &Some("The helper".to_owned()))]);
+
+    let agent = |person: &str, name: &str| json!({"person": person, "agent": name});
+    let program =
+        |person: &str, name: &str| json!({"person": person, "role": "agent", "agent": name});
+    let talks = |key: &str| {
+        let world = home.world.lock();
+        world.gateway.may_use(key).contains("chat/chat.say")
+    };
+    let pair = async |person: &str, name: &str, seed| {
+        let issued = home.ana::<Issued>(setup::PAIR, program(person, name)).await;
+        let key = home.redeem(&issued.unwrap().ticket, seed);
+        home.settled().await;
+        key
+    };
+    let own = pair("ana", "helper", 1).await;
+    let acts = pair("bo", "tinker", 2).await;
+    assert!(talks(&own) && !talks(&acts));
+
+    home.make(setup::REMOVE_PERSON, json!({"person": "cy"}))
+        .await;
+    let (asked, newest) = (home.asked("pair "), home.newest());
+    for (method, args, code) in [
+        // The agent of someone else, a person, and one who left.
+        (setup::PAIR, program("bo", "helper"), "conflict"),
+        (setup::PAIR, program("ana", "bo"), "conflict"),
+        (setup::PAIR, program("ana", "ana"), "conflict"),
+        (setup::PAIR, program("ana", "cy"), "name_used"),
+        // What acts for bo is no one, and is not to become someone.
+        (setup::ADD_AGENT, agent("ana", "tinker"), "conflict"),
+        (setup::ADD_AGENT, agent("bo", "tinker"), "conflict"),
+        (setup::ADD_PERSON, json!({"person": "tinker"}), "conflict"),
+        (setup::ADD_AGENT, agent("bo", "helper"), "name_used"),
+        (setup::ADD_AGENT, agent("bo", "cy"), "name_used"),
+        (setup::ADD_AGENT, agent("cy", "other"), "not_found"),
+        (setup::REMOVE_AGENT, json!({"agent": "tinker"}), "not_found"),
+    ] {
+        assert_eq!(home.refused(method, args.clone()).await, code, "{args}");
+    }
+    assert_eq!((home.asked("pair "), home.newest()), (asked, newest));
+    home.make(setup::ADD_PERSON, json!({"person": "dee"})).await;
+    let dees = home.refused(setup::ADD_AGENT, agent("dee", "other")).await;
+    assert_eq!(dees, "minor_agent");
+}
+
+/// An agent that is removed takes with it whatever is paired as it, or is
+/// about to be.
+#[tokio::test(start_paused = true)]
+async fn a_removed_agent_leaves_nothing_paired() {
+    let home = Home::new().await;
+    for name in ["helper", "other"] {
+        let agent = json!({"person": "ana", "agent": name});
+        home.make(setup::ADD_AGENT, agent).await;
+    }
+    let program = |name: &str| json!({"person": "ana", "role": "agent", "agent": name});
+    let mut keys = Vec::new();
+    for (seed, name) in [(1, "helper"), (2, "other")] {
+        let issued: Issued = home.ana(setup::PAIR, program(name)).await.unwrap();
+        keys.push(home.redeem(&issued.ticket, seed));
+        home.settled().await;
+    }
+    let out: Issued = home.ana(setup::PAIR, program("helper")).await.unwrap();
+    // One that setup has not heard of yet is not left behind either.
+    let late: Issued = home.ana(setup::PAIR, program("helper")).await.unwrap();
+    home.redeem(&late.ticket, 3);
+    home.make(setup::REMOVE_AGENT, json!({"agent": "helper"}))
+        .await;
+    home.settled().await;
+    let paired = home.world.lock().gateway.devices();
+    assert_eq!(paired.keys().collect::<Vec<_>>(), [&keys[1]]);
+    let out = format!("ticket {}", out.name);
+    assert_eq!(
+        home.world.lock().gateway.answer(&out).unwrap(),
+        "gone
+"
+    );
+    let ana = &home.household().await.persons[0];
+    let left = (ana.agents.len(), ana.devices.len(), ana.tickets.len());
+    assert_eq!(left, (1, 1, 0));
+}
+
 /// No service is asked to forget someone while the gateway is not known to
 /// keep them out: they would be known there again at once.
 #[tokio::test(start_paused = true)]
