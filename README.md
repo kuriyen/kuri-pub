@@ -177,7 +177,7 @@ kuri-dot keeps, brings the home's gateway to it, and has each service forget
 whoever lost it. A change is shown as done once all of that is, and one that
 was interrupted is finished after a restart. Owners reach it from their own
 devices, behind the gateway, as `pub-setup`. It runs beside the gateway, as
-the same user, and needs one newer than Kuri Link 0.7.0. CONFIG, a TOML
+the same user, and needs one of Kuri Link 0.8.0 or later. CONFIG, a TOML
 file, names its own directory, the gateway's, and the addresses of the
 pages, each page at a host name of its own; the crate's `config` module
 describes every key.

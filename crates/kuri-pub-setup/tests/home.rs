@@ -5,7 +5,7 @@
 //! method, so what a phone can use is what the gateway lets through.
 //!
 //! The gateway is no dependency: `KURI_LINK_GATEWAY` names it. It must be
-//! newer than 0.7.0 (`tests/gateway.rs`).
+//! 0.8.0 or later (`tests/gateway.rs`).
 //!
 //! ```text
 //! KURI_LINK_GATEWAY=…/kuri-link-gateway cargo test -p kuri-pub-setup -- --ignored

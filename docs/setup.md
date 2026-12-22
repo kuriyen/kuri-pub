@@ -652,7 +652,7 @@ for an owner who has lost every device.
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.
 - **The gateway** must let setup say what a device may use before it is
-  given the household again, and pair agents: Kuri Link after 0.7.0.
+  given the household again, and pair agents: Kuri Link 0.8.0 or later.
 
 ## Adding a service
 
