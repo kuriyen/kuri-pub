@@ -289,9 +289,9 @@ async fn nothing_is_started_by_one_that_has_ended() {
     keeper.end().await;
     let late = keeper.start("depot", home.ticket()).await.unwrap_err();
     assert_eq!(late.code, Code::Storage, "{late}");
-    // It is there still.
+    // It is there still, unless it makes way for another.
     assert!(!Keeper::is_free(&home.at("state/own")).unwrap());
-    drop(keeper);
+    keeper.let_go();
     assert!(Keeper::is_free(&home.at("state/own")).unwrap());
     assert!(another().is_ok());
 }

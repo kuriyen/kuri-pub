@@ -3,7 +3,8 @@
 //!
 //! They are printed, and whoever installs the program puts them where the
 //! machine looks (docs/files.md, "Starting at boot"). Both start the program
-//! again when it ends by itself.
+//! again when it ends by itself. An update needs neither to know: the program
+//! that is started is the one that has the name.
 
 use std::path::Path;
 
@@ -127,8 +128,12 @@ start() {
 }
 
 stop() {
+    was=$(cat "$turn" 2>/dev/null)
     rm -f "$turn"
-    "$program" end "$config"
+    "$program" end "$config" && return 0
+    # It goes on, as while a newer one is tried, and so is kept running.
+    [ -z "$was" ] || echo "$was" >"$turn"
+    return 1
 }
 
 case "$1" in

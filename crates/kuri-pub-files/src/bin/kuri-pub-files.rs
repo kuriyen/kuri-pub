@@ -12,6 +12,7 @@
 //! kuri-pub-files check CONFIG
 //! kuri-pub-files status CONFIG
 //! kuri-pub-files end CONFIG
+//! kuri-pub-files update CONFIG PROGRAM [SECONDS]
 //! ```
 //!
 //! CONFIG is the file the crate's `config` module describes. The first time,
@@ -34,6 +35,8 @@
 //! - `check` reads the configuration, and changes nothing.
 //! - `status` says how it and its services stand.
 //! - `end` ends it, as the script does before the machine goes off.
+//! - `update` puts another version of it in its place, and keeps this one. If
+//!   the other does not come up in SECONDS, 120 unless said, this one goes on.
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -48,6 +51,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
@@ -58,7 +62,9 @@ mod linux {
     use kuri_pub_files::keeper::Keeper;
     use kuri_pub_files::local::{self, Answer, Ask, Desk, Now, Paths};
     use kuri_pub_files::service::Files;
+    use kuri_pub_files::update::{Next, ON_TRIAL, WITHIN};
     use kuri_pub_files::{boot, mark};
+    use tokio::signal::unix::{SignalKind, signal};
     use tokio::time::{Instant, sleep};
 
     const USAGE: &str = "usage: kuri-pub-files CONFIG
@@ -70,14 +76,17 @@ mod linux {
        kuri-pub-files script CONFIG
        kuri-pub-files check CONFIG
        kuri-pub-files status CONFIG
-       kuri-pub-files end CONFIG";
+       kuri-pub-files end CONFIG
+       kuri-pub-files update CONFIG PROGRAM [SECONDS]";
 
     /// The words that are commands, and so no file's name.
-    const COMMANDS: [&str; 9] = [
+    const COMMANDS: [&str; 10] = [
         "prepare", "publish", "mark", "unmark", "unit", "script", "check", "status", "end",
+        "update",
     ];
 
-    /// How long a program that was told to end is waited for.
+    /// How long a program that was told to end, or that begins again, is
+    /// waited for.
     const PATIENCE: Duration = Duration::from_secs(60);
 
     pub fn run() -> Result<(), String> {
@@ -98,7 +107,8 @@ mod linux {
             }
             // One of the words by itself is a mistake, not a file.
             [word] if COMMANDS.contains(&word) => Err(USAGE.into()),
-            [config] => stay(config),
+            [config] => stay(config, false),
+            [ON_TRIAL, config] => stay(config, true),
             ["prepare", config] => {
                 let keeper = Keeper::open(read(config)?.0)?;
                 wait_for(async move { keeper.prepare().await })
@@ -124,6 +134,11 @@ mod linux {
             }
             ["status", config] => wait_for(status(read(config)?.1)),
             ["end", config] => wait_for(end(read(config)?.1)),
+            ["update", config, program] => wait_for(update(read(config)?.1, program, WITHIN)),
+            ["update", config, program, seconds] => {
+                let seconds = seconds.parse().map_err(|_| USAGE)?;
+                wait_for(update(read(config)?.1, program, seconds))
+            }
             ["mark", dir] => {
                 let left = mark::leave(Path::new(dir));
                 let left = left.map_err(|e| format!("{dir}: {e}"))?;
@@ -171,29 +186,59 @@ mod linux {
         })
     }
 
-    /// Keeps the services until this program is told to end.
-    fn stay(config: &str) -> Result<(), String> {
+    /// Keeps the services until this program is told to end. If it ended for
+    /// a newer one, it begins again, as whichever has its name now.
+    fn stay(config: &str, on_trial: bool) -> Result<(), String> {
         let (config, paths) = read(config)?;
+        let program = paths.program.clone();
         let keeper = Arc::new(Keeper::open(config)?);
-        wait_for(keep(paths, keeper.clone()))?;
-        // The kernel lets go of the state, once this process is gone: whoever
-        // waits for that then knows that it is.
-        std::mem::forget(keeper);
-        Ok(())
+        match wait_for(keep(paths, keeper.clone(), on_trial))? {
+            Next::End => {
+                // The kernel lets go of the state, once this process is gone:
+                // whoever waits for that then knows that it is.
+                std::mem::forget(keeper);
+                Ok(())
+            }
+            Next::Again => {
+                let mut args = std::env::args_os();
+                let mut command = std::process::Command::new(&program);
+                if let Some(name) = args.next() {
+                    command.arg0(name);
+                }
+                // The same process goes on, so whatever keeps it sees none
+                // of this. It comes back only if that fails.
+                let e = command.args(args).exec();
+                Err(format!("{}: {e}", program.display()))
+            }
+        }
     }
 
-    async fn keep(paths: Paths, keeper: Arc<Keeper>) -> Result<(), String> {
-        let own = paths.own;
-        let desk = Desk::new(keeper.clone());
-        let listening = desk.listen(&own)?;
+    async fn keep(paths: Paths, keeper: Arc<Keeper>, on_trial: bool) -> Result<Next, String> {
+        if on_trial {
+            child::end_with_the_program();
+        }
+        let own = paths.own.clone();
+        let desk = Desk::new(paths, keeper.clone(), on_trial);
+        let listening = desk.listen()?;
         keeper.begin().await;
         let files = Files(keeper.clone());
         let serve = |node: kuri_link::NodeBuilder| node.serve(kuri_pub::files::APP, files);
         let registered = |is| desk.registered(is);
         let result = kuri_pub_client::resident::run_alone_telling(&own, serve, registered).await;
+        // Whatever listened to this has ended, and it may come once more.
+        let told_to_end = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+        // Now, and not once all has ended: one told to end while an update is
+        // still made ready ends.
+        let next = desk.next();
         drop(listening);
         keeper.end().await;
-        result
+        match next {
+            Some(update) => {
+                keeper.let_go();
+                update.run(told_to_end).await
+            }
+            None => result.map(|()| Next::End),
+        }
     }
 
     /// Says how the program that runs stands, and fails if none does.
@@ -237,7 +282,7 @@ mod linux {
 
     /// Ends the program that runs, if one does, and waits until it has.
     async fn end(at: Paths) -> Result<(), String> {
-        match local::ask(&at.own, &Ask::End).await? {
+        match local::ask(&at.own, &Ask::End, |_| {}).await? {
             // There is nothing left to end.
             None => return none_runs(&at),
             Some(Answer::Done(_)) => {}
@@ -250,6 +295,33 @@ mod linux {
             }
             sleep(Duration::from_millis(100)).await;
         }
+        Ok(())
+    }
+
+    /// Has the program that runs give its place to `program`, and waits until
+    /// one of the two is back.
+    async fn update(at: Paths, program: &str, within: u32) -> Result<(), String> {
+        let program = std::path::absolute(program).map_err(|e| format!("{program}: {e}"))?;
+        let ask = Ask::Update { program, within };
+        let done = match local::ask(&at.own, &ask, |line| eprintln!("{line}")).await? {
+            None => {
+                none_runs(&at)?;
+                let why = "it does not run, so there is nothing to compare the other with: put \
+                           that in its place by hand, and start it";
+                return Err(why.into());
+            }
+            Some(Answer::Done(done)) => Ok(done),
+            Some(other) => Err(refused(other)),
+        };
+        let until = Instant::now() + PATIENCE;
+        while !matches!(local::standing(&at.own).await, Ok(Some(_))) {
+            if Instant::now() > until {
+                let done = done.unwrap_or_else(|why| why);
+                return Err(format!("{done}\nbut nothing answers since"));
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        eprintln!("{}", done?);
         Ok(())
     }
 

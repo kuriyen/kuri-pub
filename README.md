@@ -160,7 +160,8 @@ and stops them as the home's setup asks through the gateway
 ([docs/files.md](docs/files.md)). CONFIG, a TOML file, says which services
 there are, which folders each has and which user it runs as; setup can change
 none of that. It also says how the machine starts it at boot, with systemd or
-without.
+without, and puts a newer version of itself in its place, going back by itself
+if that one does not come up.
 
 ## Running a follower (proposed)
 

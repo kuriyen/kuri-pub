@@ -187,7 +187,7 @@ fn is_user(status: &str, user: &User) -> bool {
 }
 
 /// Ends this process as SIGTERM does, once nobody holds its standard input.
-fn end_with_the_program() {
+pub fn end_with_the_program() {
     // Not a task: a read of the standard input cannot be given up, and the
     // runtime would wait for it at the end.
     std::thread::spawn(|| {

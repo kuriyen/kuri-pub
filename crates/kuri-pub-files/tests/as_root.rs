@@ -13,12 +13,15 @@ mod home;
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 use home::*;
+use kuri_link::Value;
 use kuri_pub::drive::{
     self, AddPlaceArgs, Entry, LibraryFoldersArgs, PathArgs, PlaceKind, PlaceRule,
 };
-use kuri_pub::files::APP;
+use kuri_pub::files::{APP, SERVICES, Standing};
 
 /// What the machine says of its accounts, with the users of this test in it.
 fn accounts() {
@@ -130,4 +133,49 @@ async fn each_service_runs_as_its_user_and_in_that_users_groups() {
     ask::<Entry>(&drive, drive::MKDIR, &new).await.unwrap();
     let made = home.at("home/family/letters").metadata().unwrap();
     assert_eq!((made.uid(), made.gid()), (7102, 7103));
+
+    // The same after an update, which the services are started again by.
+    let newer = home.at("newer");
+    fs::write(&newer, [fs::read(PROGRAM).unwrap(), vec![0]].concat()).unwrap();
+    fs::set_permissions(&newer, fs::Permissions::from_mode(0o755)).unwrap();
+    drop(program);
+    fs::create_dir(home.at("opt")).unwrap();
+    let installed = home.at("opt/kuri-pub-files");
+    fs::copy(PROGRAM, &installed).unwrap();
+    let program = start(&installed, &home.config());
+    program.says("drive: registered with the gateway");
+    // Nobody else on this machine is let in to ask it anything, and least of
+    // all to run something in its place. The users of its services are not.
+    let update = ["update", config, newer.to_str().unwrap()];
+    for asks in [&["status", config][..], &["end", config], &update] {
+        let asked = Command::new(PROGRAM)
+            .args(asks)
+            .uid(7102)
+            .gid(7102)
+            .output();
+        let asked = asked.unwrap();
+        let said = String::from_utf8_lossy(&asked.stderr);
+        let refused = !asked.status.success() && said.contains("Permission denied");
+        assert!(refused, "{asks:?}: {said}");
+    }
+    let done = Command::new(PROGRAM)
+        .args(["update", config, newer.to_str().unwrap(), "60"])
+        .output();
+    let done = done.unwrap();
+    assert!(done.status.success(), "{done:?}");
+    // It answers here before the gateway has it again.
+    until("all of it is back", || {
+        let (_, now, _) = command(&["status", config]);
+        now.matches("registered with the gateway").count() == 3
+    });
+    let mut users: Vec<u32> = (children_of(program.child.id()).into_iter())
+        .map(|pid| status(pid, "Uid:")[0])
+        .collect();
+    users.sort_unstable();
+    assert_eq!(users, [7101, 7102]);
+    let all: Vec<Standing> = {
+        let (_setup, files) = home.as_(setup(), APP).await;
+        ask(&files, SERVICES, &Value::Null).await.unwrap()
+    };
+    assert!(all.iter().all(|s| s.paired && s.up), "{all:?}");
 }

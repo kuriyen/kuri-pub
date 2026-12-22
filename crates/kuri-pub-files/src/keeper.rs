@@ -11,6 +11,7 @@
 //! |---|---|
 //! | `own/` | this program's own key and address |
 //! | `own/lock` | held while it runs: two would start each service twice |
+//! | `own/updating` | held while a newer one is tried in its place |
 //! | `own/ask` | where it is asked on this machine ([`crate::local`]) |
 //! | `depot/` | the depot's key and address; its store is where the configuration says |
 //! | `drive/` | the drive's, and the list of its places |
@@ -55,13 +56,16 @@ const LINE: usize = 500;
 
 /// What is locked in the program's own folder for as long as it runs.
 const LOCK: &str = "lock";
+/// What is locked there as well while a newer program is tried in this one's
+/// place: the state is let go of in between, and this one is not gone.
+const UPDATING: &str = "updating";
 
 /// The services this machine can run.
 #[derive(Debug)]
 pub struct Keeper {
     services: BTreeMap<Name, Kept>,
     /// Lets go of the state when this does.
-    _lock: File,
+    lock: File,
     /// Set once nothing is to be started any more.
     ended: AtomicBool,
 }
@@ -172,25 +176,52 @@ impl Keeper {
         });
         Ok(Keeper {
             services: services.collect(),
-            _lock: held,
+            lock: held,
             ended: AtomicBool::new(false),
         })
     }
 
     /// Whether no program has the state whose own folder is `own`.
     pub fn is_free(own: &Path) -> Result<bool, String> {
-        let lock = own.join(LOCK);
-        let said = |e: io::Error| format!("{}: {e}", lock.display());
-        let there = match File::open(&lock) {
-            // None ever ran.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-            there => there.map_err(said)?,
-        };
-        match there.try_lock() {
-            Ok(()) => Ok(true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(e)) => Err(said(e)),
+        // In this order: a look has the lock for a moment itself, and a newer
+        // one that begins just then would find the state taken.
+        for name in [UPDATING, LOCK] {
+            let lock = own.join(name);
+            let said = |e: io::Error| format!("{}: {e}", lock.display());
+            let there = match File::open(&lock) {
+                // None ever ran, or gave its place to another.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                there => there.map_err(said)?,
+            };
+            match there.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(false),
+                Err(TryLockError::Error(e)) => return Err(said(e)),
+            }
         }
+        Ok(true)
+    }
+
+    /// Has [`Keeper::is_free`] say no of the state whose own folder is `own`
+    /// until what this gives is dropped, though the state is let go of.
+    pub async fn updating(own: &Path) -> Result<File, String> {
+        let at = own.join(UPDATING);
+        let said = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+        let made = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&at)
+            .map_err(|e| said(&e))?;
+        // Whoever only looks whether anyone has it, has it for a moment.
+        for _ in 0..100 {
+            match made.try_lock() {
+                Ok(()) => return Ok(made),
+                Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(10)).await,
+                Err(TryLockError::Error(e)) => return Err(said(&e)),
+            }
+        }
+        Err(said(&"something else holds it"))
     }
 
     /// Starts each service that has a pairing, or a ticket for one that was
@@ -218,6 +249,14 @@ impl Keeper {
         }
         for one in ending {
             let _ = one.await;
+        }
+    }
+
+    /// Lets go of the state while this program still runs, for another to
+    /// take it. That is after [`Keeper::end`].
+    pub fn let_go(&self) {
+        if let Err(e) = self.lock.unlock() {
+            eprintln!("letting go of the state: {e}");
         }
     }
 
@@ -558,7 +597,10 @@ impl It {
 /// The next line a process says, or none once it has ended. One longer than
 /// `most` comes in pieces: a service may run as someone else, and must not
 /// have this program keep all it cares to say.
-async fn next_line(from: &mut (impl AsyncBufRead + Unpin), most: usize) -> Option<String> {
+pub(crate) async fn next_line(
+    from: &mut (impl AsyncBufRead + Unpin),
+    most: usize,
+) -> Option<String> {
     let mut line = Vec::new();
     let read = from.take(most as u64).read_until(b'\n', &mut line).await;
     let read = read.ok().filter(|n| *n > 0);

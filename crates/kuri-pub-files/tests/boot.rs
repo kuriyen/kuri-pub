@@ -6,6 +6,7 @@
 mod home;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -95,6 +96,28 @@ async fn the_script_keeps_the_program_running_until_it_is_told_to_stop() {
     assert_eq!(running(&program), third);
     let log = fs::read_to_string(home.at("state/own/log")).unwrap();
     assert!(!log.contains("runs already"), "{log}");
+
+    // While a newer one is tried in its place it is not stopped, and that is
+    // said. When that one does not come up it goes on, and is still kept.
+    let hangs = home.at("hangs");
+    let text = "#!/bin/sh\n[ \"$1\" = check ] || exec sleep 1000\n";
+    fs::write(&hangs, text).unwrap();
+    fs::set_permissions(&hangs, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut update = Command::new(&program)
+        .arg("update")
+        .args([&config, &hangs])
+        .arg("15")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let tried = opt.join("kuri-pub-files.new");
+    until("another is tried", || tried.exists() && !script("status").0);
+    let (well, said) = script("stop");
+    assert!(!well && said.contains("ask again in a minute"), "{said}");
+    assert!(!update.wait().unwrap().success());
+    assert_eq!(running(&program), third);
+    signal("-KILL", third[0]);
+    until("it is started again", || script("status").0);
     assert!(script("stop").0);
     assert_eq!(running(&program), [0; 0]);
     std::thread::sleep(std::time::Duration::from_secs(7));

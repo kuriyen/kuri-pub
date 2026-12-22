@@ -7,6 +7,7 @@
 //! - [`child`]: what such a process does;
 //! - [`service`]: what setup may ask;
 //! - [`local`]: what it is asked on this machine;
+//! - [`update`]: how a newer version takes its place;
 //! - [`boot`]: what starts it at boot;
 //! - [`mark`]: which folder a share is.
 
@@ -22,3 +23,4 @@ pub mod keeper;
 pub mod local;
 pub mod mark;
 pub mod service;
+pub mod update;

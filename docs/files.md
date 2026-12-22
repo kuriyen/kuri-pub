@@ -136,7 +136,32 @@ These places are their makers' to change. So after the next boot see that it run
 
 A NAS may put its system's folders back as they were when it is updated. Keep the program, the configuration and the state on its data disk, in a folder of their own, and after such an update only the last step is to be done again.
 
+## A newer version of the program
+
+```sh
+kuri-pub-files update files.toml /opt/kuri-pub-files/newer
+```
+
+This puts the program at `/opt/kuri-pub-files/newer` in the place of the one that runs, keeps that one, and goes back to it by itself if the newer one does not come up. The program that runs sees to all of it, so it does not matter if whoever asked is cut off. It runs the newer one as its own user, mostly root. So put that where only root can write, and not in `/tmp`.
+
+1. The newer one is copied beside the one that runs, and has to read the configuration. If it cannot, that is all: nothing was stopped.
+2. The one that runs ends its services, and starts the newer one in its place.
+3. The newer one has to do all that the one before did: be registered with the gateway, and have every service registered that was. It has 120 seconds for that, or as many as are written after its path, and has to go on doing it for 5 more.
+4. Then it is given the name, and the one before is `kuri-pub-files.old` beside it. Otherwise the one before starts its services again. The command says which, with the last the newer one said, and fails in the second case.
+
+The services are away meanwhile, for about a quarter of a minute if all goes well. An upload to the drive that is broken off begins again.
+
+The newer one gets the name only after it has worked. So a machine that goes off in the middle starts the one before or the newer one, and never half of one. It may leave a `kuri-pub-files.new` or a `kuri-pub-files.old.next` there, which nothing starts and the next update takes away.
+
+While the newer one is tried, the script's `stop` is refused and says so: ask again in a minute. `systemctl stop`, and a machine that shuts down, end both.
+
+To go back later, `kuri-pub-files update files.toml /opt/kuri-pub-files/kuri-pub-files.old`.
+
+What goes back is the program, not what the newer one wrote meanwhile. So a version that keeps its state or the store in another form has to leave them readable to the one before.
+
+Only root can ask for this, or the user the program runs as, on this machine. A program that does not run gives its place to none: put the other where it is, and start it.
+
 ## Not yet
 
 - **Another root later.** Which folders there may be is written on this machine alone, so a disk that is added after the install takes the installer again.
-- **A newer version of the program** is put in place over SSH today. An update through setup is still to be designed.
+- **An update through setup.** It needs the newer program to be signed, and the one that runs to check that. Setup can start and stop services today and nothing more. If it could have any program run here, whoever took setup over would have the whole machine.
