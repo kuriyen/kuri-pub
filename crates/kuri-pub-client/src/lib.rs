@@ -6,13 +6,16 @@
 //!
 //! [`home`] is how such a program finds the home's gateway at each start:
 //! by a ticket left for it once, then by the address it kept. [`build`] is a
-//! person's agent's side of a builder.
+//! person's agent's side of a builder, and `resident` is what a program that
+//! both serves and calls does from start to stop.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod build;
 pub mod home;
+#[cfg(unix)]
+pub mod resident;
 
 use std::collections::BTreeSet;
 use std::path::Path;
