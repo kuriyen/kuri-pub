@@ -150,7 +150,7 @@ M = [
  ("candidate: only the builder offers", "depot.rs", "        if *asker != Asker::Builder {", "        if false {", 1),
  ("candidate: only an owner keeps", "depot.rs", "        if candidate.is_some() && !matches!(asker, Asker::Owner { decides: true }) {", "        if false {", 1),
  ("candidate: not kept from a page", "asker.rs", "decides: access::decides(&caller.claims),", "decides: true,", 1),
- ("candidate: a patch on another's", "depot.rs", "self.check_complete(&manifest, &Asker::Person(person.to_owned()))?;", "self.check_complete(&manifest, &Asker::Owner)?;", 1),
+ ("candidate: a patch on another's", "depot.rs", "self.check_complete(&manifest, &Asker::Person(person.to_owned()))?;", "self.check_complete(&manifest, &Asker::Owner { decides: true })?;", 1),
  ("candidate: its blobs are held", "depot.rs", "        self.held().hold(alone, person);", "        let _ = alone;", 1),
  ("candidate: kept, its blobs are open", "depot.rs", "        self.held().open(&kept);", "        let _ = kept;", 1),
  ("candidate: claims believed only from the facade", "depot.rs", "    let asker = if asker::is_facade(caller) {", "    let asker = if true {", 1),
