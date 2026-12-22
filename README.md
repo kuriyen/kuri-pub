@@ -191,8 +191,8 @@ header is the policy of
 home's relay and Nexus's two hosts (the patch tab's API and covers;
 app/README.md, "Build"): a browser applies both, so the agent's changes
 to the `<meta>` can only narrow it further. With Caddy, for example, where
-`RELAY` is the relay's host name and `STYLE` the two `sha256-` sources of
-the `<meta>`'s `style-src`:
+`RELAY` is the relay's host name and `STYLE` the `sha256-` sources of the
+`<meta>`'s `style-src`, every one of them:
 
 ```text
 (page) {
@@ -225,6 +225,13 @@ served. Without it the page offers no way there.
 names.** A browser keeps apart what different origins hold, and nothing else
 does here: on one name, a page that a change made could use the setup page's
 key, and choose for the owner.
+
+**The home's relay must be the gateway's own.** A page is paired for the
+address it is served from (`pair browser --origin`), and only a relay that
+sees where a connection comes from carries such a pairing: the one the
+gateway serves with `--serve-relay`. A separate `iroh-relay` that asks the
+gateway (`--relay-access`) never does, so there the page pairs and then
+never connects.
 
 A candidate is on no channel, so no follower serves one. A person looks at
 theirs through the previewer, which gives their own device a link that opens
