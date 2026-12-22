@@ -16,6 +16,7 @@ use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::access::{self, MethodKind};
 use kuri_pub::args::Args;
 use kuri_pub::drive::{
     self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place as PlaceInfo, PutArgs,
@@ -185,6 +186,7 @@ impl Drive {
                 name: p.name.clone(),
                 kind: p.kind,
                 write: asker.changes() && p.may_write(&asker),
+                own: matches!(p.folder, Folder::PerPerson(_)),
             })
             .collect())
     }
@@ -474,10 +476,11 @@ impl Service for Drive {
     }
 
     fn method_names(&self) -> Vec<String> {
-        drive::CALLS
+        // The owners' and setup's are refused as not there until they are.
+        access::DRIVE
             .iter()
-            .chain(drive::OPENS.iter())
-            .map(|m| (*m).to_owned())
+            .filter(|m| matches!(m.kind, MethodKind::Read | MethodKind::Member))
+            .map(|m| m.name.to_owned())
             .collect()
     }
 }

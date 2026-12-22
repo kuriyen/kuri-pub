@@ -602,6 +602,12 @@ M = [
  ("drive: an upload is as long as it said", "service.rs", "        if got != self.size {", "        if false {", 10),
  ("drive: an upload is no longer than it said", "service.rs", "            if got > self.size {", "            if false {", 10),
  ("drive: the largest file is refused at the open", "service.rs", "        if args.size > self.config.max_file {", "        if false {", 10),
+ ("drive: who is to read a place is read whole or refused", "drive.rs", "    #[serde(remote = \"Who\", deny_unknown_fields)]", "    #[serde(remote = \"Who\")]", 0),
+ ("drive: a place's name is not empty", "drive.rs", "    if name.is_empty() {\n        return Err(\"a place", "    if false {\n        return Err(\"a place", 0),
+ ("drive: a place's name has a length", "drive.rs", "    if name.len() > MAX_NAME {", "    if false {", 0),
+ ("drive: a place's name is in one form", "drive.rs", "    if !is_nfc(name) {", "    if false {", 0),
+ ("drive: a place's name can be shown", "drive.rs", "    if name.chars().any(char::is_control) {", "    if false {", 0),
+ ("drive: a place's name has no space at its ends", "drive.rs", "    if name.trim() != name {", "    if false {", 0),
 ]
 only = sys.argv[1:]
 bad = []

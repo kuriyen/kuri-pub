@@ -114,6 +114,15 @@ pub const DRIVE: &[Method] = &[
     method(drive::MOVE, Member, &[]),
     method(drive::REMOVE, Member, &[]),
     method(drive::RESTORE, Member, &[]),
+    method(drive::ALL_PLACES, Owner, &[]),
+    method(drive::ROOTS, Owner, &[]),
+    method(drive::BROWSE, Owner, &[]),
+    method(drive::ADD_PLACE, Owner, &[]),
+    method(drive::CHANGE_PLACE, Owner, &[]),
+    method(drive::REMOVE_PLACE, Owner, &[]),
+    method(drive::MEETS_PLACE, Service, &[SETUP]),
+    method(drive::LIBRARY_FOLDERS, Service, &[SETUP]),
+    method(forget::FORGET, Service, &[SETUP]),
 ];
 
 /// The builder's methods, of each app it answers for ([`build::app_for`]).
@@ -262,12 +271,26 @@ mod tests {
         }
         assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
         // Each keeps something of a person, and setup says when no more.
-        for table in [PUB, BUILD, PREVIEW, TINKER] {
+        for table in [PUB, DRIVE, BUILD, PREVIEW, TINKER] {
             let forget = Method::of(table, forget::FORGET).unwrap();
             assert_eq!((forget.kind, forget.services), (Service, &[SETUP][..]));
         }
         // The drive's `put` is another method of the same name.
         assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
+        // Which folders a home shares, and any look at the others.
+        for (name, whose) in [
+            ("all_places", (Owner, &[][..])),
+            ("roots", (Owner, &[])),
+            ("browse", (Owner, &[])),
+            ("add_place", (Owner, &[])),
+            ("change_place", (Owner, &[])),
+            ("remove_place", (Owner, &[])),
+            ("meets_place", (Service, &[SETUP])),
+            ("library_folders", (Service, &[SETUP])),
+        ] {
+            let method = Method::of(DRIVE, name).unwrap();
+            assert_eq!((method.kind, method.services), whose, "{name}");
+        }
     }
 
     #[test]

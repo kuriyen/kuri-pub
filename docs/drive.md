@@ -220,8 +220,8 @@ The places, their files and their trash stay as they are. Two things change:
 
 > **Changing:** [setup.md](setup.md#the-drive). Places move out of the config
 > file into the drive's state. An owner's device adds them one at a time,
-> through owner methods, and a fresh drive shares nothing. What follows
-> describes the config this replaces.
+> through [owner methods](#the-owners-and-setups-methods), and a fresh drive
+> shares nothing. What follows describes the config this replaces.
 
 A home does not give the drive its disks. It names **places**: folders on
 this machine, each with who may see it and who may change it.
@@ -406,7 +406,7 @@ encoding subset; faults are kuri-pub's `code: detail`.
 
 | Method | Kind | Args | Answers |
 |---|---|---|---|
-| `places` | call | none | `[{place, name, kind, write: bool}]` the person may read |
+| `places` | call | none | `[{place, name, kind, write: bool, own?: true}]` the person may read |
 | `list` | call | `{place, dir, after?, limit?}` | `{items: [Entry], next?}`, bytewise order by name |
 | `stat` | call | `{place, path}` | `Entry` |
 | `get` | stream | `{place, path, offset?, tag?}` | the file's bytes from `offset`, then the end |
@@ -418,7 +418,9 @@ encoding subset; faults are kuri-pub's `code: detail`.
 | `restore` | call | `{place, trashed}` | `Entry` where it was |
 
 `Entry` is `{name, dir: bool, size: uint, modified: time, tag: text, link?:
-true, bad?: true}`.
+true, bad?: true}`. A `place` is an id: it stays the same when the place's
+name changes, and is never given to another. `own` says that what is inside
+is the person's own, each other person's being another folder.
 
 - **`tag`** says which content a path holds: the file's size, its
   modification and change times in nanoseconds, its device and its inode,
@@ -488,6 +490,106 @@ series the library does not show; one they may read and not change refuses
 every change, and its trash, with `read_only`. Arguments the drive cannot
 read, a field it does not know included, are Kuri Link's own fault
 `bad_request` (contract.md §4).
+
+### The owners' and setup's methods
+
+Which folders are places is the owners' to say, from the app or the setup
+page. Which are the library's is setup's. All of these are calls.
+
+| Method | Who | Args | Answers |
+|---|---|---|---|
+| `all_places` | an owner | none | `[PlaceRule]`, in the order added |
+| `roots` | an owner | none | `[{root}]`, the folders the drive was given |
+| `browse` | an owner | `{root, dir, after?, limit?}` | `{free: bool, place?, items: [Folder], next?}`, bytewise order by name |
+| `add_place` | an owner | `{root, dir, name, kind?, each?: true, read?: Who, write?: Who}` | `PlaceRule` |
+| `change_place` | an owner | `{place, tag, name?, kind?, read?: Who, write?: Who}` | `PlaceRule` |
+| `remove_place` | an owner | `{place, tag}` | nothing |
+| `meets_place` | setup | `{folder}` | `[{place, name}]`, those it meets |
+| `library_folders` | setup | `{folders: [text]}` | nothing |
+| `forget` | setup | `{person, number}` | nothing |
+
+`PlaceRule` is `{place, name, kind, root, dir, each?: true, read: Who, write:
+Who, only_read?: true, closed?: {code, detail}, tag}`, `Folder` is `{name,
+free: bool, place?, bad?: true}`, and `Who` is `{group, persons?: [text]}`,
+where `group` is `nobody`, `owners`, `adults` or `everyone`.
+
+- **An owner** here is one on a device paired as `app` or `setup`. Anyone
+  else of the household is refused with `read_only`, an owner on the everyday
+  page too, before the arguments are looked at: so it says nothing of what
+  is there. A device of no one of the household is `no_person`, as
+  everywhere. The last three answer a service of the home that is named
+  `setup`, and refuse anything else with `read_only`.
+- **Who.** An owner of the home is in every group but `nobody`: they could
+  let themselves in anyway, and this way a place is never one that nobody
+  reads. `persons` are let in besides the group: a list alone is `owners`
+  and those persons. `nobody`, for `write` alone, is a place that is only
+  read, by owners too. Who changes a place reads it, whatever `read` says.
+- **`add_place`** makes a place of a folder that is there, below one of the
+  roots. What it does not say is the narrowest: `read` and `write` are the
+  owners' alone, or `write` is nobody's where the disk takes no change
+  (`only_read`). With `each` it is each person's own: a folder for each in
+  this one, made when they first ask, for those `read` and `write` name. No
+  one reaches another's, not even an owner. A place never becomes one or
+  stops being one, nor changes its folder: remove it and add another.
+- **`change_place`** changes what it names and leaves the rest. It and
+  `remove_place` take the place's `tag` as last seen, and are `conflict` if
+  it changed since, so of two owners who change one place at once, one is
+  told.
+- **`remove_place`** stops sharing the folder. Nothing in it is touched:
+  its files stay, and so does its trash, which is there again if the folder
+  is made a place again.
+- **`browse`** goes into one folder at a time, from a root, and follows no
+  link. It shows folders alone, never a file, and leaves out those no place
+  may be: the library's, those the drive and the programs beside it keep to
+  themselves, and any `.kuri-drive`. `free` says whether a folder can be made
+  a place as it is: it is not in one, holds none, and holds nothing that is
+  left out. It does not look inside a place: then `items` is empty and
+  `place` says which, since nothing in there can be picked, and the folder
+  may hold what is each person's own.
+- **`library_folders`** replaces all it was told before, or, if one of them
+  meets a place, is refused whole and changes nothing. Both checks are made
+  under one lock with `add_place`'s, so of a place and a library folder that
+  meet, whichever comes second is refused. The drive keeps the folders it was
+  told, so it needs telling again only when they change.
+- **`forget`** takes the person out of every place's `persons`, so that a
+  person given the drive again starts from nothing but what everyone has.
+  Their own folder and every file stay. `number` is the change that took the
+  drive from them: asked again with the same or an earlier one, it answers
+  and does nothing.
+- **A change takes effect for the next request**, and is on the disk before
+  it is answered. What was under way under the old rules is finished first,
+  but for a `get` or a `put`, which may go on for hours: one whose person may
+  no longer do it is ended there. The `get` comes short, as when its file
+  changed, and the `put` answers `not_found`, or `read_only` if they may
+  still read the place, and leaves nothing. Any other goes on as if nothing
+  had changed.
+
+A drive has at most 100 places, and 50 persons in one list. Names are 1 to
+128 bytes, with no control character and no space at either end, and no two
+places' are the same but for case.
+
+Their faults, besides those above:
+
+- `not_ready`: the drive has not been told the library's folders yet. It
+  refuses everything but `library_folders` and `forget` until then, from
+  everyone, since it cannot know which folders to keep out.
+- `not_apart`: the folder is, holds or is inside another place's, one of the
+  library's or one of those no place may be, or the drive
+  [cannot tell](#how-folders-are-told-apart). The detail says which.
+- `not_found`: no such root, folder or place.
+- `conflict`: the place changed since its `tag` was seen.
+- `bad_name`: the name breaks the rule above or is another place's, or a
+  list names no person.
+- `read_only`: also a `write` other than nobody's where the disk takes no
+  change.
+- `too_large`: more places, persons or folders than there may be.
+- `storage`: the disk failed, or does not let the drive's user into the
+  folder.
+
+A place whose folder is not there when the drive needs it, or no longer
+apart from the others, is `closed`: `all_places` says why, and it is served
+again by itself once that is put right. To whoever may read it, it is still
+in `places`, and everything in it is `storage` meanwhile.
 
 ## On the disk
 

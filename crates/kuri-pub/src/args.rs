@@ -42,7 +42,7 @@ macro_rules! arguments {
 
 arguments! {
     methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, drive::PLACES,
-        files::SERVICES;
+        drive::ALL_PLACES, drive::ROOTS, files::SERVICES;
 
     methods::ListArgs: methods::LIST;
     methods::VersionsArgs: methods::VERSIONS;
@@ -76,6 +76,12 @@ arguments! {
     drive::RemoveArgs: drive::REMOVE;
     drive::TrashArgs: drive::TRASH;
     drive::RestoreArgs: drive::RESTORE;
+    drive::BrowseArgs: drive::BROWSE;
+    drive::AddPlaceArgs: drive::ADD_PLACE;
+    drive::ChangePlaceArgs: drive::CHANGE_PLACE;
+    drive::RemovePlaceArgs: drive::REMOVE_PLACE;
+    drive::MeetsPlaceArgs: drive::MEETS_PLACE;
+    drive::LibraryFoldersArgs: drive::LIBRARY_FOLDERS;
 
     preview::LookArgs: preview::LOOK;
 

@@ -62,13 +62,20 @@ pub enum Code {
     /// From `pub-tinker`: the assistant's conversation is not running. It
     /// may come back by itself.
     NoConversation,
+    /// From `pub-drive`: a folder is, holds or is inside one that it must be
+    /// apart from, a place's or the library's, or the drive cannot tell
+    /// whether it is.
+    NotApart,
+    /// From a service whose own setup is not done yet, and `pub-drive` until
+    /// it was told the library's folders: it answers nothing else before.
+    NotReady,
     /// A code this version of the contract does not know, as sent; empty when
     /// the message had no code at all.
     Unknown(String),
 }
 
 /// Every code this contract defines, for tests and documentation.
-pub const CODES: [Code; 19] = [
+pub const CODES: [Code; 21] = [
     Code::BadName,
     Code::BadManifest,
     Code::BadRange,
@@ -88,6 +95,8 @@ pub const CODES: [Code; 19] = [
     Code::ReadOnly,
     Code::NotLinked,
     Code::NoConversation,
+    Code::NotApart,
+    Code::NotReady,
 ];
 
 impl Code {
@@ -113,6 +122,8 @@ impl Code {
             Code::ReadOnly => "read_only",
             Code::NotLinked => "not_linked",
             Code::NoConversation => "no_conversation",
+            Code::NotApart => "not_apart",
+            Code::NotReady => "not_ready",
             Code::Unknown(code) => code,
         }
     }

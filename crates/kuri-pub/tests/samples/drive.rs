@@ -3,21 +3,23 @@
 use ciborium::Value;
 use kuri_link::AppError;
 use kuri_pub::drive::{
-    self, Entry, EntryPage, GetArgs, ListArgs, MAX_LIMIT, MoveArgs, PathArgs, Place, PlaceKind,
-    PutArgs, PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage, Trashed,
-    check_path,
+    self, AddPlaceArgs, BrowseArgs, ChangePlaceArgs, Entry, EntryPage, FolderPage, GetArgs, Group,
+    LibraryFoldersArgs, ListArgs, MAX_FOLDER, MAX_LIMIT, MeetsPlaceArgs, MoveArgs, PathArgs, Place,
+    PlaceKind, PlaceMet, PlaceRule, PutArgs, PutResult, RemoveArgs, RemovePlaceArgs, Removed,
+    RestoreArgs, Root, TrashArgs, TrashPage, Trashed, Who, check_path, check_place_name,
 };
-use kuri_pub::methods::Empty;
-use kuri_pub::names::{MAX_PATH, check_segment};
+use kuri_pub::forget::{FORGET, ForgetArgs};
+use kuri_pub::methods::{Empty, FaultBody};
+use kuri_pub::names::{MAX_NAME, MAX_PATH, check_segment};
 use kuri_pub::{Code, Fault, access};
 
 use crate::folder::{self, App, Folder};
-use crate::{LARGE, WHEN, longest_path};
+use crate::{LARGE, WHEN, longest, longest_path};
 
 pub const APP: App = App {
     name: drive::APP,
     methods: access::DRIVE,
-    no_reply: &[],
+    no_reply: &[drive::REMOVE_PLACE, drive::LIBRARY_FOLDERS, FORGET],
     module: include_str!("../../src/drive.rs"),
     not_methods: &["APP", "OWN_FOLDER"],
     document: include_str!("../../../../docs/drive.md"),
@@ -25,7 +27,10 @@ pub const APP: App = App {
     make,
 };
 
-const PLACE: &str = "Family";
+/// The id of the place `Family`.
+const PLACE: &str = "5f0c9a1be2d34478";
+/// One of the folders the drive was given.
+const ROOT: &str = "/srv";
 /// Text nobody reads: a server's own way to say which content it is.
 const TAG: &str = "140000000.695632c0.0.695632c0.1c9c380.801.2a";
 const FILE: &[u8] = "海邊\n".as_bytes();
@@ -62,11 +67,14 @@ fn make(f: &mut Folder) {
     bytes(f);
     changes(f);
     trash(f);
+    owners(f);
+    folders(f);
+    setups(f);
     f.faults(
         &[
             (Code::BadName, "\"a/..\" is not a name"),
             (Code::BadRange, "offset 12 is past the end, 7"),
-            (Code::NotFound, "no place \"Films\" here"),
+            (Code::NotFound, "no such place here"),
             (Code::Conflict, "it changed since"),
             (Code::SizeMismatch, "6 bytes, 7 announced"),
             (
@@ -79,6 +87,14 @@ fn make(f: &mut Folder) {
                 "this device is no one's: pair it for a person to use the drive",
             ),
             (Code::ReadOnly, "bo may read \"Films\" and not change it"),
+            (
+                Code::NotApart,
+                "it is, holds or is inside the place \"Family\": a file would be under two rules",
+            ),
+            (
+                Code::NotReady,
+                "the drive has yet to be told which folders are the library's",
+            ),
         ],
         // What it says of arguments of another shape.
         Some(AppError::BadArgs(folder::unknown_field::<PathArgs>())),
@@ -86,19 +102,23 @@ fn make(f: &mut Folder) {
 }
 
 fn browsing(f: &mut Folder) {
-    let place = |name: &str, kind, write| Place {
-        place: name.into(),
+    let place = |id: &str, name: &str, kind, write| Place {
+        place: id.into(),
         name: name.into(),
         kind,
         write,
+        own: false,
     };
     let places = vec![
-        place("我的", PlaceKind::Files, true),
-        place(PLACE, PlaceKind::Files, true),
-        place("Scans", PlaceKind::Books, false),
-        place("Films", PlaceKind::Video, false),
-        place("Music", PlaceKind::Music, false),
-        place("Games", PlaceKind::Games, true),
+        Place {
+            own: true,
+            ..place("0d1f63b7c2a84e95", "我的", PlaceKind::Files, true)
+        },
+        place(PLACE, "Family", PlaceKind::Files, true),
+        place("a41c07be95d2f386", "Scans", PlaceKind::Books, false),
+        place("e8730b5d1f6c4a29", "Films", PlaceKind::Video, false),
+        place("37d9c2f0a86b1e54", "Music", PlaceKind::Music, false),
+        place("9b52e6a4d70f318c", "Games", PlaceKind::Games, true),
     ];
     f.args(drive::PLACES, "", &Empty {});
     f.reply(drive::PLACES, "", &places);
@@ -283,6 +303,220 @@ fn trash(f: &mut Folder) {
         &page(vec![film], Some(REMOVED.into())),
     );
     f.reply(drive::TRASH, "empty", &page(vec![], None));
+}
+
+fn who(group: Group, persons: &[&str]) -> Who {
+    Who {
+        group,
+        persons: persons.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+/// `name`, which a place may have.
+fn called(name: &str) -> String {
+    check_place_name(name).unwrap();
+    name.into()
+}
+
+/// What an owner is told and asks of the places.
+fn owners(f: &mut Folder) {
+    let family = PlaceRule {
+        place: PLACE.into(),
+        name: called("Family"),
+        kind: PlaceKind::Files,
+        root: ROOT.into(),
+        dir: path("家/family"),
+        each: false,
+        read: Group::Everyone.into(),
+        write: who(Group::Adults, &["bo"]),
+        only_read: false,
+        closed: None,
+        tag: "4".into(),
+    };
+    let mine = PlaceRule {
+        place: "0d1f63b7c2a84e95".into(),
+        name: called("我的"),
+        dir: path("home"),
+        each: true,
+        write: Group::Everyone.into(),
+        tag: "1".into(),
+        ..family.clone()
+    };
+    let films = PlaceRule {
+        place: "e8730b5d1f6c4a29".into(),
+        name: called("Films"),
+        kind: PlaceKind::Video,
+        root: "/media/films".into(),
+        dir: path(""),
+        read: Group::Adults.into(),
+        write: Group::Nobody.into(),
+        only_read: true,
+        tag: "2".into(),
+        ..family.clone()
+    };
+    let gone = PlaceRule {
+        place: "9b52e6a4d70f318c".into(),
+        name: called("Games"),
+        kind: PlaceKind::Games,
+        dir: path("games"),
+        read: Group::Owners.into(),
+        write: Group::Owners.into(),
+        closed: Some(FaultBody {
+            code: Code::NotFound.as_str().into(),
+            detail: "the folder \"games\" in /srv is not there".into(),
+        }),
+        tag: "3".into(),
+        ..family.clone()
+    };
+    f.args(drive::ALL_PLACES, "", &Empty {});
+    let all = vec![mine.clone(), films, gone, family.clone()];
+    f.reply(drive::ALL_PLACES, "", &all);
+    f.reply(drive::ALL_PLACES, "empty", &Vec::<PlaceRule>::new());
+    // A group a later version has and this one does not.
+    let read = f.later("all_places.reply.group", &all, |v| {
+        let read = folder::at(v, "read");
+        *folder::at(read, "group") = Value::Text("guests".into());
+    });
+    assert_eq!(read[0].read.group, Group::Other);
+
+    // As little as can be said: it is the owners' until they say more.
+    let least = AddPlaceArgs {
+        root: ROOT.into(),
+        dir: path("家/family"),
+        name: called("Family"),
+        kind: None,
+        each: false,
+        read: None,
+        write: None,
+    };
+    f.args(drive::ADD_PLACE, "", &least);
+    let new = PlaceRule {
+        read: Group::Owners.into(),
+        write: Group::Owners.into(),
+        tag: "3".into(),
+        ..family.clone()
+    };
+    f.reply(drive::ADD_PLACE, "", &new);
+    let each = AddPlaceArgs {
+        dir: path("home"),
+        name: called("我的"),
+        kind: Some(PlaceKind::Files),
+        each: true,
+        read: Some(Group::Everyone.into()),
+        write: Some(Group::Everyone.into()),
+        ..least.clone()
+    };
+    f.args(drive::ADD_PLACE, "each", &each);
+    f.reply(drive::ADD_PLACE, "each", &mine);
+    let longest = AddPlaceArgs {
+        root: format!("/{}", longest_path(MAX_FOLDER - 1)),
+        dir: path(&longest_path(MAX_PATH)),
+        name: called(&longest(MAX_NAME)),
+        ..least
+    };
+    f.args(drive::ADD_PLACE, "longest", &longest);
+
+    let open = ChangePlaceArgs {
+        place: PLACE.into(),
+        tag: new.tag.clone(),
+        name: None,
+        kind: None,
+        read: Some(Group::Everyone.into()),
+        write: Some(who(Group::Adults, &["bo"])),
+    };
+    f.args(drive::CHANGE_PLACE, "", &open);
+    f.reply(drive::CHANGE_PLACE, "", &family);
+    let renamed = ChangePlaceArgs {
+        tag: family.tag.clone(),
+        name: Some(called("Ana & Bo")),
+        kind: Some(PlaceKind::Music),
+        read: None,
+        write: None,
+        ..open
+    };
+    f.args(drive::CHANGE_PLACE, "name", &renamed);
+    let away = RemovePlaceArgs {
+        place: PLACE.into(),
+        tag: family.tag,
+    };
+    f.args(drive::REMOVE_PLACE, "", &away);
+}
+
+/// How an owner finds a folder to make a place of.
+fn folders(f: &mut Folder) {
+    f.args(drive::ROOTS, "", &Empty {});
+    let root = |root: &str| Root { root: root.into() };
+    f.reply(drive::ROOTS, "", &vec![root(ROOT), root("/media/films")]);
+
+    let top = BrowseArgs {
+        root: ROOT.into(),
+        dir: path(""),
+        after: None,
+        limit: None,
+    };
+    f.args(drive::BROWSE, "", &top);
+    let page = BrowseArgs {
+        dir: path("照片/2026"),
+        after: Some("海".into()),
+        limit: Some(MAX_LIMIT),
+        ..top
+    };
+    f.args(drive::BROWSE, "page", &page);
+    let folder = |name: &str, free, place: Option<&str>| drive::Folder {
+        name: name.into(),
+        free,
+        place: place.map(str::to_owned),
+        bad: false,
+    };
+    // One that is a place, one that holds a place, one whose name is not
+    // UTF-8, and one to pick.
+    let items = vec![
+        drive::Folder {
+            bad: true,
+            ..folder("caf\u{fffd}", false, None)
+        },
+        folder("home", false, Some("0d1f63b7c2a84e95")),
+        folder("家", false, None),
+        folder("照片", true, None),
+    ];
+    assert!(items.is_sorted_by_key(|i| i.name.clone()), "bytewise");
+    let of = |free, place: Option<&str>, items, next: Option<&str>| FolderPage {
+        free,
+        place: place.map(str::to_owned),
+        items,
+        next: next.map(str::to_owned),
+    };
+    f.reply(drive::BROWSE, "", &of(false, None, items, None));
+    let first = vec![folder("一月", true, None)];
+    f.reply(drive::BROWSE, "next", &of(true, None, first, Some("一月")));
+    f.reply(drive::BROWSE, "empty", &of(true, None, vec![], None));
+    let inside = of(false, Some(PLACE), vec![], None);
+    f.reply(drive::BROWSE, "place", &inside);
+}
+
+/// What the home's setup asks.
+fn setups(f: &mut Folder) {
+    let books = MeetsPlaceArgs {
+        folder: "/srv/books".into(),
+    };
+    f.args(drive::MEETS_PLACE, "", &books);
+    let met = PlaceMet {
+        place: PLACE.into(),
+        name: called("Family"),
+    };
+    f.reply(drive::MEETS_PLACE, "", &vec![met]);
+    f.reply(drive::MEETS_PLACE, "none", &Vec::<PlaceMet>::new());
+    let told = LibraryFoldersArgs {
+        folders: vec!["/srv/books".into(), "/srv/漫畫".into()],
+    };
+    f.args(drive::LIBRARY_FOLDERS, "", &told);
+    let none = LibraryFoldersArgs { folders: vec![] };
+    f.args(drive::LIBRARY_FOLDERS, "none", &none);
+    let gone = ForgetArgs {
+        person: "ana".into(),
+        number: 7,
+    };
+    f.args(FORGET, "", &gone);
 }
 
 /// What is put is what its arguments say, and what comes back is its entry.

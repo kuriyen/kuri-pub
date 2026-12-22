@@ -181,6 +181,12 @@ fn path(place: &str, path: &str) -> PathArgs {
     }
 }
 
+/// The methods a person's device uses, and not the owners' and setup's.
+fn persons() -> impl Iterator<Item = &'static str> {
+    let theirs = |m: &&access::Method| matches!(m.kind, MethodKind::Read | MethodKind::Member);
+    access::DRIVE.iter().filter(theirs).map(|m| m.name)
+}
+
 /// Asks `method` of `place` as `who`, with arguments that would do for a
 /// file `plan.txt` there; the fault it is refused with, if it is.
 async fn refusal(s: &Setup, who: Caller, method: &str, place: &str) -> Option<String> {
@@ -313,7 +319,7 @@ async fn a_person_removed_from_the_household_gets_nothing() {
     put(&s, "bo", "Family", "plan.txt", b"plan").await.unwrap();
     // Bo is on Family's list, and was given a folder of his own.
     let gone = || device("bo", false, false);
-    for method in drive::CALLS.iter().chain(&drive::OPENS) {
+    for method in persons() {
         for place in ["Family", "Mine", "Films"] {
             let e = refusal(&s, gone(), method, place).await;
             assert_eq!(code(&e.expect(method)), "no_person", "{method} {place}");
@@ -363,7 +369,8 @@ async fn a_device_does_only_what_its_role_is_for() {
         (&["app", "app"], true, &nothing),
     ];
     for (roles, owner, expected) in cases {
-        for method in access::DRIVE {
+        let theirs = |m: &&access::Method| matches!(m.kind, MethodKind::Read | MethodKind::Member);
+        for method in access::DRIVE.iter().filter(theirs) {
             let what = format!("{roles:?} {owner} {}", method.name);
             let e = refusal(&s, bo(roles, owner), method.name, "Family").await;
             let e = e.as_deref().map(code);
@@ -541,7 +548,7 @@ async fn each_person_sees_the_places_they_may_read() {
 async fn a_field_the_drive_does_not_know_is_refused() {
     let s = setup();
     let ana = || caller(Some("ana"));
-    for method in drive::CALLS.into_iter().chain(drive::OPENS) {
+    for method in persons() {
         let more = Value::Map(vec![("only_if_older".into(), 7.into())]);
         let drive = s.drive.clone();
         let refused = if drive::OPENS.contains(&method) {
@@ -995,8 +1002,8 @@ async fn a_very_large_file_is_fetched_from_where_a_fetch_stopped() {
 async fn every_method_refuses_a_path_out_of_its_place() {
     let s = setup();
     put(&s, "ana", "Family", "plan.txt", b"plan").await.unwrap();
-    for method in drive::CALLS.iter().chain(&drive::OPENS) {
-        if [drive::PLACES, drive::TRASH].contains(method) {
+    for method in persons() {
+        if [drive::PLACES, drive::TRASH].contains(&method) {
             continue;
         }
         for at in [
