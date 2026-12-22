@@ -45,7 +45,7 @@ Faults are kuri-pub's `code: detail`:
 
 **Each is a process of its own**, with a key and a pairing of its own. So one that fails takes no other with it, and removing one unpairs only that one.
 
-**As a user of its own**, where the program runs as root and the configuration names one. The process is started in none of root's groups, and never as root. Without a `user` it runs as the program's own.
+**As a user of its own**, where the program runs as root and the configuration names one. The process takes that user on before it does anything else, with the groups the machine has it in, as a login would, and sees that nothing of root's is left. If it cannot, it does not run. A `user` that is root is refused. Without a `user` it runs as the program's own.
 
 **It is started again when it ends**, after 1 second, then after twice as long each time it ends soon again, up to a minute. A stop in the middle loses nothing: the depot survives it as it survives a power cut.
 

@@ -14,7 +14,7 @@ kuri-pub-client = { path = "../kuri-pub-client" }
 kuri-pub-depot = { path = "../kuri-pub-depot" }
 getrandom = "0.4"
 kuri-link = { git = "https://github.com/kuriyen/kuri-link", tag = "v0.8.0" }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "sync", "time"] }

@@ -19,7 +19,7 @@ use crate::config::User;
 
 /// Makes the folder `at` with `mode` and gives it to `user`, or leaves what
 /// has that name as it is. The folder it is to be in has to be there.
-pub(crate) fn make(at: &Path, mode: u32, user: Option<User>) -> io::Result<()> {
+pub(crate) fn make(at: &Path, mode: u32, user: Option<&User>) -> io::Result<()> {
     let (Some(within), Some(name)) = (at.parent(), at.file_name()) else {
         return Ok(());
     };
@@ -112,10 +112,14 @@ mod tests {
     use super::*;
 
     /// This test's own user: who else there is only root can give to.
-    fn user() -> Option<User> {
+    fn user() -> User {
         let gid = rustix::process::getegid().as_raw();
         let uid = geteuid().as_raw();
-        Some(User { uid, gid })
+        User {
+            uid,
+            gid,
+            groups: vec![gid],
+        }
     }
 
     fn dir(of: &TempDir) -> File {
@@ -124,18 +128,19 @@ mod tests {
 
     #[test]
     fn what_is_there_is_left() {
-        let home = tempdir().unwrap();
+        let (home, user) = (tempdir().unwrap(), user());
+        let user = Some(&user);
         let at = home.path().join("store");
-        make(&at, 0o700, user()).unwrap();
+        make(&at, 0o700, user).unwrap();
         assert_eq!(at.metadata().unwrap().mode() & 0o777, 0o700);
-        make(&at, 0o755, user()).unwrap();
+        make(&at, 0o755, user).unwrap();
         assert_eq!(at.metadata().unwrap().mode() & 0o777, 0o700);
 
         // A link is not followed, and nothing is made where it leads.
         let link = home.path().join("link");
         let elsewhere = home.path().join("elsewhere");
         symlink(&elsewhere, &link).unwrap();
-        make(&link, 0o700, user()).unwrap();
+        make(&link, 0o700, user).unwrap();
         assert!(link.is_symlink() && !elsewhere.exists());
     }
 
@@ -170,7 +175,8 @@ mod tests {
 
     #[test]
     fn nothing_is_made_where_others_can_turn_the_way() {
-        let home = tempdir().unwrap();
+        let (home, user) = (tempdir().unwrap(), user());
+        let user = Some(&user);
         let (open, closed) = (home.path().join("open"), home.path().join("closed"));
         for (dir, mode) in [(&open, 0o777), (&closed, 0o755)] {
             fs::create_dir_all(dir.join("pub")).unwrap();
@@ -178,33 +184,33 @@ mod tests {
         }
         let store = |dir: &Path| dir.join("pub/store");
         // Others may write to the folder it is in, and still not get more.
-        make(&open.join("store"), 0o700, user()).unwrap();
-        make(&store(&closed), 0o700, user()).unwrap();
+        make(&open.join("store"), 0o700, user).unwrap();
+        make(&store(&closed), 0o700, user).unwrap();
 
-        let said = make(&store(&open), 0o700, user()).unwrap_err().to_string();
+        let said = make(&store(&open), 0o700, user).unwrap_err().to_string();
         let which = format!("others can change {}", open.display());
         assert!(said.starts_with(&which), "{said}");
         assert!(!store(&open).exists());
         // By a link that nobody else can change, into what they can.
         let link = home.path().join("link");
         symlink(open.join("pub"), &link).unwrap();
-        let said = make(&link.join("store"), 0o700, user()).unwrap_err();
+        let said = make(&link.join("store"), 0o700, user).unwrap_err();
         assert!(said.to_string().starts_with(&which), "{said}");
         // The person made it, or it is no one's in particular.
-        make(&open.join("pub"), 0o700, user()).unwrap();
+        make(&open.join("pub"), 0o700, user).unwrap();
         make(&store(&open), 0o700, None).unwrap();
-        make(&store(&open), 0o700, user()).unwrap();
+        make(&store(&open), 0o700, user).unwrap();
 
         // Those of a group that is not root's can turn it as well.
         if geteuid().is_root() {
             std::os::unix::fs::chown(&closed, None, Some(7102)).unwrap();
         }
         fs::set_permissions(&closed, Permissions::from_mode(0o775)).unwrap();
-        let said = make(&closed.join("pub/share"), 0o755, user()).unwrap_err();
+        let said = make(&closed.join("pub/share"), 0o755, user).unwrap_err();
         assert!(said.to_string().starts_with("others can change"), "{said}");
 
         // In one where each moves only their own, the way cannot be turned.
         fs::set_permissions(&open, Permissions::from_mode(0o1777)).unwrap();
-        make(&open.join("pub/share"), 0o755, user()).unwrap();
+        make(&open.join("pub/share"), 0o755, user).unwrap();
     }
 }

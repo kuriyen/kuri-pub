@@ -1,12 +1,12 @@
 //! What the process of one service does.
 //!
-//! It is this same program, started with [`AS_SERVICE`] and nothing else, as
-//! the user the service runs as. On its standard input it is told, in one
-//! line, which service it is ([`Told`]). That stays open for as long as the
-//! program that started it is there. Once it closes, the service ends by
-//! itself: so it is told to stop without a signal, which another user's
-//! process could not be sent, and it does not outlive a program that was
-//! killed and hold the store against the next one.
+//! It is this same program, started with [`AS_SERVICE`] and nothing else. On
+//! its standard input it is told, in one line, which service it is and whom
+//! it runs as ([`Told`]), and it takes that user on before anything else. The
+//! input stays open for as long as the program that started it is there. Once
+//! it closes, the service ends by itself: so it is told to stop without a
+//! signal, and it does not outlive a program that was killed and hold the
+//! store against the next one.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
@@ -18,10 +18,12 @@ use kuri_pub::{Channel, Code, Kind, Name, Version};
 use kuri_pub_client::publish::ready;
 use kuri_pub_client::{Pub, resident};
 use kuri_pub_depot::{Depot, DepotService};
-use rustix::process::{Signal, getpid, kill_process};
+use rustix::process::{Signal, getpid, getuid, kill_process};
+use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
+use rustix::{fs::Gid, fs::Uid};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Settings;
+use crate::config::{Settings, User};
 
 /// The one argument a service's process has.
 pub const AS_SERVICE: &str = "--as-service";
@@ -34,8 +36,9 @@ pub const TICKET: &str = "gateway.ticket";
 /// The key a service is known by.
 pub const KEY: &str = "backend.key";
 
-/// The longest line it reads.
-const MAX_TOLD: u64 = 64 * 1024;
+/// The longest line it reads: what a configuration of the longest says, and
+/// more.
+const MAX_TOLD: u64 = 4 * crate::config::MAX_CONFIG;
 
 /// What a service's process is told.
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub struct Told {
     pub state: PathBuf,
     /// Which service it is.
     pub settings: Settings,
+    /// Whom it runs as, if not as the program that started it.
+    pub user: Option<User>,
     /// What it is to do.
     pub job: Job,
 }
@@ -82,14 +87,14 @@ pub struct Release {
 
 /// The process of a service, from its start to its end.
 pub fn main() -> Result<(), String> {
-    let told = told(&mut std::io::stdin().lock())?;
+    let Told {
+        state,
+        settings,
+        job,
+        ..
+    } = begun(&mut std::io::stdin().lock())?;
     let service = async {
         end_with_the_program();
-        let Told {
-            state,
-            settings,
-            job,
-        } = told;
         match job {
             Job::Serve { ticket } => serve(&state, settings, ticket).await,
             Job::Try => try_folders(&settings),
@@ -98,6 +103,15 @@ pub fn main() -> Result<(), String> {
     };
     let threads = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     threads.block_on(service)
+}
+
+/// What it is told, once it runs as the user it is told to run as.
+fn begun(from: &mut impl BufRead) -> Result<Told, String> {
+    let told = told(from)?;
+    if let Some(user) = &told.user {
+        become_user(user)?;
+    }
+    Ok(told)
 }
 
 /// The one line that says which service it is.
@@ -110,6 +124,57 @@ fn told(from: &mut impl BufRead) -> Result<Told, String> {
     // in it.
     serde_json::from_str(&line)
         .map_err(|_| format!("{AS_SERVICE} is for this program itself, not for a person"))
+}
+
+/// Goes on as `user`, in the groups a login would give it and in no other,
+/// with no way back.
+///
+/// The kernel keeps a user for each thread, and a thread has the one of the
+/// thread that starts it. So this is done before there is a second.
+fn become_user(user: &User) -> Result<(), String> {
+    let mine = getuid();
+    if mine.as_raw() == user.uid && !mine.is_root() {
+        return Ok(());
+    }
+    let threads = fs::read_dir("/proc/self/task").map_err(|e| format!("/proc/self/task: {e}"))?;
+    if threads.count() != 1 {
+        return Err("it has begun before it knew whom it runs as".into());
+    }
+    let (uid, gid) = (Uid::from_raw(user.uid), Gid::from_raw(user.gid));
+    let groups: Vec<Gid> = user.groups.iter().map(|gid| Gid::from_raw(*gid)).collect();
+    // The user last: it could not change its groups.
+    set_thread_groups(&groups)
+        .and_then(|()| set_thread_res_gid(gid, gid, gid))
+        .and_then(|()| set_thread_res_uid(uid, uid, uid))
+        .map_err(|e| {
+            let (mine, uid) = (mine.as_raw(), user.uid);
+            format!("it is to run as the user {uid}, which {mine} cannot make it: {e}")
+        })?;
+    let status = fs::read_to_string("/proc/self/status");
+    let status = status.map_err(|e| format!("/proc/self/status: {e}"))?;
+    if is_user(&status, user) {
+        Ok(())
+    } else {
+        Err(format!("it does not run as the user {}", user.uid))
+    }
+}
+
+/// Whether a process whose `/proc/PID/status` is `status` is `user`'s in
+/// every way, and in no group that is not `user`'s.
+fn is_user(status: &str, user: &User) -> bool {
+    let all = |what: &str| -> Option<Vec<u32>> {
+        let line = status.lines().find_map(|line| line.strip_prefix(what))?;
+        line.split_whitespace().map(|n| n.parse().ok()).collect()
+    };
+    let mut groups = user.groups.clone();
+    groups.sort_unstable();
+    // The real one, the effective one, the saved one and the one for files.
+    all("Uid:") == Some(vec![user.uid; 4])
+        && all("Gid:") == Some(vec![user.gid; 4])
+        && all("Groups:").is_some_and(|mut all| {
+            all.sort_unstable();
+            all == groups
+        })
 }
 
 /// Ends this process as SIGTERM does, once nobody holds its standard input.
@@ -270,6 +335,59 @@ mod tests {
         ] {
             assert_eq!(of_another_machine(magic), is, "{magic:x}");
         }
-        assert!(try_in(tempfile::tempdir().unwrap().path()).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(try_in(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_process_that_is_not_all_a_users_is_not_that_users() {
+        let user = User {
+            uid: 201,
+            gid: 202,
+            groups: vec![202, 300],
+        };
+        let status = |uid: &str, gid: &str, groups: &str| {
+            format!("Name:\tx\nUid:\t{uid}\nGid:\t{gid}\nFDSize:\t64\nGroups:\t{groups} \n")
+        };
+        let (uid, gid) = ("201\t201\t201\t201", "202\t202\t202\t202");
+        assert!(is_user(&status(uid, gid, "300 202"), &user));
+        for (uid, gid, groups) in [
+            ("201\t201\t0\t201", gid, "202 300"),
+            (uid, "202\t202\t202\t0", "202 300"),
+            (uid, gid, "0 202 300"),
+            (uid, gid, "202"),
+            (uid, gid, ""),
+        ] {
+            assert!(!is_user(&status(uid, gid, groups), &user), "{groups}");
+        }
+        assert!(!is_user("", &user));
+    }
+
+    /// The tests have two threads at least, so none of them can change whom
+    /// it runs as, root's neither.
+    #[test]
+    fn it_does_not_begin_as_another_user_than_it_is_told() {
+        let mine = getuid().as_raw();
+        let as_ = |uid: Option<u32>| {
+            let told = Told {
+                state: "/state".into(),
+                settings: Settings::Depot {
+                    store: "/store".into(),
+                    share: None,
+                },
+                user: uid.map(|uid| User {
+                    uid,
+                    gid: 1,
+                    groups: vec![1],
+                }),
+                job: Job::Try,
+            };
+            begun(&mut serde_json::to_vec(&told).unwrap().as_slice())
+        };
+        assert!(as_(None).is_ok());
+        let e = as_(Some(mine + 1)).err().unwrap();
+        assert!(e.contains("before it knew"), "{e}");
+        // Without root it is who it was from the start, or no service.
+        assert_eq!(as_(Some(mine)).is_ok(), mine != 0);
     }
 }

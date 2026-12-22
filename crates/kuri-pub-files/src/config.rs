@@ -25,8 +25,9 @@ use serde::{Deserialize, Serialize};
 /// The largest configuration file read.
 pub const MAX_CONFIG: u64 = 64 * 1024;
 
-/// The accounts of the machine.
+/// The accounts of the machine, and its groups.
 const PASSWD: &str = "/etc/passwd";
+const GROUP: &str = "/etc/group";
 
 /// The folder in the state that is the program's own, and so no service's
 /// name.
@@ -76,12 +77,24 @@ impl Settings {
 }
 
 /// An account of the machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     /// Its number.
     pub uid: u32,
-    /// Its group's.
+    /// Its own group's.
     pub gid: u32,
+    /// Every group it is in, its own first, as a login gives them. A user
+    /// mostly gets at what several of them use by one of these.
+    pub groups: Vec<u32>,
+}
+
+/// What the machine says of its accounts.
+#[derive(Debug, Default)]
+pub struct Accounts {
+    /// Its `/etc/passwd`.
+    pub passwd: String,
+    /// Its `/etc/group`.
+    pub group: String,
 }
 
 /// One service, as configured.
@@ -127,17 +140,23 @@ impl Config {
         }
         let text = std::fs::read_to_string(path).map_err(|e| said(e.to_string()))?;
         let accounts = || {
-            let bytes = std::fs::read(PASSWD).map_err(|e| format!("{PASSWD}: {e}"))?;
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            let all = |path| {
+                let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+                Ok::<_, String>(String::from_utf8_lossy(&bytes).into_owned())
+            };
+            Ok(Accounts {
+                passwd: all(PASSWD)?,
+                group: all(GROUP)?,
+            })
         };
         Config::parse(&text, accounts).map_err(said)
     }
 
     /// Reads and checks a configuration's text. `accounts` is what the
-    /// machine's `/etc/passwd` says, asked for only if a user is named.
+    /// machine says of its accounts, asked for only if a user is named.
     pub fn parse(
         text: &str,
-        accounts: impl Fn() -> Result<String, String>,
+        accounts: impl Fn() -> Result<Accounts, String>,
     ) -> Result<Config, String> {
         let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
         // Each folder that is some program's own, and what it is.
@@ -167,13 +186,13 @@ impl Config {
 fn account(
     service: &str,
     user: Option<String>,
-    accounts: &impl Fn() -> Result<String, String>,
+    accounts: &impl Fn() -> Result<Accounts, String>,
 ) -> Result<Option<User>, String> {
     let Some(user) = user else {
         return Ok(None);
     };
     let accounts = accounts()?;
-    let found = accounts.lines().find_map(|line| {
+    let found = accounts.passwd.lines().find_map(|line| {
         let mut fields = line.split(':');
         let is = fields.next() == Some(&user);
         let mut number = || fields.nth(1).and_then(|n| n.parse().ok());
@@ -181,11 +200,26 @@ fn account(
         // group's is the next.
         let uid = number().filter(|_| is)?;
         let gid = fields.next()?.parse().ok()?;
-        Some(User { uid, gid })
+        Some(User {
+            uid,
+            gid,
+            groups: vec![gid],
+        })
     });
-    let found = found.ok_or(format!("{service}.user: this machine has no user {user}"))?;
+    let mut found = found.ok_or(format!("{service}.user: this machine has no user {user}"))?;
     if found.uid == 0 {
         return Err(format!("{service}.user: {user} is root, and need not be"));
+    }
+    for line in accounts.group.lines() {
+        // Its name, a password, its number, and who else is in it.
+        let fields: Vec<&str> = line.split(':').collect();
+        if let [_, _, gid, members] = fields[..]
+            && members.split(',').any(|member| member == user)
+            && let Ok(gid) = gid.parse()
+            && !found.groups.contains(&gid)
+        {
+            found.groups.push(gid);
+        }
     }
     Ok(Some(found))
 }
@@ -237,9 +271,22 @@ mod tests {
                             broken\n\
                             pub-depot-2:x:7:8::/:/bin/false\n\
                             pub-depot:x:201:202:pub:/:/bin/false\n";
+    const GROUPS: &str = "root:x:0:\n\
+                          broken\n\
+                          pub:x:202:pub-depot\n\
+                          family:x:300:ana,pub-depot\n\
+                          others:x:301:pub-depot-2,not-pub-depot\n\
+                          films:x:302:pub-depot,ana\n";
+
+    fn accounts() -> Result<Accounts, String> {
+        Ok(Accounts {
+            passwd: ACCOUNTS.into(),
+            group: GROUPS.into(),
+        })
+    }
 
     fn parse(text: &str) -> Result<Config, String> {
-        Config::parse(text, || Ok(ACCOUNTS.into()))
+        Config::parse(text, accounts)
     }
 
     #[test]
@@ -253,7 +300,12 @@ mod tests {
                 store: "/srv/pub/store".into(),
                 share: Some("/srv/pub/mods".into()),
             },
-            user: Some(User { uid: 201, gid: 202 }),
+            // In the groups a login would put it in, and in no other.
+            user: Some(User {
+                uid: 201,
+                gid: 202,
+                groups: vec![202, 300, 302],
+            }),
         };
         assert_eq!(config.services, [(Name::Depot, depot)].into());
 

@@ -294,7 +294,7 @@ impl It {
     }
 
     fn make_folder(&self) -> io::Result<()> {
-        folder::make(&self.at, 0o700, self.service.user)
+        folder::make(&self.at, 0o700, self.service.user.as_ref())
     }
 
     /// Makes those of the folders it works in that are not there. Not what
@@ -306,7 +306,7 @@ impl It {
             // The share is for the whole home, the store for no one else.
             let Settings::Depot { store, .. } = &self.service.settings;
             let mode = if at == store { 0o700 } else { 0o755 };
-            if let Err(e) = folder::make(at, mode, self.service.user) {
+            if let Err(e) = folder::make(at, mode, self.service.user.as_ref()) {
                 let why = match e.kind() {
                     io::ErrorKind::NotFound => "the folder it is to be in is not there".into(),
                     _ => e.to_string(),
@@ -417,14 +417,11 @@ impl It {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(user) = self.service.user {
-            // This leaves it in none of the program's own groups either.
-            command.uid(user.uid).gid(user.gid);
-        }
         let mut child = command.spawn()?;
         let told = Told {
             state: self.at.clone(),
             settings: self.service.settings.clone(),
+            user: self.service.user.clone(),
             job,
         };
         let mut line = serde_json::to_vec(&told)?;
@@ -513,6 +510,7 @@ mod tests {
                 user: Some(User {
                     uid: 7101,
                     gid: 7102,
+                    groups: vec![7102],
                 }),
             },
             up: AtomicBool::new(false),
