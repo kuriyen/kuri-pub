@@ -15,8 +15,6 @@ mod dot;
 mod programs;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::process::{self, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +30,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use dot::Served;
-use programs::Program;
+use programs::{Setup, behind, soon};
 
 /// The builder's app for `app/kuri-pub`.
 const BUILD: &str = "pub-build:app:kuri-pub";
@@ -83,26 +81,6 @@ impl Service for Stand {
             Ok(Value::Null)
         })
     }
-}
-
-/// A node that serves `app` behind the gateway.
-async fn behind(gateway: &Socket, app: &str, service: impl Service) -> Node {
-    let ticket: Ticket = gateway
-        .ask(&Command::new("pair back-end"))
-        .await
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let node = Node::builder()
-        .relays(Relays::None)
-        .serve(app, service)
-        .behind_gateway(ticket.addr.clone())
-        .bind()
-        .await
-        .unwrap();
-    node.pair_gateway(&ticket).await.unwrap();
-    node
 }
 
 /// A person's device.
@@ -239,17 +217,6 @@ fn names(can: &BTreeSet<String>) -> BTreeSet<String> {
     apps.collect()
 }
 
-/// Waits until `what` holds.
-async fn soon(what: &str, holds: impl AsyncFn() -> bool) {
-    for _ in 0..200 {
-        if holds().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-    panic!("not in 30 seconds: {what}");
-}
-
 /// Waits until every app, the log among them, is behind the gateway.
 async fn all_behind(gateway: &Socket) {
     soon("everything is behind the gateway", async || {
@@ -259,62 +226,6 @@ async fn all_behind(gateway: &Socket) {
         status.is_ok_and(|status| apps.all(|app| status.contains(&format!("  {app} served by "))))
     })
     .await;
-}
-
-/// The program `kuri-pub-setup`, and its configuration.
-struct Setup {
-    config: PathBuf,
-    said: PathBuf,
-    program: Option<Program>,
-}
-
-impl Setup {
-    fn start(&mut self) {
-        let said = std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(&self.said)
-            .unwrap();
-        let mut command = process::Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"));
-        command.arg(&self.config).stdin(Stdio::null()).stderr(said);
-        self.program = Some(Program::start(&mut command));
-    }
-
-    /// Asks it from the machine it runs on.
-    fn ask<R: DeserializeOwned>(&self, method: &str, args: serde_json::Value) -> Result<R, String> {
-        let answer = process::Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"))
-            .arg(&self.config)
-            .args([method, &args.to_string()])
-            .output()
-            .unwrap();
-        if answer.status.success() {
-            Ok(serde_json::from_slice(&answer.stdout).unwrap())
-        } else {
-            Err(String::from_utf8(answer.stderr).unwrap())
-        }
-    }
-}
-
-/// What it said, if the test fails.
-impl Drop for Setup {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let said = std::fs::read_to_string(&self.said).unwrap_or_default();
-            eprintln!("kuri-pub-setup said:\n{said}");
-        }
-    }
-}
-
-fn write_config(dir: &Path, gateway: &Path) -> PathBuf {
-    let config = dir.join("setup.toml");
-    let text = format!(
-        "state = \"setup\"\ngateway = {:?}\napps = [\"app/kuri-pub\"]\n\
-         [pages]\nsetup = [\"https://setup.example\"]\npage = [\"https://pub.example\"]\n\
-         preview = [\"https://preview.example\"]\n",
-        gateway.to_str().unwrap()
-    );
-    std::fs::write(&config, text).unwrap();
-    config
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -340,11 +251,7 @@ async fn a_household() {
         behind(&control, "pub-preview", Stand::default()).await,
         behind(&control, "pub-tinker", Stand::default()).await,
     ];
-    let mut setup = Setup {
-        config: write_config(scratch.path(), &dir),
-        said: scratch.path().join("said"),
-        program: None,
-    };
+    let mut setup = Setup::of(scratch.path(), &dir, "");
     let e = setup.ask::<Household>(setup::HOUSEHOLD, json!({}));
     assert!(e.unwrap_err().contains("no setup runs"));
     setup.start();
@@ -436,7 +343,7 @@ async fn a_household() {
     // Setup is killed, and says at once what it had said before.
     let before = ana.household().await;
     assert_eq!((before.done, &before.trouble), (before.number, &None));
-    drop(setup.program.take());
+    setup.stop();
     setup.start();
     soon("ana's phone reaches setup again", async || {
         let household = ana.asks::<Household>(setup::HOUSEHOLD, json!({}));
