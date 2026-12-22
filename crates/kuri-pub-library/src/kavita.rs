@@ -535,6 +535,43 @@ impl Kavita {
         Ok(ratings)
     }
 
+    /// Gives `series` the age rating `rating`, and locks it, so that it stays
+    /// when Kavita reads the files again.
+    ///
+    /// Kavita sets all it knows of a series at once, so what is not to change
+    /// is sent back as it came. It is asked again after that, as in
+    /// [`Kavita::give`].
+    pub async fn rate(&self, admin: &Session, series: i64, rating: i32) -> Result<(), Error> {
+        for told in [false, true] {
+            let query = [("seriesId", series.to_string())];
+            let body = self.get_body(admin, "Series/metadata", &query).await?;
+            // Nothing at all, for a series there is none of.
+            if body.iter().all(u8::is_ascii_whitespace) {
+                return Err(Error::NotFound);
+            }
+            let mut known: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(&body)
+                    .map_err(|e| Error::Unexpected(format!("what a series is: {e}")))?;
+            let set = [
+                ("ageRating", rating.into()),
+                ("ageRatingLocked", true.into()),
+            ];
+            if set
+                .iter()
+                .all(|(key, value)| known.get(*key) == Some(value))
+            {
+                return Ok(());
+            }
+            if told {
+                break;
+            }
+            known.extend(set.map(|(key, value)| (key.to_owned(), value)));
+            let whole = serde_json::json!({ "seriesMetadata": known });
+            self.post(admin, "Series/metadata", &[], &whole).await?;
+        }
+        Err(Error::Unexpected("it did not keep an age rating".into()))
+    }
+
     /// The ids of the libraries named, as `admin` (an admin's session)
     /// sees them, in the order named; or the first name Kavita has no
     /// library by.

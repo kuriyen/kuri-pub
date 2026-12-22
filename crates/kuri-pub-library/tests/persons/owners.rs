@@ -4,12 +4,16 @@
 use std::sync::Arc;
 
 use kuri_link::{Caller, Value};
-use kuri_pub::library::{self, LibraryRule, RateArgs, Readers, Rules, SetReaders, SetRulesArgs};
+use kuri_pub::library::{
+    self, LibraryRule, Paging, RateArgs, Readers, Rules, SeriesPage, SetReaders, SetRulesArgs,
+};
 use kuri_pub_library::config::Persons;
 use kuri_pub_library::rules;
 use kuri_pub_library::service::Bridge;
 
-use crate::kavita::{Setup, ask, caller, claiming, device, libraries, owner, rules, sees, service};
+use crate::kavita::{
+    Series, Setup, ask, caller, claiming, device, libraries, owner, rules, sees, service,
+};
 
 /// What an owner asks for, from the native app.
 async fn shown(bridge: &Arc<Bridge>) -> Rules {
@@ -273,6 +277,64 @@ async fn no_answer_is_given_by_an_age_that_has_changed() {
         assert_eq!(s.updates().len(), 1);
         s.fake.lock().unwrap().updates.clear();
     }
+}
+
+#[tokio::test]
+async fn series_no_one_has_rated_are_listed_and_rated() {
+    let s = Setup::new().await;
+    for (id, name, rating) in [
+        (1, "A Tale", 0),
+        (2, "Rated", 8),
+        // What a file may say of itself, and Kavita shows to every minor.
+        (3, "Pending", 1),
+        (4, "Another", 0),
+    ] {
+        s.fake.lock().unwrap().series.push(Series {
+            id,
+            name: name.into(),
+            library: 1,
+            rating,
+            locked: false,
+        });
+    }
+    let bridge = Arc::new(s.making(Persons::new()));
+    let ana = owner("ana", "app");
+    let page = async |page, per_page| -> (Vec<i64>, bool) {
+        let paging = Paging { page, per_page };
+        let page = ask(&bridge, &ana, library::UNRATED, paging).await;
+        let page: SeriesPage = page.unwrap();
+        (page.items.iter().map(|s| s.id).collect(), page.more)
+    };
+    let rate = async |series, rating| -> Result<(), String> {
+        let args = RateArgs { series, rating };
+        ask(&bridge, &ana, library::RATE, args).await
+    };
+    assert_eq!(page(None, None).await, (vec![1, 3, 4], false));
+    assert_eq!(page(Some(1), Some(2)).await, (vec![1, 3], true));
+    assert_eq!(page(Some(2), Some(2)).await, (vec![4], false));
+
+    rate(3, 8).await.unwrap();
+    assert_eq!(page(None, None).await, (vec![1, 4], false));
+    let rated = s.fake.lock().unwrap().series[2].clone();
+    assert_eq!((rated.rating, rated.locked), (8, true), "for good");
+    // One a file rated is given another, or the same for good.
+    rate(2, 8).await.unwrap();
+    assert!(s.fake.lock().unwrap().series[1].locked);
+
+    for (series, rating, code) in [
+        (9, 8, "not_found"),
+        // No rating to give.
+        (1, 0, "bad_range"),
+        (1, 1, "bad_range"),
+        (1, -1, "bad_range"),
+        (1, 7, "bad_range"),
+    ] {
+        assert_eq!(rate(series, rating).await.unwrap_err(), code);
+    }
+    // Kavita takes it, and does not keep it.
+    s.fake.lock().unwrap().drop_rating = true;
+    assert_eq!(rate(1, 8).await.unwrap_err(), "storage");
+    assert_eq!(page(None, None).await, (vec![1, 4], false));
 }
 
 /// A home that runs today says who reads what in its config, and goes on

@@ -395,7 +395,7 @@ impl Bridge {
     }
 
     /// One page of a list of series from Kavita's filtered lists.
-    async fn series_page(
+    pub(crate) async fn series_page(
         &self,
         s: &Session,
         path: &str,
@@ -857,8 +857,12 @@ const LIBRARIES_FIELD: i32 = 19;
 const COLLECTIONS_FIELD: i32 = 7;
 /// Kavita's filter field for a series' names.
 const SERIES_NAME_FIELD: i32 = 1;
+/// Kavita's filter field for a series' age rating.
+const AGE_RATING_FIELD: i32 = 4;
 /// Kavita's comparison "holds this text": the only one it takes on a name.
 const MATCHES: i32 = 7;
+/// Kavita's comparison "is one of these", which a comma parts.
+const ONE_OF: i32 = 5;
 
 /// A request's page and page size, made sane.
 fn paging(page: Option<u32>, per_page: Option<u32>) -> (u32, u32) {
@@ -991,6 +995,8 @@ impl Service for Bridge {
                     reply(self.rules().await)
                 }
                 library::SET_RULES => reply(self.set_rules(args(value)?).await),
+                library::UNRATED => reply(self.unrated(args(value)?).await),
+                library::RATE => reply(self.rate(args(value)?).await),
                 library::CHECK => {
                     let Empty {} = args(value)?;
                     reply(self.check().await)
@@ -1251,10 +1257,21 @@ struct Filter {
 }
 
 #[derive(Serialize)]
-struct Statement {
+pub(crate) struct Statement {
     comparison: i32,
     field: i32,
     value: String,
+}
+
+impl Statement {
+    /// The series no one has rated.
+    pub(crate) fn unrated() -> Statement {
+        Statement {
+            comparison: ONE_OF,
+            field: AGE_RATING_FIELD,
+            value: kavita::UNRATED.map(|r| r.to_string()).join(","),
+        }
+    }
 }
 
 #[derive(Serialize)]

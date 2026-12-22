@@ -6,7 +6,7 @@
 //! otherwise each test passes without asking anything. Never point it at a
 //! Kavita people read from: it makes and deletes users there. It needs two
 //! libraries there, named `One` and `Two`. With a series in `One`, it also looks that a reader's own lists
-//! outlive a change of what they may read.
+//! outlive a change of what they may read, and rates it.
 //!
 //! `KURI_PUB_REAL_KAVITA_FRESH` names another, that has just been put up and
 //! has no admin: the bridge makes itself one there, so it is good for one run.
@@ -16,7 +16,7 @@ use std::path::Path;
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
 use kuri_pub::library::{
-    Needed, Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs,
+    Needed, Paging, RateArgs, Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs,
 };
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config;
@@ -155,6 +155,7 @@ async fn a_real_kavita() {
     a_name_kavita_has_is_refused(&r).await;
     an_adult_and_a_minor_are_given_what_the_rules_say(&r).await;
     a_reader_follows_the_household_and_the_rules(&r).await;
+    a_series_is_rated_for_good(&r).await;
 }
 
 async fn an_adult_and_a_minor_are_given_what_the_rules_say(r: &Real) {
@@ -313,6 +314,55 @@ async fn a_key_that_cannot_be_kept_takes_the_user_away(r: &Real) {
             .any(|(u, e)| *u == name || *e == kavita::marker(&name)),
         "{name} confirmed, then deleted"
     );
+}
+
+async fn a_series_is_rated_for_good(r: &Real) {
+    let dir = tempfile::tempdir().unwrap();
+    let b = start(&r.at, dir.path(), &files(r, dir.path()));
+    let (name, all) = (fresh("gil"), Paging::default());
+    let unrated = async || b.unrated(Paging::default()).await.unwrap().items;
+    let rules = b.rules().await.unwrap();
+    assert_eq!(rules.ratings.first().map(|r| r.rating), Some(2));
+    let highest = rules.ratings.last().unwrap().rating;
+    let one = rules.libraries.iter().find(|l| l.name == "One");
+    let one = one.unwrap().id.unwrap();
+    let Some(series) = b
+        .series(&device(&name, true), in_library(one))
+        .await
+        .unwrap()
+        .items
+        .pop()
+    else {
+        assert_eq!(b.unrated(all).await.unwrap().items, []);
+        return;
+    };
+    let sees = async || {
+        let page = b.series(&caller(&name), in_library(one)).await.unwrap();
+        page.items.iter().any(|s| s.id == series.id)
+    };
+    let rate = async |rating| {
+        let series = series.id;
+        b.rate(RateArgs { series, rating }).await
+    };
+    rate(highest).await.unwrap();
+    assert!(!unrated().await.iter().any(|s| s.id == series.id));
+    assert!(!sees().await, "rated for grown-ups");
+    rate(2).await.unwrap();
+    assert!(sees().await, "rated for children");
+    let gone = RateArgs {
+        series: i64::from(i32::MAX),
+        rating: 2,
+    };
+    assert_eq!(b.rate(gone).await.unwrap_err().code, Code::NotFound);
+}
+
+fn in_library(id: i64) -> SeriesArgs {
+    SeriesArgs {
+        library: Some(id),
+        collection: None,
+        page: None,
+        per_page: None,
+    }
 }
 
 /// The bridge makes itself an admin, and goes on with the same one wherever

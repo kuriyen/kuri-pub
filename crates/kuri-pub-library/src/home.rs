@@ -10,13 +10,14 @@ use std::time::Duration;
 use kuri_link::{AppError, Caller};
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::library::{
-    AgeRating, Checked, LibraryRule, Need, Needed, Readers, Rules, SetRulesArgs,
+    AgeRating, Checked, LibraryRule, Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage,
+    SetRulesArgs,
 };
 use kuri_pub::{Code, Fault};
 
 use crate::admin::{NoAdmin, REFUSED, UNKNOWN};
 use crate::kavita::{self, Session, Shelf};
-use crate::service::{Bridge, failed, storage};
+use crate::service::{Bridge, Statement, failed, storage};
 
 /// How long [`Bridge::check`] waits for Kavita: whoever asks waits as well.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -190,6 +191,33 @@ impl Bridge {
             self.people.rules_changed();
         }
         Ok(())
+    }
+
+    /// One page of the series no one has rated, whoever may read them.
+    pub async fn unrated(&self, args: Paging) -> Result<SeriesPage, Fault> {
+        let admin = self.people.admin.session().await?;
+        let of = vec![Statement::unrated()];
+        self.series_page(&admin, "Series/all-v2", of, args.page, args.per_page)
+            .await
+            .map_err(|e| match e.code {
+                // Whose key it is, the page does not know.
+                Code::NoPerson => NoAdmin::Refused.into(),
+                _ => e,
+            })
+    }
+
+    /// Gives a series an age rating.
+    pub async fn rate(&self, args: RateArgs) -> Result<(), Fault> {
+        let _deciding = self.deciding.lock().await;
+        let admin = self.people.admin.session().await?;
+        is_rating(&self.age_ratings(&admin).await?, args.rating)?;
+        self.kavita
+            .rate(&admin, args.series, args.rating)
+            .await
+            .map_err(|e| match e {
+                kavita::Error::NotFound => Fault::new(Code::NotFound, "no such series here"),
+                e => as_admin(e),
+            })
     }
 
     /// Finds the admin to act as, and makes them if Kavita has none, however

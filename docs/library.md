@@ -211,6 +211,17 @@ reads, and Kavita's own age limit as well, so two gates keep them, not one.
 So a home may give minors every library and rate what is meant for them, or
 keep children's books in a library of their own. No file moves for the first.
 
+Kavita reads an age rating from the files where they carry one. `unrated`
+lists the series that have none, and `rate` gives one, in Kavita, locked, so
+that it stays whatever the files say later.
+
+> **"Rating Pending" is no rating, and Kavita shows it to minors.** A file
+> may say of itself that its rating is pending. Kavita 0.9.1.4 counts that as
+> a rating, lower than every other, and so shows such a series to a minor
+> whatever their limit, also when series with no rating are hidden from
+> them. `unrated` lists these as well: rate them first in a library that
+> everyone reads.
+
 While Kavita has no library of a name someone is to read, their user is
 neither made nor changed, and they are refused: nobody is ever given less than
 the rules say without being told. The bridge names it in its log when it

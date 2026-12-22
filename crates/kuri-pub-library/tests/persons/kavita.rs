@@ -67,6 +67,17 @@ pub struct Shelf {
     pub scanned: bool,
 }
 
+/// A series.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Series {
+    pub id: i64,
+    pub name: String,
+    pub library: i64,
+    pub rating: i64,
+    /// Whether the rating stays when the files are read again.
+    pub locked: bool,
+}
+
 /// Holds the answer to one request back: it was dealt with, and whoever asked
 /// does not hear of it yet.
 #[derive(Default)]
@@ -92,8 +103,13 @@ pub type Once = Box<dyn FnOnce() + Send>;
 pub struct Fake {
     pub admin: Option<Admin>,
     pub libraries: Vec<Shelf>,
+    pub series: Vec<Series>,
+    /// Whether it takes an age rating and does not keep it.
+    pub drop_rating: bool,
     /// The next request at this path is held back.
     pub hold: Option<(&'static str, Arc<Hold>)>,
+    /// The `Pagination` header of the answer it is giving.
+    pages: Option<String>,
     pub users: BTreeMap<String, User>,
     /// Every request: `who method path`.
     pub seen: Vec<String>,
@@ -197,20 +213,22 @@ pub async fn answers(listener: TcpListener, fake: Shared) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             let path = target.split('?').next().unwrap_or("");
-            let (status, bytes, hold) = {
+            let (status, bytes, pages, hold) = {
                 let mut fake = fake.lock().unwrap();
                 let auth = headers.get("authorization");
                 let (status, bytes) = answer(&mut fake, method, target, auth, &body);
                 let hold = fake.hold.take_if(|(at, _)| *at == path);
-                (status, bytes, hold)
+                (status, bytes, fake.pages.take(), hold)
             };
             if let Some((_, hold)) = hold {
                 hold.reached.notify_one();
                 hold.go_on.notified().await;
             }
+            let pages = pages.map(|p| format!("Pagination: {p}\r\n"));
             let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{}\
                      Content-Length: {}\r\nConnection: close\r\n\r\n",
+                pages.unwrap_or_default(),
                 bytes.len()
             );
             let _ = write.write_all(head.as_bytes()).await;
@@ -355,6 +373,70 @@ fn answer(
             { "value": 2, "title": "Early Childhood" },
             { "value": 14, "title": "X18+" },
         ])),
+        ("POST", "/api/Series/all-v2") if who == "admin" => {
+            // The one filter an owner's page asks for: their age rating is
+            // one of these.
+            let [statement] = json["statements"].as_array().unwrap().as_slice() else {
+                return bad;
+            };
+            assert_eq!(
+                (&statement["field"], &statement["comparison"]),
+                (&4.into(), &5.into())
+            );
+            let wanted: Vec<i64> = (statement["value"].as_str().unwrap().split(','))
+                .map(|rating| rating.parse().unwrap())
+                .collect();
+            let of = |key: &str| q[key].parse::<usize>().unwrap();
+            let (page, size) = (of("PageNumber"), of("PageSize"));
+            let found: Vec<_> = (fake.series.iter())
+                .filter(|series| wanted.contains(&series.rating))
+                .map(|series| {
+                    serde_json::json!({
+                        "id": series.id, "name": series.name, "pages": 10, "pagesRead": 0,
+                        "libraryId": series.library, "format": 1,
+                    })
+                })
+                .collect();
+            let pages = found.len().div_ceil(size);
+            fake.pages = Some(
+                serde_json::json!({
+                    "currentPage": page, "itemsPerPage": size,
+                    "totalItems": found.len(), "totalPages": pages,
+                })
+                .to_string(),
+            );
+            ok(found
+                .into_iter()
+                .skip((page - 1) * size)
+                .take(size)
+                .collect())
+        }
+        ("GET", "/api/Series/metadata") if who == "admin" => {
+            let id = q.get("seriesId").and_then(|id| id.parse().ok());
+            match fake.series.iter().find(|series| Some(series.id) == id) {
+                Some(series) => ok(serde_json::json!({
+                    "seriesId": series.id, "summary": "of its own", "ageRating": series.rating,
+                    "ageRatingLocked": series.locked,
+                })),
+                None => ("204 No Content", Vec::new()),
+            }
+        }
+        ("POST", "/api/Series/metadata") if who == "admin" => {
+            let said = &json["seriesMetadata"];
+            // Kavita sets everything said here, and refuses what is not whole.
+            if said["summary"] != "of its own" {
+                return bad;
+            }
+            let id = said["seriesId"].as_i64();
+            let Some(series) = fake.series.iter_mut().find(|s| Some(s.id) == id) else {
+                return bad;
+            };
+            if !fake.drop_rating {
+                series.rating = said["ageRating"].as_i64().unwrap();
+                series.locked = said["ageRatingLocked"] == true;
+            }
+            ("200 OK", Vec::new())
+        }
         ("GET", "/api/Users") if who == "admin" => {
             if fake.no_list {
                 return ("500 Internal Server Error", b"\"no\"".to_vec());
