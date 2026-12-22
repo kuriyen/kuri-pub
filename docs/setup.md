@@ -657,11 +657,70 @@ for an owner who has lost every device.
   - `household.write {after, change}` answers `{number}`. After a number
     that is no longer the newest it refuses with `moved`, unless the same
     change is what was written there.
+
+  It does not take an agent's ticket yet, with the role `agent` and the
+  agent's name: it keeps agents by changes of their own. Until the two agree
+  on one way, setup can pair no agent in a home with kuri-dot itself.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Until a service has it, a change that takes it
   from someone waits for that service, though their devices have lost it.
 - **The gateway** must let setup say what a device may use before it is
   given the household again, and pair agents: Kuri Link 0.8.0 or later.
+
+### Trying a home
+
+`examples/dot.rs` of the crate stands in for kuri-dot's log, to try a home on
+one machine, "Ask for a change" included. It forgets the household when it
+stops, and the home with it: begin again with an empty `D`. It has no chat.
+
+From this repository, with Kuri Link's `kuri-link-gateway` installed, each of
+the three programs that stay in a terminal of its own:
+
+```sh
+cargo build -p kuri-pub-setup --bins --examples
+export D=$HOME/try-a-home
+mkdir -m 700 "$D" "$D/dot"
+
+# The gateway, with the home's relay.
+kuri-link-gateway --dir "$D/gateway" --serve-relay 127.0.0.1:3340 --relay http://localhost:3340
+
+# The household's log.
+kuri-link-gateway --dir "$D/gateway" pair back-end > "$D/dot/gateway.ticket"
+target/debug/examples/dot "$D/dot"
+
+# Setup.
+cat > "$D/setup.toml" <<'END'
+state = "setup"
+gateway = "gateway"
+apps = ["app/kuri-pub"]
+
+[pages]
+setup = ["http://setup.localhost:8093"]
+page = ["http://pub.localhost:8091"]
+preview = ["http://preview.localhost:8092"]
+END
+target/debug/kuri-pub-setup "$D/setup.toml"
+```
+
+Then the household: what the home runs, its first owner, and the browser they
+set the rest up from. `pair` answers with a link, good once and for ten
+minutes, that opens the setup page.
+
+```sh
+ask() { target/debug/kuri-pub-setup "$D/setup.toml" "$@"; }
+for s in pub builder previewer tinker; do ask add_service "{\"service\": \"$s\"}"; done
+ask add_person '{"person": "ana", "minor": false, "owner": true}'
+ask pair '{"person": "ana", "role": "setup"}'
+ask household
+```
+
+Setup says who may use what of a service, and does not start it yet: the
+README says how each is run and paired. The bridge's own configuration names
+no person (`tinker.md`, "Running it"): each owner links their assistant on
+the setup page. Nor does setup serve the pages: they are built from the Kuri
+app, and a web server has them at the addresses under `[pages]`. The first
+one under `preview` is where a ticket to look is good, so it is the
+previewer's own `url`.
 
 ## Adding a service
 

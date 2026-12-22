@@ -192,6 +192,9 @@ kuri-pub-setup setup.toml add_person '{"person": "ana", "minor": false, "owner":
 kuri-pub-setup setup.toml pair '{"person": "ana", "role": "app"}'
 ```
 
+[Trying a home](docs/setup.md#trying-a-home) brings one up on one machine,
+with a stand-in for that log.
+
 ## Running a follower (proposed)
 
 ```text
