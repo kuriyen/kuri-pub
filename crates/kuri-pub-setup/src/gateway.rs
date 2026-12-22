@@ -46,6 +46,8 @@ pub enum ControlError {
     Refused(String),
     /// Its answer is not one this setup reads: another version's, say.
     Unreadable(String),
+    /// It was not asked, since this cannot be one word of a [`Command`].
+    NotAWord(String),
 }
 
 impl fmt::Display for ControlError {
@@ -56,16 +58,82 @@ impl fmt::Display for ControlError {
             ControlError::Unreadable(what) => {
                 write!(f, "the gateway's answer does not read: {what:?}")
             }
+            ControlError::NotAWord(what) => {
+                write!(f, "the gateway was not asked: {what:?} is not one word")
+            }
         }
     }
 }
 
 impl std::error::Error for ControlError {}
 
+/// A command for the gateway: one line, which it takes apart at its blanks.
+///
+/// What a command is about comes from elsewhere: a name from the household or
+/// from setup's own file, a key, an app, an address. Each goes in as one word
+/// or the command is not made; none is changed to fit. With a blank in it, a
+/// name would say more than a name, such as what a device may use. The
+/// gateway reads one line, so the end of one would leave out whoever comes
+/// after it. With an `=` it would say what someone is, and with a hyphen
+/// first it could be read as an option. The gateway cannot tell any of these
+/// from what setup means, and nothing else makes a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command(String);
+
+impl Command {
+    /// The command that begins with `words`, which are the program's own.
+    pub fn new(words: &'static str) -> Command {
+        Command(words.to_owned())
+    }
+
+    /// The same with `word` after it.
+    pub fn word(mut self, word: &str) -> Result<Command, ControlError> {
+        let fits = !word.is_empty()
+            && !word.starts_with('-')
+            && word.bytes().all(|b| b.is_ascii_graphic() && b != b'=');
+        if !fits {
+            return Err(ControlError::NotAWord(word.to_owned()));
+        }
+        self.0.push(' ');
+        self.0.push_str(word);
+        Ok(self)
+    }
+
+    /// The same with an option, such as `--person`, that says `word`.
+    pub fn option(mut self, option: &'static str, word: &str) -> Result<Command, ControlError> {
+        self.0.push(' ');
+        self.0.push_str(option);
+        self.word(word)
+    }
+
+    /// The same with what a device may use. Everything is said as nothing:
+    /// setup never works it out ([`grants`]).
+    pub fn allowing(mut self, scope: &Scope) -> Result<Command, ControlError> {
+        let mut rules = scope.rules().peekable();
+        if rules.peek().is_none() {
+            self.0.push_str(" --nothing");
+        }
+        rules.try_fold(self, |command, rule| command.option("--app", rule))
+    }
+
+    /// The same with `name=what`.
+    fn entry(self, name: &str, what: &'static str) -> Result<Command, ControlError> {
+        let mut command = self.word(name)?;
+        command.0.push('=');
+        command.0.push_str(what);
+        Ok(command)
+    }
+
+    /// The line, without its end.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The gateway's control commands.
 pub trait Control {
-    /// The gateway's answer to one command line.
-    fn ask(&self, line: &str) -> impl Future<Output = Result<String, ControlError>> + Send;
+    /// The gateway's answer to one command.
+    fn ask(&self, command: &Command) -> impl Future<Output = Result<String, ControlError>> + Send;
 }
 
 /// The control socket of a gateway on this machine.
@@ -83,7 +151,8 @@ impl Socket {
 }
 
 impl Control for Socket {
-    async fn ask(&self, line: &str) -> Result<String, ControlError> {
+    async fn ask(&self, command: &Command) -> Result<String, ControlError> {
+        let line = command.as_str();
         let exchange = async {
             let mut stream = UnixStream::connect(&self.0).await?;
             stream.write_all(format!("{line}\n").as_bytes()).await?;
@@ -122,7 +191,7 @@ pub enum Stands {
 
 /// Where the copy of the household stands.
 pub async fn stands(gateway: &impl Control) -> Result<Stands, ControlError> {
-    let answer = gateway.ask("household").await?;
+    let answer = gateway.ask(&Command::new("household")).await?;
     let line = answer.lines().next().unwrap_or_default();
     if line.starts_with("household by hand (") {
         return Ok(Stands::ByHand);
@@ -151,22 +220,15 @@ pub async fn issue(
     device: &Device,
     origin: &str,
 ) -> Result<Ticket, ControlError> {
-    let (person, role) = (&device.person, device.role);
-    // Each is one word of a command. With a space in it, it would say more,
-    // such as what the device may use.
-    let words = [person.as_str(), origin].into_iter();
-    let words = words.chain(device.agent.as_deref());
-    if let Some(word) = words.into_iter().find(|w| w.contains(char::is_whitespace)) {
-        return Err(ControlError::Refused(format!("{word:?} is not one word")));
-    }
-    let what = match (role, &device.agent) {
-        (_, Some(name)) => format!("agent {name}"),
-        (Role::App, None) => "phone --role app".to_owned(),
-        (_, None) => format!("browser --role {role} --origin {origin}"),
+    let pair = match (device.role, &device.agent) {
+        (_, Some(name)) => Command::new("pair agent").word(name)?,
+        (Role::App, None) => Command::new("pair phone --role app"),
+        (role, None) => Command::new("pair browser")
+            .option("--role", role.as_str())?
+            .option("--origin", origin)?,
     };
-    let answer = gateway
-        .ask(&format!("pair {what} --person {person} --nothing"))
-        .await?;
+    let pair = pair.option("--person", &device.person)?;
+    let answer = gateway.ask(&pair.allowing(&Scope::none())?).await?;
     // What it answered is a secret, and is not in the error.
     let unreadable = |e: kuri_link::TicketError| ControlError::Unreadable(e.to_string());
     answer.trim().parse().map_err(unreadable)
@@ -174,7 +236,7 @@ pub async fn issue(
 
 /// Where the ticket named `ticket` stands.
 pub async fn ticket(gateway: &impl Control, ticket: &str) -> Result<TicketState, ControlError> {
-    let answer = gateway.ask(&format!("ticket {ticket}")).await?;
+    let answer = gateway.ask(&Command::new("ticket").word(ticket)?).await?;
     let state = match answer.trim_end().split_once(' ') {
         Some(("redeemed", key)) => key.parse().ok().map(TicketState::Redeemed),
         Some(_) => None,
@@ -190,7 +252,7 @@ pub async fn ticket(gateway: &impl Control, ticket: &str) -> Result<TicketState,
 
 /// Withdraws the ticket named `ticket`; whether it could still be redeemed.
 pub async fn withdraw(gateway: &impl Control, ticket: &str) -> Result<bool, ControlError> {
-    match gateway.ask(&format!("withdraw {ticket}")).await {
+    match gateway.ask(&Command::new("withdraw").word(ticket)?).await {
         Ok(_) => Ok(true),
         Err(ControlError::Refused(why)) if why.starts_with(NO_TICKET) => Ok(false),
         Err(e) => Err(e),
@@ -205,7 +267,7 @@ pub struct Phones(BTreeMap<String, String>);
 impl Phones {
     /// What the gateway has paired now.
     pub async fn of(gateway: &impl Control) -> Result<Phones, ControlError> {
-        let answer = gateway.ask("status").await?;
+        let answer = gateway.ask(&Command::new("status")).await?;
         Phones::read(&answer).ok_or_else(|| {
             let line = answer.lines().find(|line| line.starts_with("phones ("));
             ControlError::Unreadable(line.unwrap_or("no phones listed").to_owned())
@@ -332,6 +394,10 @@ impl AtGateway {
         services: &Services,
         forgets: &Forgets,
     ) -> Result<BTreeSet<String>, ControlError> {
+        // Made before anything is said, so that a household that cannot be
+        // said changes nothing.
+        let set = Command::new("household set").word(&number.to_string())?;
+        let set = members(home).try_fold(set, |set, (name, what)| set.entry(name, what))?;
         for ticket in self.withdraw.clone() {
             let_go(gateway, &ticket, home).await?;
             self.withdraw.remove(&ticket);
@@ -351,20 +417,16 @@ impl AtGateway {
             }
         }
         let astray = scopes(gateway, home, services, forgets).await?;
-        let mut line = format!("household set {number}");
-        for word in words(home) {
-            line.push(' ');
-            line.push_str(&word);
-        }
-        gateway.ask(&line).await?;
+        gateway.ask(&set).await?;
         self.number = number;
         self.again = None;
         Ok(astray)
     }
 }
 
-/// The household as the gateway's `household set` takes it.
-fn words(home: &Home) -> impl Iterator<Item = String> {
+/// Everyone who is or was in the household, and what the gateway's `household
+/// set` is to say each is.
+fn members(home: &Home) -> impl Iterator<Item = (&str, &'static str)> {
     let persons = home.persons.iter().map(|(name, resident)| {
         let what = match (resident.owner, resident.minor) {
             (true, false) => "owner",
@@ -373,9 +435,9 @@ fn words(home: &Home) -> impl Iterator<Item = String> {
             // they would be the narrower of the two.
             (_, true) => "minor",
         };
-        format!("{name}={what}")
+        (name.as_str(), what)
     });
-    persons.chain(home.removed.iter().map(|name| format!("{name}=removed")))
+    persons.chain(home.removed.iter().map(|name| (name.as_str(), "removed")))
 }
 
 /// Gives each device of `home` what it may use, and says which of them the
@@ -419,7 +481,8 @@ async fn scopes(
 
 /// Lets the device with the key `key` use `scope`; whether it is paired.
 async fn give(gateway: &impl Control, key: &str, scope: &Scope) -> Result<bool, ControlError> {
-    match gateway.ask(&format!("scope {key}{}", flags(scope))).await {
+    let scope = Command::new("scope").word(key)?.allowing(scope)?;
+    match gateway.ask(&scope).await {
         Ok(_) => Ok(true),
         Err(ControlError::Refused(why)) if why.starts_with(NOT_A_PHONE) => Ok(false),
         Err(e) => Err(e),
@@ -443,7 +506,7 @@ const NO_TICKET: &str = "no ticket named";
 
 /// Unpairs `device`. One not paired is unpaired already.
 async fn unpair(gateway: &impl Control, device: &str) -> Result<(), ControlError> {
-    match gateway.ask(&format!("unpair {device}")).await {
+    match gateway.ask(&Command::new("unpair").word(device)?).await {
         Err(ControlError::Refused(why)) if why.starts_with(NOT_PAIRED) => Ok(()),
         other => other.map(drop),
     }
@@ -476,17 +539,6 @@ async fn redeemed(gateway: &impl Control, home: &Home) -> Result<BTreeSet<String
         }
     }
     Ok(keys)
-}
-
-/// `scope` as the gateway's commands take it, with a space before each word.
-/// Everything is said as nothing: setup never works it out ([`grants`]).
-pub(crate) fn flags(scope: &Scope) -> String {
-    let rules: String = scope.rules().map(|rule| format!(" --app {rule}")).collect();
-    if rules.is_empty() {
-        " --nothing".into()
-    } else {
-        rules
-    }
 }
 
 #[cfg(test)]
@@ -566,7 +618,8 @@ mod tests {
     }
 
     impl Control for Told {
-        async fn ask(&self, line: &str) -> Result<String, ControlError> {
+        async fn ask(&self, command: &Command) -> Result<String, ControlError> {
+            let line = command.as_str();
             self.lines.lock().unwrap().push(line.to_owned());
             let answer = (self.answers.iter()).find(|(start, _)| line.starts_with(start));
             match answer {
@@ -916,23 +969,96 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_ticket_is_asked_for_in_single_words() {
-        let told = Told::default();
-        let more = "ana --all-apps";
-        for (person, agent, origin) in [
-            (more, None, ""),
-            ("ana", Some(more), ""),
-            ("ana", None, "https://setup.example --all-apps"),
-        ] {
-            let mut device = phone(person);
-            if let Some(name) = agent {
-                (device.role, device.agent) = (Role::Agent, Some(name.to_owned()));
-            }
-            let asked = issue(&told, &device, origin).await;
-            assert!(matches!(asked, Err(ControlError::Refused(_))));
+    /// What a name, a key, an app or an address must not be, each with what
+    /// it would be taken for.
+    const NOT_WORDS: [&str; 7] = [
+        // One that says more.
+        "bo --all-apps",
+        // The end of the line.
+        "bo\ncy",
+        "bo\r",
+        // Another's entry, or one's own.
+        "bo=owner",
+        // An option.
+        "--all-apps",
+        // Nothing, so that what follows is taken for it.
+        "",
+        "\u{a0}",
+    ];
+
+    fn not_a_word<T: fmt::Debug>(answer: Result<T, ControlError>, word: &str) {
+        match answer {
+            Err(ControlError::NotAWord(what)) => assert_eq!(what, word),
+            other => panic!("{word:?}: {other:?}"),
         }
-        assert!(told.lines().is_empty(), "{:?}", told.lines());
+    }
+
+    #[tokio::test]
+    async fn what_is_not_one_word_is_in_no_command() {
+        let (a, ..) = keys();
+        for bad in NOT_WORDS {
+            let told = Told::home();
+            not_a_word(ticket(&told, bad).await, bad);
+            not_a_word(withdraw(&told, bad).await, bad);
+            not_a_word(unpair(&told, bad).await, bad);
+            not_a_word(give(&told, bad, &Scope::none()).await, bad);
+            not_a_word(nothing(&told, bad).await, bad);
+
+            let origin = "https://setup.example";
+            let agent = |person: &str, name: &str| Device {
+                role: Role::Agent,
+                agent: Some(name.to_owned()),
+                ..phone(person)
+            };
+            let page = |person: &str| Device {
+                role: Role::Setup,
+                ..phone(person)
+            };
+            for device in [phone(bad), page(bad), agent(bad, "helper")] {
+                not_a_word(issue(&told, &device, origin).await, bad);
+            }
+            not_a_word(issue(&told, &agent("ana", bad), "").await, bad);
+            not_a_word(issue(&told, &page("ana"), bad).await, bad);
+
+            // Of what a device may use. Kuri Link lets no rule have a blank.
+            if let Ok(scope) = Scope::only([bad]) {
+                not_a_word(give(&told, &a, &scope).await, bad);
+            }
+            assert_eq!(told.lines.lock().unwrap().as_slice(), [""; 0]);
+        }
+    }
+
+    /// Nor is anything said of a household with such a name in it, wherever
+    /// it came from: what the others have stays as it was.
+    #[tokio::test]
+    async fn a_household_with_no_name_for_someone_is_not_said() {
+        for bad in NOT_WORDS {
+            let mut one = home();
+            one.persons.insert(bad.into(), Resident::default());
+            let mut other = home();
+            other.removed.insert(bad.into());
+            for home in [one, other] {
+                let told = Told::home();
+                let mut at = AtGateway::default();
+                let brought = at
+                    .bring(&told, 1, &home, &services(), &Forgets::default())
+                    .await;
+                not_a_word(brought, bad);
+                assert_eq!(told.lines.lock().unwrap().as_slice(), [""; 0]);
+                assert_eq!(at.number(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_is_one_line() {
+        let scope = Scope::only(["pub/get", "pub-build:app:page/base"]).unwrap();
+        let scope = Command::new("scope").word("k").unwrap().allowing(&scope);
+        let line = "scope k --app pub-build:app:page/base --app pub/get";
+        assert_eq!(scope.unwrap().as_str(), line);
+        let at = "https://[::1]:8093";
+        let pair = Command::new("pair browser").option("--origin", at).unwrap();
+        assert_eq!(pair.as_str(), "pair browser --origin https://[::1]:8093");
     }
 
     #[test]
@@ -981,7 +1107,8 @@ mod tests {
                 stream.write_all(says.as_bytes()).await.unwrap();
                 asked
             };
-            let (answer, asked) = tokio::join!(gateway.ask("household"), answer);
+            let household = Command::new("household");
+            let (answer, asked) = tokio::join!(gateway.ask(&household), answer);
             assert_eq!(asked, "household\n");
             assert_eq!(answer.is_ok(), answers, "{answer:?}");
         }

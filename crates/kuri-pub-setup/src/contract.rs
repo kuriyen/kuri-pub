@@ -121,7 +121,8 @@ pub struct NoArgs {}
 /// Arguments of [`ADD_PERSON`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddPersonArgs {
-    /// Their name: 1 to 64 of `a-z`, `0-9` and `-`, never given before.
+    /// Their name: 1 to 64 of `a-z`, `0-9` and `-`, the first no `-`, never
+    /// given before.
     pub person: String,
     /// Whether they are under age. A person is, until an owner says
     /// otherwise.

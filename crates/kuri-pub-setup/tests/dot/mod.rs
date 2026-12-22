@@ -4,6 +4,7 @@
 // Each test uses a part of it.
 #![allow(dead_code)]
 
+use kuri_link::Person;
 use kuri_pub::Fault;
 use kuri_pub_setup::household::{Change, Home};
 use kuri_pub_setup::log::{Entry, MOVED, Page};
@@ -108,6 +109,8 @@ fn refuse(home: &Home, change: &Change) -> Result<(), (&'static str, String)> {
             minor,
             owner,
         } => {
+            // Its names are Kuri Link's, which may begin with a hyphen.
+            Person::new(person.as_str()).map_err(|e| ("bad_name", e.to_string()))?;
             if home.persons.contains_key(person) || home.removed.contains(person) {
                 return refused("name_used", format!("{person} was given already"));
             }

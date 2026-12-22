@@ -16,7 +16,7 @@ mod programs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{self, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use kuri_link::{
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub_setup::contract::{self, Apps, Household, Issued, Made};
-use kuri_pub_setup::gateway::{Control, Socket};
+use kuri_pub_setup::gateway::{Command, Control, Socket};
 use kuri_pub_setup::household::Role;
 use kuri_pub_setup::log::{ReadArgs, WriteArgs, Written};
 use serde::de::DeserializeOwned;
@@ -123,7 +123,7 @@ impl Service for Stand {
 /// A node that serves `app` behind the gateway.
 async fn behind(gateway: &Socket, app: &str, service: impl Service) -> Node {
     let ticket: Ticket = gateway
-        .ask("pair back-end")
+        .ask(&Command::new("pair back-end"))
         .await
         .unwrap()
         .trim()
@@ -286,7 +286,7 @@ async fn soon(what: &str, holds: impl AsyncFn() -> bool) {
 /// Waits until every app, the log among them, is behind the gateway.
 async fn all_behind(gateway: &Socket) {
     soon("everything is behind the gateway", async || {
-        let status = gateway.ask("status").await.unwrap();
+        let status = gateway.ask(&Command::new("status")).await.unwrap();
         let mut apps = apps().into_keys().chain(["dot"]);
         apps.all(|app| status.contains(&format!("  {app} served by ")))
     })
@@ -307,14 +307,14 @@ impl Setup {
             .append(true)
             .open(&self.said)
             .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"));
+        let mut command = process::Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"));
         command.arg(&self.config).stdin(Stdio::null()).stderr(said);
         self.program = Some(Program::start(&mut command));
     }
 
     /// Asks it from the machine it runs on.
     fn ask<R: DeserializeOwned>(&self, method: &str, args: serde_json::Value) -> Result<R, String> {
-        let answer = Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"))
+        let answer = process::Command::new(env!("CARGO_BIN_EXE_kuri-pub-setup"))
             .arg(&self.config)
             .args([method, &args.to_string()])
             .output()
@@ -459,7 +459,7 @@ async fn a_household() {
     drop(gateway.take());
     gateway = Some(programs::gateway(&dir));
     soon("the gateway has the household again", async || {
-        let household = control.ask("household").await;
+        let household = control.ask(&Command::new("household")).await;
         household.is_ok_and(|household| !household.contains("held"))
     })
     .await;
@@ -540,7 +540,8 @@ async fn a_household() {
 
     // Bo's phone reaches no owner's method of setup's. Were it let to one by
     // hand, setup would refuse it.
-    let scope = format!("scope {} --app {}", bo.key(), contract::APP);
+    let scope = Command::new("scope").word(&bo.key()).unwrap();
+    let scope = scope.option("--app", contract::APP).unwrap();
     control.ask(&scope).await.unwrap();
     let asked = bo.asks::<Household>(contract::HOUSEHOLD, json!({}));
     let refused = asked.await.unwrap_err();
@@ -550,7 +551,7 @@ async fn a_household() {
     // nothing.
     ana.make(contract::REMOVE_PERSON, json!({"person": "bo"}))
         .await;
-    let status = control.ask("status").await.unwrap();
+    let status = control.ask(&Command::new("status")).await.unwrap();
     let theirs = [&bo, &agent, &preview];
     assert!(theirs.iter().all(|device| !status.contains(&device.key())));
     assert!(!drive.knows("bo"));

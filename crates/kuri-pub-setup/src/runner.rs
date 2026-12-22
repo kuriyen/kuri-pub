@@ -661,6 +661,9 @@ where
     }
 
     async fn change(&mut self, by: Option<&str>, change: Change) -> Result<u64, Fault> {
+        change
+            .names()
+            .map_err(|e| Fault::new(Code::BadName, e.to_string()))?;
         match &change {
             Change::AddService { service } if !self.catalog.knows(service) => {
                 return Err(Fault::new(

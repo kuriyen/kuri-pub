@@ -26,7 +26,7 @@ use tokio::time::Instant;
 use crate::catalog::Catalog;
 use crate::contract;
 use crate::forgets::Forget;
-use crate::gateway::{Control, Socket, flags};
+use crate::gateway::{Command, Control, Socket};
 use crate::household::Change;
 use crate::log::{self, Log, LogError, Page, ReadArgs, WriteArgs, Written};
 use crate::runner::Forgetful;
@@ -130,9 +130,11 @@ impl Services {
         if let Some((gateway, _)) = &*paired {
             return Ok(gateway.clone());
         }
-        let scope = flags(&self.inner.catalog.for_setup());
-        let line = format!("pair service {}{scope}", access::SETUP);
-        let ticket = ticket(&self.inner.gateway, &line).await?;
+        let scope = self.inner.catalog.for_setup();
+        let pair = Command::new("pair service").word(access::SETUP);
+        let pair = pair.and_then(|pair| pair.allowing(&scope));
+        let pair = pair.map_err(|e| e.to_string())?;
+        let ticket = ticket(&self.inner.gateway, &pair).await?;
         let gateway = tokio::time::timeout(PAIR_WAIT, self.inner.node.pair(&ticket))
             .await
             .map_err(|_| "the gateway did not pair setup in time".to_owned())?
@@ -190,9 +192,9 @@ impl Services {
     }
 }
 
-/// The ticket the gateway answers `line` with.
-async fn ticket(gateway: &Socket, line: &str) -> Result<Ticket, String> {
-    let answer = gateway.ask(line).await.map_err(|e| e.to_string())?;
+/// The ticket the gateway answers `pair` with.
+async fn ticket(gateway: &Socket, pair: &Command) -> Result<Ticket, String> {
+    let answer = gateway.ask(pair).await.map_err(|e| e.to_string())?;
     // What it answered is a secret, and is not in the error.
     let ticket: Result<Ticket, _> = answer.trim().parse();
     ticket.map_err(|e| format!("the gateway answered with no ticket: {e}"))
@@ -257,7 +259,7 @@ pub async fn serve(key: NodeKey, gateway: Socket, setup: Setup) {
 
 /// Serves until the gateway has been out of reach for too long.
 async fn served(key: &NodeKey, gateway: &Socket, setup: &Setup) -> Result<(), String> {
-    let ticket = ticket(gateway, "pair back-end").await?;
+    let ticket = ticket(gateway, &Command::new("pair back-end")).await?;
     let node = Node::builder()
         .secret_key(key.clone())
         .relays(Relays::None)

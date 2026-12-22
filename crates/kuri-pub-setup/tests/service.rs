@@ -15,7 +15,7 @@ use kuri_pub::Fault;
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::contract::{self, Household, Issued, Made, Pages};
 use kuri_pub_setup::forgets::Forget;
-use kuri_pub_setup::gateway::{Control, ControlError};
+use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::household::Change;
 use kuri_pub_setup::log::{Log, LogError, Page};
 use kuri_pub_setup::runner::{Forgetful, Runner};
@@ -92,7 +92,8 @@ impl Log for World {
 }
 
 impl Control for World {
-    async fn ask(&self, line: &str) -> Result<String, ControlError> {
+    async fn ask(&self, command: &Command) -> Result<String, ControlError> {
+        let line = command.as_str();
         let mut world = self.lock();
         world.asked.push(line.to_owned());
         world.gateway.answer(line).map_err(ControlError::Refused)
@@ -797,7 +798,26 @@ async fn what_is_no_name_is_refused_before_the_gateway_is_asked() {
     );
     let key = json!({"device": "not a key"});
     assert_eq!(home.refused(contract::UNPAIR, key).await, "bad_name");
+    // The first is a name to the log. It is not written there, since setup
+    // could not take it in again.
+    let newest = home.newest();
+    for person in [
+        "--all-apps",
+        "bo --all-apps",
+        "bo=owner",
+        "bo\ncy",
+        "Bo",
+        "",
+    ] {
+        let named = json!({"person": person});
+        for method in [contract::ADD_PERSON, contract::REMOVE_PERSON] {
+            let code = home.refused(method, named.clone()).await;
+            assert_eq!(code, "bad_name", "{method} {person:?}");
+        }
+    }
+    assert_eq!(home.newest(), newest);
     assert!(home.asked("pair ").is_empty());
+    assert_eq!(home.household().await.number, newest);
 }
 
 /// A phone that has just redeemed a ticket and is unpaired before setup

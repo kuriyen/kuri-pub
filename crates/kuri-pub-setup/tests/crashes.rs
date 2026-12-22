@@ -36,7 +36,7 @@ use kuri_pub::Fault;
 use kuri_pub::access::{Method, MethodKind};
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::forgets::{Forget, Forgets};
-use kuri_pub_setup::gateway::{Control, ControlError};
+use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::grants::{self, Served, Services};
 use kuri_pub_setup::household::{Change, Device, Home, Role};
 use kuri_pub_setup::log::{Log, LogError, Page};
@@ -704,8 +704,8 @@ impl Log for Reach {
 }
 
 impl Control for Reach {
-    async fn ask(&self, line: &str) -> Result<String, ControlError> {
-        let line = line.to_owned();
+    async fn ask(&self, command: &Command) -> Result<String, ControlError> {
+        let line = command.as_str().to_owned();
         let what = format!("gateway: {line}");
         let answer = self.wait(Of::Gateway, what, move |w| w.ask(&line)).await;
         match answer {

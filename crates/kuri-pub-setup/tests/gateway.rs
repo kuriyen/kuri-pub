@@ -18,7 +18,7 @@ use kuri_link::{Node, NodeKey, Relays, TicketState};
 use kuri_pub::access;
 use kuri_pub_setup::forgets::Forgets;
 use kuri_pub_setup::gateway::{
-    self, AtGateway, Control, ControlError, Phones, Socket, Stands, issue, stands,
+    self, AtGateway, Command, Control, ControlError, Phones, Socket, Stands, issue, stands,
 };
 use kuri_pub_setup::grants::{Served, Services};
 use kuri_pub_setup::household::{Device, Home, Resident, Role, Ticket};
@@ -88,7 +88,7 @@ impl Setup {
 
     /// What the gateway lets the device with `key` use, in its words.
     async fn may_use(&self, key: &str) -> String {
-        let status = self.socket.ask("status").await.unwrap();
+        let status = self.socket.ask(&Command::new("status")).await.unwrap();
         let line = status.lines().find(|line| line.contains(key));
         let (_, may) = line.expect("paired").split_once(", may use ").unwrap();
         may.to_owned()
@@ -191,7 +191,7 @@ async fn the_gateway_does() {
     assert!(setup.change().await.is_empty(), "it is held as his");
 
     // Unpaired there by hand, it is said not to be held.
-    let unpair = format!("unpair {key}");
+    let unpair = Command::new("unpair").word(&key).unwrap();
     setup.socket.ask(&unpair).await.unwrap();
     assert_eq!(setup.bring().await.unwrap(), [key]);
 
@@ -211,7 +211,7 @@ async fn the_gateway_does() {
     setup.home.devices.clear();
     setup.home.tickets.clear();
     assert!(setup.change().await.is_empty());
-    let status = setup.socket.ask("status").await.unwrap();
+    let status = setup.socket.ask(&Command::new("status")).await.unwrap();
     assert!(status.contains("phones (0)"), "{status}");
     assert_eq!(setup.at.number(), setup.number);
     let again = issue(&setup.socket, &bos, "").await;
@@ -238,9 +238,10 @@ impl Both {
             });
             words.collect::<Vec<String>>().join(" ")
         };
-        let real = Socket::of(&self.dir)
-            .ask(&named(&|n| self.tickets[n].0.id()))
-            .await;
+        // Each is written in this test, if not in one piece.
+        let said = named(&|n| self.tickets[n].0.id());
+        let said = Command::new(String::leak(said));
+        let real = Socket::of(&self.dir).ask(&said).await;
         let real = real.map_err(|e| match e {
             ControlError::Refused(why) => why,
             e => panic!("{line}: {e}"),

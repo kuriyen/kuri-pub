@@ -343,6 +343,13 @@ A name once used is never given again: kuri-dot refuses it, and the
 gateway refuses it as well. So a new person can never inherit what an old
 one left behind.
 
+A name is 1 to 64 of `a-z`, `0-9` and `-`, and does not begin with `-`.
+Setup writes no change that calls anyone or anything otherwise. And every
+name, key, app and address that goes into a command for the gateway has to be
+one word of it, wherever it comes from. One that is not, with a blank, a
+line's end or a `=` in it, or a hyphen first, is refused and never changed to
+fit: the gateway would take it for something else that setup said.
+
 The gateway's claims say all of it, on every request:
 
 ```json

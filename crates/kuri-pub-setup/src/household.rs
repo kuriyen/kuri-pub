@@ -216,26 +216,80 @@ fn unfit<T>(why: impl Into<String>) -> Result<T, Unfit> {
     Err(Unfit(why.into()))
 }
 
-/// Refuses a name that is not one as Kuri Link and kuri-dot take it. Names
-/// are said to the gateway as words of a line, so one with a space in it
-/// would say more than a name.
+/// Refuses a name that is not one as Kuri Link and kuri-dot take it, or that
+/// begins with a hyphen, which they let one do. Names are words of the
+/// gateway's commands, where such a one could be read as an option.
 fn name(text: &str) -> Result<(), Unfit> {
     match Person::new(text) {
-        Ok(_) => Ok(()),
-        Err(_) => unfit(format!("{text:?} is not a name")),
+        Ok(_) if !text.starts_with('-') => Ok(()),
+        _ => unfit(format!(
+            "{text:?} is not a name: 1 to 64 of a-z, 0-9 and -, the first no -"
+        )),
+    }
+}
+
+/// Refuses a key that is not one as the gateway writes it.
+fn key(text: &str) -> Result<(), Unfit> {
+    match text.parse::<PeerId>() {
+        Ok(key) if key.to_string() == text => Ok(()),
+        _ => unfit(format!("{text:?} is not a device's key")),
+    }
+}
+
+/// Refuses what cannot be a ticket's name.
+fn ticket_name(text: &str) -> Result<(), Unfit> {
+    let fits = !text.is_empty() && !text.starts_with('-') && text.bytes().all(in_a_ticket);
+    match fits {
+        true => Ok(()),
+        false => unfit(format!("{text:?} is not a ticket's name")),
+    }
+}
+
+impl Change {
+    /// Refuses a change that calls someone or something what they cannot be
+    /// called, whatever the household is. Setup asks before it writes one:
+    /// what the log has and setup does not take in stops it for good.
+    pub fn names(&self) -> Result<(), Unfit> {
+        match self {
+            Change::AddPerson { person, .. }
+            | Change::RemovePerson { person }
+            | Change::SetMinor { person, .. }
+            | Change::SetOwner { person, .. } => name(person),
+            Change::IssueTicket {
+                ticket,
+                person,
+                agent,
+                ..
+            } => {
+                ticket_name(ticket)?;
+                name(person)?;
+                agent.as_deref().map_or(Ok(()), name)
+            }
+            Change::WithdrawTicket { ticket } => ticket_name(ticket),
+            Change::PairDevice { device, ticket } => {
+                key(device)?;
+                ticket_name(ticket)
+            }
+            Change::RemoveDevice { device } => key(device),
+            Change::AddService { service } | Change::RemoveService { service } => name(service),
+            Change::Grant { person, service } | Change::Revoke { person, service } => {
+                name(person)?;
+                name(service)
+            }
+        }
     }
 }
 
 impl Home {
     /// The household after `change`. Refused, it is left as it was.
     pub fn take(&mut self, change: &Change) -> Result<(), Unfit> {
+        change.names()?;
         match change {
             Change::AddPerson {
                 person,
                 minor,
                 owner,
             } => {
-                name(person)?;
                 if self.persons.contains_key(person) || self.removed.contains(person) {
                     return unfit(format!("{person} was in the household already"));
                 }
@@ -264,16 +318,11 @@ impl Home {
                 expires,
             } => {
                 self.resident(person)?;
-                if ticket.is_empty() || !ticket.bytes().all(in_a_ticket) {
-                    return unfit(format!("{ticket:?} is not a ticket's name"));
-                }
                 if self.tickets.contains_key(ticket) {
                     return unfit(format!("the ticket {ticket} was issued already"));
                 }
-                match agent {
-                    Some(agent) => name(agent)?,
-                    None if *role == Role::Agent => return unfit("an agent has no name"),
-                    None => {}
+                if agent.is_none() && *role == Role::Agent {
+                    return unfit("an agent has no name");
                 }
                 if agent.is_some() && *role != Role::Agent {
                     return unfit(format!("a device paired as {role} names an agent"));
@@ -293,12 +342,6 @@ impl Home {
                 }
             }
             Change::PairDevice { device, ticket } => {
-                if !device
-                    .parse::<PeerId>()
-                    .is_ok_and(|key| key.to_string() == *device)
-                {
-                    return unfit(format!("{device:?} is not a device's key"));
-                }
                 if self.devices.contains_key(device) {
                     return unfit(format!("the device {device} is paired already"));
                 }
@@ -313,7 +356,6 @@ impl Home {
                 }
             }
             Change::AddService { service } => {
-                name(service)?;
                 if !self.services.insert(service.clone()) {
                     return unfit(format!("the home runs {service} already"));
                 }
@@ -577,8 +619,15 @@ mod tests {
                 minor: true,
                 owner: false,
             },
+            Change::AddPerson {
+                person: s("--all-apps"),
+                minor: true,
+                owner: false,
+            },
             Change::AddService { service: s("a b") },
+            Change::AddService { service: s("-a") },
             issue("t4 --all-apps", "bo", Role::App),
+            issue("-t4", "bo", Role::App),
             issue("", "bo", Role::App),
             Change::PairDevice {
                 device: s("k --all-apps"),
