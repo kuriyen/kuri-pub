@@ -672,6 +672,13 @@ M = [
  ("drive: a place's kind is not changed to one no one knows", "places.rs", "                rule.kind = of_a_kind(kind)?;", "                rule.kind = kind;", 10),
  ("drive: who reads a place is checked when it changes", "places.rs", "                rule.read = rules::checked(read, true)?;", "                rule.read = read;", 10),
  ("drive: who changes a place is checked when that changes", "places.rs", "                rule.write = rules::checked(write, false)?;", "                rule.write = write;", 10),
+ ("drive look: what is kept out is not named", "look.rs", "            if around.hides(&found) {\n                continue;\n            }\n", "", 10),
+ ("drive look: all that is wrong is said", "look.rs", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong.push(why);\n", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong = vec![why];\n", 10),
+ ("drive look: a root of no use", "look.rs", "        if !may[SHUT].is_empty() {\n", "        if false {\n", 10),
+ ("drive look: a name is on one line", "look.rs", "match name.contains(char::is_control) {", "match false {", 10),
+ ("drive look: what is only read", "look.rs", "} else if !may(Access::WRITE_OK) {", "} else if false {", 10),
+ ("drive look: a folder nobody could share", "look.rs", "                is = UNTOLD;\n", "", 10),
+ ("drive look: a root nobody could share from", "look.rs", "        if let Some(why) = untold {\n", "        if let Some(why) = untold.clone().filter(|_| false) {\n", 10),
 ]
 only = sys.argv[1:]
 bad = []

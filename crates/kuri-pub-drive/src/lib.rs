@@ -5,6 +5,7 @@ pub mod asker;
 pub mod config;
 mod folders;
 pub mod fs;
+pub mod look;
 mod places;
 mod rules;
 pub mod service;

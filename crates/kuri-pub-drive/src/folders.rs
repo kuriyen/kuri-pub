@@ -166,6 +166,14 @@ impl Around {
         Ok(())
     }
 
+    /// Why `found` can be no place whatever is asked, if it cannot be told
+    /// whether it is apart from what is never shared.
+    pub(crate) fn untold(&self, found: &Found) -> Option<String> {
+        let mut kept = self.kept.iter();
+        kept.find(|(_, there, _)| there.meets(found).is_none())
+            .map(|(name, ..)| untold(name))
+    }
+
     /// The places `found` meets, or why that cannot be told.
     pub(crate) fn places_met(&self, found: &Found) -> Result<Vec<PlaceMet>, String> {
         let mut met = Vec::new();
@@ -283,10 +291,18 @@ impl Found {
     }
 }
 
-/// Whether the disk of the folder `fd` is mounted read-only.
-pub(crate) fn mounted_read_only(fd: impl AsFd) -> io::Result<bool> {
+/// Why nothing in the folder `fd`, which is `found`, can be changed safely,
+/// if so.
+pub(crate) fn takes_no_change(fd: impl AsFd, found: &Found) -> io::Result<Option<String>> {
+    if let Some(kind) = found.never_changed() {
+        return Ok(Some(format!(
+            "it is on {kind}, where no change can be made safely: the drive changes files only on \
+             the machine that stores them, on a file system of its own disks"
+        )));
+    }
     let disk = rustix::fs::fstatvfs(fd)?;
-    Ok(disk.f_flag.contains(StatVfsMountFlags::RDONLY))
+    let only_read = disk.f_flag.contains(StatVfsMountFlags::RDONLY);
+    Ok(only_read.then(|| "its disk is mounted read-only".to_owned()))
 }
 
 /// A folder on a file system.
@@ -396,7 +412,7 @@ impl Mounts {
     }
 
     /// Reads `/proc/self/mountinfo`'s text.
-    fn parse(text: &[u8]) -> Result<Mounts, String> {
+    pub(crate) fn parse(text: &[u8]) -> Result<Mounts, String> {
         text.split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
             .map(|line| {

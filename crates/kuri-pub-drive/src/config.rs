@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use kuri_pub::drive::MAX_FOLDER;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The default of the largest file a put takes, in GiB.
 pub const DEFAULT_MAX_FILE_GIB: u64 = 64;
@@ -64,7 +64,7 @@ fn default_max() -> u64 {
 }
 
 /// The drive's config, checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     /// Where the drive keeps what it keeps.
     pub state: PathBuf,
@@ -98,7 +98,38 @@ impl Config {
                 }
             }
         }
-        let written: Written = toml::from_str(text).map_err(|e| e.to_string())?;
+        toml::from_str::<Written>(text)
+            .map_err(|e| e.to_string())?
+            .checked()
+    }
+
+    /// The config that says these, for a program that starts the drive with
+    /// none written for it alone. The library's folders are setup's to say.
+    pub fn new(
+        state: PathBuf,
+        roots: Vec<String>,
+        keep_out: Vec<PathBuf>,
+        max_file_gib: Option<u64>,
+    ) -> Result<Config, String> {
+        let written = Written {
+            state,
+            roots,
+            keep_out,
+            library: None,
+            max_file_gib: max_file_gib.unwrap_or(DEFAULT_MAX_FILE_GIB),
+        };
+        written.checked()
+    }
+
+    /// A file in the state.
+    pub fn kept(&self, name: &str) -> PathBuf {
+        self.state.join(name)
+    }
+}
+
+impl Written {
+    fn checked(self) -> Result<Config, String> {
+        let written = self;
         if written.max_file_gib == 0 {
             return Err("max_file_gib must be at least 1".into());
         }
@@ -128,11 +159,6 @@ impl Config {
             library: written.library,
             max_file: written.max_file_gib.saturating_mul(1 << 30),
         })
-    }
-
-    /// A file in the state.
-    pub fn kept(&self, name: &str) -> PathBuf {
-        self.state.join(name)
     }
 }
 

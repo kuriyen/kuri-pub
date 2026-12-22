@@ -422,7 +422,7 @@ impl Places {
         around
             .apart(&found)
             .map_err(|why| Fault::new(Code::NotApart, why))?;
-        let only_read = takes_no_change(&folder, &found)?;
+        let only_read = folders::takes_no_change(&folder, &found).map_err(storage)?;
         let ready = !rule.is_only_read();
         if ready {
             if let Some(why) = &only_read {
@@ -708,7 +708,7 @@ impl Places {
                     let folder = places.folder(&args.root, &args.dir)?;
                     let mounts = Mounts::now().map_err(storage)?;
                     let found = Found::of(&folder, &mounts).map_err(storage)?;
-                    match takes_no_change(&folder, &found)? {
+                    match folders::takes_no_change(&folder, &found).map_err(storage)? {
                         Some(_) => Group::Nobody.into(),
                         None => state::owners(),
                     }
@@ -927,19 +927,6 @@ fn count_in(around: &mut Around, places: &[Served]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Why nothing in `folder` can be changed safely, if so.
-fn takes_no_change(folder: &OwnedFd, found: &Found) -> Result<Option<String>, Fault> {
-    if let Some(kind) = found.never_changed() {
-        return Ok(Some(format!(
-            "it is on {kind}, where no change can be made safely: the drive changes files only on \
-             the machine that stores them, on a file system of its own disks"
-        )));
-    }
-    Ok(folders::mounted_read_only(folder)
-        .map_err(storage)?
-        .then(|| "its disk is mounted read-only".to_owned()))
 }
 
 /// Refuses `name` if no place may have it, or one but `except` does.
