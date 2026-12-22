@@ -1,0 +1,181 @@
+//! What each method of pub's services is for, and which services may call it.
+//!
+//! A home's setup turns these tables, a device's role and its person into
+//! the methods that device is paired for, and each service checks the same
+//! tables again against the claims of a request. So a service's methods are
+//! sorted once, here, beside their names, and a method left out is one no
+//! device may use: [`Method::of`] does not find it, and nothing allows what
+//! it does not find.
+//!
+//! See `docs/setup.md`, "Kinds of method".
+
+use crate::{chat, drive, library, methods};
+
+/// What a method is for, which says what kind of device may call it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MethodKind {
+    /// Shows what the service holds to whoever was given the service.
+    Read,
+    /// Lets whoever was given the service use it: a reader's progress, a
+    /// file put into a place they may change.
+    Member,
+    /// Changes who sees what, or adds what can be seen. Only an owner, and
+    /// never from a page the builder may change.
+    Owner,
+    /// A step one service takes for another. Never a device.
+    Service,
+}
+
+/// One method of a service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Method {
+    /// Its name, as a request names it.
+    pub name: &'static str,
+    /// What it is for.
+    pub kind: MethodKind,
+    /// The services that may call it, by the names they are paired as.
+    pub services: &'static [&'static str],
+}
+
+/// The service that sets the home up.
+pub const SETUP: &str = "setup";
+/// The service that fills the pages' channels from the depot.
+pub const FOLLOWER: &str = "follower";
+/// The service that makes the changes a person asks for.
+pub const BUILDER: &str = "builder";
+/// The service that brings content in and hands it out.
+pub const TOOLS: &str = "tools";
+
+const fn method(name: &'static str, kind: MethodKind, services: &'static [&'static str]) -> Method {
+    Method {
+        name,
+        kind,
+        services,
+    }
+}
+
+use MethodKind::{Member, Owner, Read};
+
+const READERS: &[&str] = &[FOLLOWER, BUILDER, TOOLS];
+const WRITERS: &[&str] = &[BUILDER, TOOLS];
+
+/// The depot's methods, of the app [`methods::APP`].
+pub const PUB: &[Method] = &[
+    method(methods::KINDS, Read, READERS),
+    method(methods::LIST, Read, READERS),
+    method(methods::VERSIONS, Read, READERS),
+    method(methods::MANIFEST, Read, READERS),
+    method(methods::HAS, Read, READERS),
+    method(methods::GET, Read, READERS),
+    method(methods::PUT, Owner, WRITERS),
+    method(methods::PUBLISH, Owner, WRITERS),
+    method(methods::SET_CHANNEL, Owner, WRITERS),
+    method(methods::DELIVER, Owner, &[TOOLS]),
+];
+
+/// The library's methods, of the app [`library::APP`].
+pub const LIBRARY: &[Method] = &[
+    method(library::LIBRARIES, Read, &[]),
+    method(library::SERIES, Read, &[]),
+    method(library::VOLUMES, Read, &[]),
+    method(library::PAGE, Read, &[]),
+    method(library::PROGRESS, Read, &[]),
+    method(library::CONTINUE, Read, &[]),
+    method(library::SEARCH, Read, &[]),
+    method(library::WANT_TO_READ, Read, &[]),
+    method(library::WANTED, Read, &[]),
+    method(library::COLLECTIONS, Read, &[]),
+    method(library::READING_LISTS, Read, &[]),
+    method(library::READING_LIST, Read, &[]),
+    method(library::SET_PROGRESS, Member, &[]),
+    method(library::WANT, Member, &[]),
+];
+
+/// The drive's methods, of the app [`drive::APP`].
+pub const DRIVE: &[Method] = &[
+    method(drive::PLACES, Read, &[]),
+    method(drive::LIST, Read, &[]),
+    method(drive::STAT, Read, &[]),
+    method(drive::GET, Read, &[]),
+    method(drive::TRASH, Read, &[]),
+    method(drive::PUT, Member, &[]),
+    method(drive::MKDIR, Member, &[]),
+    method(drive::MOVE, Member, &[]),
+    method(drive::REMOVE, Member, &[]),
+    method(drive::RESTORE, Member, &[]),
+];
+
+/// The builder's methods, of each app it answers for ([`chat::app_for`]).
+pub const BUILD: &[Method] = &[
+    method(chat::CHAT, Owner, &[]),
+    method(chat::UNDO, Owner, &[]),
+];
+
+impl Method {
+    /// The method `name` in `table`, if the table has it.
+    pub fn of(table: &[Method], name: &str) -> Option<Method> {
+        table.iter().copied().find(|m| m.name == name)
+    }
+
+    /// Whether the service paired as `service` may call it.
+    pub fn serves(&self, service: &str) -> bool {
+        self.services.contains(&service)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// A method a service answers and this module does not sort fails here.
+    #[test]
+    fn every_method_is_sorted_once() {
+        for (table, calls, opens) in [
+            (PUB, &methods::CALLS[..], &methods::OPENS[..]),
+            (LIBRARY, &library::CALLS, &library::OPENS),
+            (DRIVE, &drive::CALLS, &drive::OPENS),
+            (BUILD, &[chat::UNDO], &[chat::CHAT]),
+        ] {
+            let sorted: BTreeSet<&str> = table.iter().map(|m| m.name).collect();
+            assert_eq!(sorted.len(), table.len(), "a method is sorted twice");
+            assert_eq!(sorted, calls.iter().chain(opens).copied().collect());
+        }
+        let reads: Vec<&str> = PUB
+            .iter()
+            .filter(|m| m.kind == Read)
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(reads, methods::READ_METHODS);
+    }
+
+    #[test]
+    fn what_brings_content_in_or_moves_a_channel_is_an_owners() {
+        for name in ["put", "publish", "set_channel", "deliver"] {
+            assert_eq!(Method::of(PUB, name).unwrap().kind, Owner, "{name}");
+        }
+        for name in ["chat", "undo"] {
+            let method = Method::of(BUILD, name).unwrap();
+            assert_eq!((method.kind, method.services), (Owner, &[][..]), "{name}");
+        }
+        // The drive's `put` is another method of the same name.
+        assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
+    }
+
+    #[test]
+    fn services_call_only_what_names_them() {
+        let calls = |service| -> Vec<&str> {
+            PUB.iter()
+                .filter(|m| m.serves(service))
+                .map(|m| m.name)
+                .collect()
+        };
+        assert_eq!(
+            calls(FOLLOWER),
+            ["kinds", "list", "versions", "manifest", "has", "get"]
+        );
+        assert!(!calls(BUILDER).contains(&"deliver") && calls(TOOLS).contains(&"deliver"));
+        assert!(calls(SETUP).is_empty() && calls("").is_empty());
+        assert_eq!(Method::of(PUB, "delete"), None);
+    }
+}
