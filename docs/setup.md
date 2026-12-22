@@ -588,7 +588,9 @@ again without doing anything.
 
 `pub-setup` is a Kuri Link app (`kuri_pub_setup::contract` is this in
 code). Every method but the first two is an owner method, `household` too,
-since who lives in the home and what they have are for its owners to see:
+since who lives in the home and what they have are for its owners to see.
+Arguments are read as every service of pub's reads them (`contract.md`): one
+that setup does not know is refused, with `bad_name`, and nothing is done.
 
 | Method | Args | What it does |
 |---|---|---|

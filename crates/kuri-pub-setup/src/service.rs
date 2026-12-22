@@ -23,9 +23,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
+use kuri_pub::args::{self, Args};
+use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault, access};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::catalog::Catalog;
 use crate::contract::{
@@ -67,20 +68,23 @@ pub enum Reply {
 }
 
 /// A method's arguments, in the form they came in.
-pub trait Args: Send {
+pub trait Form: Send {
     /// The arguments as a `T`; why they are none.
-    fn read<T: DeserializeOwned>(self) -> Result<T, String>;
+    fn read<T: Args>(self) -> Result<T, String>;
 }
 
-impl Args for Value {
-    fn read<T: DeserializeOwned>(self) -> Result<T, String> {
-        self.deserialized().map_err(|e| e.to_string())
+impl Form for Value {
+    fn read<T: Args>(self) -> Result<T, String> {
+        args::read(self).map_err(|e| e.to_string())
     }
 }
 
-impl Args for serde_json::Value {
-    fn read<T: DeserializeOwned>(self) -> Result<T, String> {
-        serde_json::from_value(self).map_err(|e| e.to_string())
+/// From this machine, and read just the same.
+impl Form for serde_json::Value {
+    fn read<T: Args>(self) -> Result<T, String> {
+        Value::serialized(&self)
+            .map_err(|e| e.to_string())
+            .and_then(Form::read)
     }
 }
 
@@ -113,10 +117,11 @@ impl Setup {
         &self,
         by: Option<&str>,
         method: &str,
-        args: impl Args,
+        args: impl Form,
     ) -> Result<Reply, Fault> {
         let change = match method {
             contract::HOUSEHOLD => {
+                let Empty {} = read(args)?;
                 return Ok(Reply::Household(self.household(&self.handle.view())));
             }
             contract::APPS | contract::LOOK_TICKET => {
@@ -216,8 +221,9 @@ impl Setup {
     }
 
     /// Which apps the device that is calling may use.
-    async fn apps(&self, caller: &Caller) -> Result<Apps, Fault> {
+    async fn apps(&self, caller: &Caller, args: Value) -> Result<Apps, Fault> {
         let (key, view) = self.device(caller).await?;
+        let Empty {} = read(args)?;
         let apps = view.apps.get(&key).ok_or_else(no_ones)?;
         Ok(Apps {
             apps: apps.iter().cloned().collect(),
@@ -225,8 +231,9 @@ impl Setup {
     }
 
     /// A ticket for a preview page of the caller's person, whoever they are.
-    async fn look(&self, caller: &Caller) -> Result<Issued, Fault> {
+    async fn look(&self, caller: &Caller, args: Value) -> Result<Issued, Fault> {
         let (key, view) = self.device(caller).await?;
+        let Empty {} = read(args)?;
         let origin = self.pages.preview.first();
         let shown = view.home.services.contains(access::PREVIEWER);
         let Some(origin) = origin.filter(|_| shown) else {
@@ -365,7 +372,7 @@ fn no_ones() -> Fault {
     Fault::new(Code::NoPerson, "this device is no one's in this home")
 }
 
-fn read<T: DeserializeOwned>(args: impl Args) -> Result<T, Fault> {
+fn read<T: Args>(args: impl Form) -> Result<T, Fault> {
     args.read().map_err(|why| Fault::new(Code::BadName, why))
 }
 
@@ -385,8 +392,8 @@ impl Service for Setup {
                 return Err(AppError::NoSuchMethod(method));
             }
             let answered = match method.as_str() {
-                contract::APPS => self.apps(&caller).await.map(Reply::Apps),
-                contract::LOOK_TICKET => self.look(&caller).await.map(Reply::Issued),
+                contract::APPS => self.apps(&caller, args).await.map(Reply::Apps),
+                contract::LOOK_TICKET => self.look(&caller, args).await.map(Reply::Issued),
                 _ => match owner(&caller) {
                     Ok(by) => self.answer(Some(&by), &method, args).await,
                     Err(e) => Err(e),

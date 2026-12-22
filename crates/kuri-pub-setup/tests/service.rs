@@ -1057,6 +1057,42 @@ async fn what_is_no_name_is_refused_before_the_gateway_is_asked() {
     assert_eq!(home.household().await.number, newest);
 }
 
+/// An argument setup does not know may be a condition of the caller's. So
+/// nothing is done that was asked with one, whatever the method.
+#[tokio::test(start_paused = true)]
+async fn an_argument_setup_does_not_know_is_refused() {
+    let home = a_home_with_previews().await;
+    let phone = home.paired("ana", "app", 1).await;
+    let caller = || {
+        let mut caller = owners("ana", "app");
+        caller.origin = Origin::Peer(phone.parse().unwrap());
+        caller
+    };
+    let (newest, asked) = (home.newest(), home.asked(""));
+    for method in contract::METHODS.iter().map(|m| m.name) {
+        let args = json!({"only_if": "nobody was added"});
+        let refused = home.call::<Value>(caller(), method, args.clone()).await;
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with("bad_name: "), "{method}: {refused}");
+        assert!(refused.contains("`only_if`"), "{method}: {refused}");
+        // From this machine too, but for what only a device asks.
+        if ![contract::APPS, contract::LOOK_TICKET].contains(&method) {
+            let refused = home.setup.answer(None, method, args).await.unwrap_err();
+            assert!(refused.to_string().contains("`only_if`"), "{refused}");
+        }
+    }
+    assert_eq!((home.newest(), home.asked("")), (newest, asked));
+    // Without any, `null` does as well as an empty map.
+    for args in [json!(null), json!({})] {
+        for method in [contract::HOUSEHOLD, contract::APPS, contract::LOOK_TICKET] {
+            let answered = home.call::<Value>(caller(), method, args.clone()).await;
+            assert!(answered.is_ok(), "{method} {args}: {answered:?}");
+        }
+        let answered = home.setup.answer(None, contract::HOUSEHOLD, args).await;
+        assert!(answered.is_ok(), "{answered:?}");
+    }
+}
+
 /// A phone that has just redeemed a ticket and is unpaired before setup
 /// heard of it does not come back.
 #[tokio::test(start_paused = true)]

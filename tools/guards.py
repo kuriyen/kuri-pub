@@ -928,6 +928,8 @@ M = [
  ("setup: a service that did not forget", "link.rs", "            answer.map_err(|e| e.to_string())?;\n", "            let _ = answer;\n", 12),
  ("setup: no answer is no refusal", "link.rs", "            _ => Missed::Unanswered(fault.to_string()),", "            _ => refused(\"unavailable\"),", 12),
  ("setup: a gateway that does not know it", "link.rs", "if fault.code.as_str() == DENIED => Duration::ZERO,", "if fault.code.as_str() == DENIED => return answer,", 12),
+ ("setup: an argument it does not know", "contract.rs", "#[serde(deny_unknown_fields)]\npub struct AddPersonArgs {", "pub struct AddPersonArgs {", 12),
+ ("setup: nor where there are none", "service.rs", "        let Empty {} = read(args)?;\n        let origin", "        let _ = args;\n        let origin", 12),
 ]
 only = sys.argv[1:]
 bad = []

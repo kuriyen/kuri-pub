@@ -11,6 +11,10 @@
 //! holds it. One not done by then is `done: false`, and [`HOUSEHOLD`] says
 //! what it waits for.
 //!
+//! Arguments are a map, and one that setup does not know is refused with
+//! `bad_name`, as [`kuri_pub::args`] says. [`APPS`], [`LOOK_TICKET`] and
+//! [`HOUSEHOLD`] have none, which is an empty map or `null`.
+//!
 //! A refusal is a [`Fault`], `<code>: <detail>`, as every service of pub's
 //! answers. kuri-dot's own refusals are passed on with their codes:
 //! `bad_name`, `not_found`, `name_used`, `conflict`, `no_change`,
@@ -20,6 +24,7 @@
 //! tables of the other services.
 
 use kuri_pub::access::{Method, MethodKind};
+use kuri_pub::args::Args;
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 
@@ -115,12 +120,9 @@ pub struct Apps {
     pub apps: Vec<String>,
 }
 
-/// Arguments of [`APPS`], [`LOOK_TICKET`] and [`HOUSEHOLD`]: none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoArgs {}
-
 /// Arguments of [`ADD_PERSON`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddPersonArgs {
     /// Their name: 1 to 64 of `a-z`, `0-9` and `-`, the first no `-`, never
     /// given before.
@@ -140,6 +142,7 @@ fn yes() -> bool {
 
 /// Arguments of [`REMOVE_PERSON`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PersonArgs {
     /// Their name.
     pub person: String,
@@ -147,6 +150,7 @@ pub struct PersonArgs {
 
 /// Arguments of [`SET_MINOR`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetMinorArgs {
     /// Their name.
     pub person: String,
@@ -156,6 +160,7 @@ pub struct SetMinorArgs {
 
 /// Arguments of [`SET_OWNER`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetOwnerArgs {
     /// Their name.
     pub person: String,
@@ -165,6 +170,7 @@ pub struct SetOwnerArgs {
 
 /// Arguments of [`ADD_SERVICE`] and [`REMOVE_SERVICE`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServiceArgs {
     /// The service's name.
     pub service: String,
@@ -172,6 +178,7 @@ pub struct ServiceArgs {
 
 /// Arguments of [`GIVE`] and [`TAKE_BACK`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GiveArgs {
     /// Their name.
     pub person: String,
@@ -181,6 +188,7 @@ pub struct GiveArgs {
 
 /// Arguments of [`PAIR`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairArgs {
     /// Whom the device is for.
     pub person: String,
@@ -197,6 +205,7 @@ pub struct PairArgs {
 
 /// Arguments of [`WITHDRAW`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TicketArgs {
     /// The ticket's name ([`Issued::name`]).
     pub ticket: String,
@@ -204,10 +213,21 @@ pub struct TicketArgs {
 
 /// Arguments of [`UNPAIR`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceArgs {
     /// The device's key.
     pub device: String,
 }
+
+impl Args for AddPersonArgs {}
+impl Args for PersonArgs {}
+impl Args for SetMinorArgs {}
+impl Args for SetOwnerArgs {}
+impl Args for ServiceArgs {}
+impl Args for GiveArgs {}
+impl Args for PairArgs {}
+impl Args for TicketArgs {}
+impl Args for DeviceArgs {}
 
 /// The reply to a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
