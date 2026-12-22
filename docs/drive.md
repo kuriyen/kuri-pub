@@ -178,12 +178,18 @@ true, bad?: true}`.
   later addition, as for the depot.
 - **`get`** sends the file from `offset` to its size when it was opened,
   holding its last chunk back until the file is seen to be what it was
-  then: a file changed while it was sent never comes whole, and gets no
-  end. An `offset` past the end is `bad_range`. A fetch resumes by
-  asking again with a later `offset` and the tag `stat` gave; given `tag`,
-  it is `conflict` if the file changed, so a resumed fetch never joins two
-  contents. A client that is to be sure counts the bytes against the
-  size: a stream cut short by the network may end as if it were whole.
+  then. So a file that was changed or cut short while it was sent never
+  comes whole.
+- **A reader of `get` has to count.** Nothing in the stream says that it
+  came short: when the file changed, the drive stops, and the stream ends
+  there as a whole one ends, with no error. One cut short on the way may
+  end so too. So a reader asks `stat` first, and holds what came against
+  its `size`, less `offset`. If it is less, the file did not come, and what
+  did come may be of two contents.
+- **To go on**, a reader asks again with `offset` where the bytes stopped
+  and the `tag` that `stat` gave: `conflict` if the file changed since, and
+  then it begins anew, so a resumed fetch never joins two contents. An
+  `offset` past the end is `bad_range`.
 - **`remove`** moves the file or folder into the place's trash: a folder
   of its own there, named by the time, with the path it came from written
   beside it, so a path of any length can be removed. `restore` puts it back

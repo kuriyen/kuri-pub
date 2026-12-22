@@ -43,7 +43,9 @@ pub const PLACES: &str = "places";
 pub const LIST: &str = "list";
 /// One entry: [`PathArgs`] → [`Entry`].
 pub const STAT: &str = "stat";
-/// Opens a stream that carries a file's bytes: [`GetArgs`].
+/// Opens a stream that carries a file's bytes: [`GetArgs`]. A file that was
+/// changed or cut short meanwhile comes short, and the stream ends as any
+/// other does, so its reader counts the bytes against [`Entry::size`].
 pub const GET: &str = "get";
 /// Opens a stream that takes a file's bytes: [`PutArgs`], answered by one
 /// [`PutResult`].

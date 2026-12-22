@@ -6,11 +6,12 @@ The home's files, in the places its people may read
 Every method answers with something; `get` answers with bytes.
 
 **`get`** sends the file's bytes from `offset` to its end, and closes. There is
-no head and no length, and a stream that broke may end as a whole one does. So
-ask `stat` first, and count what came against its `size`, less `offset`. To go
-on after a break, ask again with `offset` where the bytes stopped and the `tag`
-that `stat` gave (`get.args.resumed.cbor`): if the file changed since, that is
-`conflict`, and you begin anew.
+no head and no length, and a file that was changed or cut short while it was
+sent ends as a whole one does, with bytes missing and no error. So ask `stat`
+first, and count what came against its `size`, less `offset`. If it is less,
+ask again with `offset` where the bytes stopped and the `tag` that `stat` gave
+(`get.args.resumed.cbor`): if the file changed since, that is `conflict`, and
+you begin anew.
 
 **`put`** sends exactly `size` bytes and closes its side. Then the service
 answers with one CBOR value, a `put.reply` file, with no length before it, and
