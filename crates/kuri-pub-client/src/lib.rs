@@ -14,6 +14,7 @@
 
 pub mod build;
 pub mod home;
+pub mod publish;
 #[cfg(unix)]
 pub mod resident;
 

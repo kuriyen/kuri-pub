@@ -19,7 +19,8 @@ Failed appends are injected in the index's own unit tests. Nor the arm in
 `Share::place` that sends only `no_hard_links` errors to the rename: no
 filesystem a test can make refuses hard links. `no_hard_links` is tested.
 Nor that `kuri-pub-files` starts a service as another user, which only root
-can do.
+can do, or that it asks each folder whether it is another machine's, for which
+there would have to be one. How it reads the answer is tested.
 """
 import os, signal, subprocess, sys, pathlib
 
@@ -464,6 +465,18 @@ M = [
  ("files: the key only while paired", "keeper.rs", "key: paired.then(|| self.key()).flatten(),", "key: self.key().or(Some(String::new())),", 9),
  ("files: a service ends with its pipe", "child.rs", "        let _ = kill_process(getpid(), Signal::TERM);\n", "", 9),
  ("files: a ticket is not quoted", "child.rs", ".map_err(|_| format!(\"{AS_SERVICE} is for this program itself, not for a person\"))", ".map_err(|e| e.to_string())", 9),
+ ("files: a share of another machine's", "child.rs", "        0x6969 => Some(\"NFS\"),\n", "", 9),
+ ("files: every folder is tried", "child.rs", "            wrong.push(format!(\"{}: {e}\", at.display()));\n", "            wrong = vec![format!(\"{}: {e}\", at.display())];\n", 9),
+ ("files: a trial leaves nothing", "child.rs", "        let _ = fs::remove_file(name);\n", "        let _ = name;\n", 9),
+ ("files: a channel in use is left", "child.rs", "        Ok(found) => {\n            let at = found.manifest.version();", "        Ok(found) => {\n            let _ = depot.set_channel(ready.manifest(), &channel, None).await;\n            let at = found.manifest.version();", 9),
+ ("files: no folder made for a disk", "keeper.rs", "    match std::fs::DirBuilder::new().mode(mode).create(at) {", "    match std::fs::DirBuilder::new().recursive(true).mode(mode).create(at) {", 9),
+ ("files: the store is the depot's alone", "keeper.rs", "let mode = if at == store { 0o700 } else { 0o755 };", "let mode = 0o755;", 9),
+ ("mark: another name each time", "mark.rs", "format!(\"{START}{}\", random::<8>()?)", "format!(\"{START}0011223344556677\")", 9),
+ ("mark: readable by others", "mark.rs", "from_mode(0o644)", "from_mode(0o600)", 9),
+ ("mark: only a mark is removed", "mark.rs", "    if !is_mark(name) {", "    if false {", 9),
+ ("mark: the whole name", "mark.rs", "n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())", "!n.is_empty()", 9),
+ ("mark: only a file is removed", "mark.rs", "Ok(found) if found.is_file() => fs::remove_file(at),", "Ok(found) if found.is_file() || found.is_dir() => fs::remove_file(&at).or_else(|_| fs::remove_dir(at)),", 9),
+ ("mark: old ones go", "mark.rs", "            remove(dir, name)?;\n", "            let _ = name;\n", 9),
  ("files config: a service at least", "config.rs", "if services.is_empty() {", "if false {", 9),
  ("files config: whole paths", "config.rs", "if !path.is_absolute() || !path.components().all(plain) {", "if false {", 9),
  ("files config: no way up", "config.rs", "if !path.is_absolute() || !path.components().all(plain) {", "if !path.is_absolute() {", 9),

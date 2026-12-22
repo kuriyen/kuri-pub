@@ -55,7 +55,7 @@ Faults are kuri-pub's `code: detail`:
 
 ## Setting it up
 
-The installer does this (setup.md, "The first install"). By hand, to try it:
+The installer does this (setup.md, "The first install"), and it can be done by hand. The configuration:
 
 ```toml
 # files.toml
@@ -67,16 +67,26 @@ share = "/srv/pub/mods"
 user = "pub-depot"
 ```
 
-```sh
-kuri-pub-files files.toml
-```
-
 - `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that others can look into.
 - `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose they are.
 - The state, the store and the share are to be apart: none is, holds or is inside another. The whole home reads the share, so a key in it would be no key, and a store in it would show everyone the candidates made for one person.
 - Every path is written whole, from `/`. A key the file does not know is refused.
 
-The first time, leave a ticket from the gateway's `pair back-end` at `state/own/gateway.ticket`. The program pairs, removes it, and needs none again.
+Then, in this order:
+
+```sh
+kuri-pub-files prepare files.toml
+kuri-pub-files publish files.toml app kuri-pub 1.0 page/tree page/out stable
+kuri-pub-files files.toml
+```
+
+1. **`prepare`** makes the folders that are not there, each for its service's user, and has each service try all of its own as that user: write a file, sync it, lock it, rename it. It names every folder where that fails. It changes nothing that is there, so it can be run again.
+   - It does not make the folder a store or a share is to be in. Where a disk is not mounted, or a name is mistyped, that would be made as well, and filled in the wrong place.
+   - It refuses a folder that comes from another machine over NFS or SMB. This program belongs on that machine.
+2. **`publish`** puts a first version in the depot's store before the depot runs: the page, from the release, with the source it was built from, so that a builder can change it. It points the channel to it, unless that points somewhere already. The service's own user does it, who has to be able to read both folders. Done as root, it would leave files the depot could not write to.
+3. The first time, leave a ticket from the gateway's `pair back-end` at `state/own/gateway.ticket` before the last command. The program pairs, removes it, and needs none again. It then runs until it is stopped.
+
+**Which folder a share is.** `kuri-pub-files mark FOLDER` leaves a small file with a random name and a random text in it, and prints both. The other machine looks for it through the share, and only the folder that was meant has it. `kuri-pub-files unmark FOLDER NAME` removes it. A mark that nobody came back for goes with the next one.
 
 It needs Linux, from 3.10 on, with `/proc` mounted, and neither a container nor a package.
 
@@ -84,5 +94,4 @@ It needs Linux, from 3.10 on, with `/proc` mounted, and neither a container nor 
 
 - **The drive.** Its section in the configuration names the roots its places may be in, and the program tells it to keep out of the state, the store and the share.
 - **Starting at boot.** The installer has to set that up in the way of the machine it finds.
-- **The check of the share** by which the installer learns which folder the install machine reads the books from (setup.md, "The machines").
 - **A newer version of the program** is put in place over SSH today. An update through setup is still to be designed.

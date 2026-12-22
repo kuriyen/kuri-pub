@@ -160,16 +160,18 @@ Applying it, in this order:
    that calls a service calls it as setup, and setup keeps that pairing
    afterwards.
 2. Over SSH:
-   - the installer checks the file server's kernel against the calls the
-     file-side program needs, and refuses one that lacks them;
-   - it puts the program there;
+   - the installer puts the file-side program there;
+   - it has the program make its folders and try in each what its services
+     do there, and stops if any of that fails (`files.md`, "Setting it up").
+     A trial says more than the kernel's version: what fails is as often
+     the file system, or who may write;
    - it gives the program a back-end ticket the gateway just issued, and
      the program pairs with it;
    - it checks the share's mark.
 3. Still over SSH, before the depot first starts, the installer publishes
    the page into the depot's store, from the release it was shipped with.
-   The depot's own tool does this on the file server, as the core's tests
-   do; the store is not yet locked by a running depot.
+   The file-side program does this too, as the depot's own user; the store
+   is not yet locked by a running depot.
 4. Through the program's pairing, as setup, the installer asks the
    file-side program to start the depot, with a second ticket of its
    own.

@@ -21,14 +21,12 @@
 //! its caches from a base, with the network on (builder.md, "The agent's
 //! confinement").
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use kuri_pub::tree::{self, EntryKind};
-use kuri_pub::{Digest, Kind, ManifestBuilder, Name, Origin, Version};
+use kuri_pub::{Kind, Name, Version};
 use kuri_pub_client::Pub;
 use kuri_pub_client::home::reach;
-use sha2::{Digest as _, Sha256};
+use kuri_pub_client::publish::ready;
 
 #[tokio::main]
 async fn main() {
@@ -38,140 +36,32 @@ async fn main() {
     }
 }
 
-/// The packed tree in STATE, removed however the run ends. It is named
-/// for this process, so two runs on one STATE do not pack into one file.
-struct Packed(PathBuf);
-
-impl Drop for Packed {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 async fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [state, kind, name, version, tree_dir, out] = &args[..] else {
+    let [state, kind, name, version, tree, out] = &args[..] else {
         return Err("usage: kuri-pub-publish STATE KIND NAME VERSION TREE OUT".into());
     };
     let kind = Kind::new(kind).map_err(|e| e.to_string())?;
     let name = Name::new(name).map_err(|e| e.to_string())?;
     let version = Version::new(version).map_err(|e| e.to_string())?;
-    let (tree_dir, out) = (Path::new(tree_dir), Path::new(out));
 
     let state = Path::new(state);
     std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
 
     // Everything is read and hashed before the depot is reached, so a tree
     // that cannot be packed publishes nothing.
-    let packed = Packed(state.join(format!("publish-{}.tar", std::process::id())));
-    let source = pack(tree_dir, &packed.0)?;
-    let files = outputs(out)?;
-    let mut paths: Vec<(Digest, PathBuf)> = vec![(source.clone(), packed.0.clone())];
-    let mut m = ManifestBuilder::new(&kind, &name, &version).origin(&Origin::Build {
-        source: source.clone(),
-    });
-    for (path, digest, size) in &files {
-        m = m.file(path, digest, *size);
-        paths.push((digest.clone(), out.join(path)));
-    }
-    let manifest = m.build().map_err(|f| format!("the manifest: {f}"))?;
+    let of = (&kind, &name, &version);
+    let ready = ready(of, Path::new(tree), Path::new(out), state)?;
 
     let (node, home) = reach(state).await?;
     let result = async {
-        let client = Pub(node
-            .connect(home, kuri_pub::APP)
-            .await
-            .map_err(|e| format!("reaching {}: {e}", kuri_pub::APP))?);
-        let mut digests: Vec<Digest> = paths.iter().map(|(d, _)| d.clone()).collect();
-        digests.sort();
-        digests.dedup();
-        client
-            .put_missing(&digests, |d| {
-                paths
-                    .iter()
-                    .find(|(have, _)| have == d)
-                    .map(|(_, p)| p.clone())
-                    .unwrap_or_default()
-            })
-            .await
-            .map_err(|f| f.to_string())?;
-        client.publish(&manifest).await.map_err(|f| f.to_string())
+        let depot = node.connect(home, kuri_pub::APP).await;
+        let depot = depot.map_err(|e| format!("reaching {}: {e}", kuri_pub::APP))?;
+        ready.publish(&Pub(depot)).await.map_err(|f| f.to_string())
     }
     .await;
     node.shutdown().await;
-    drop(packed);
     result?;
-    println!(
-        "{kind}/{name} {version}: {} ({} files, source {source})",
-        manifest.digest(),
-        files.len()
-    );
+    println!("{ready}");
     Ok(())
-}
-
-/// Packs `dir` whole into `to`, as a builder unpacks a base's source, and
-/// returns the packed tree's digest.
-fn pack(dir: &Path, to: &Path) -> Result<Digest, String> {
-    let file = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let mut out = Hashing {
-        inner: std::io::BufWriter::new(file),
-        hash: Sha256::new(),
-    };
-    tree::write(dir, &|_, _| false, &mut out).map_err(|e| format!("{}: {e}", dir.display()))?;
-    out.inner
-        .flush()
-        .map_err(|e| format!("{}: {e}", to.display()))?;
-    Ok(Digest::from_sha256(out.hash.finalize().into()))
-}
-
-/// Every file under `out`, with its digest and size.
-fn outputs(out: &Path) -> Result<Vec<(String, Digest, u64)>, String> {
-    let listed =
-        tree::entries(out, &|_, _| false).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut files = Vec::new();
-    for entry in listed {
-        if let EntryKind::File(_) = entry.kind {
-            let path = out.join(&entry.path);
-            let (digest, size) =
-                hash_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            files.push((entry.path, digest, size));
-        }
-    }
-    if files.is_empty() {
-        return Err(format!("{}: no files to publish", out.display()));
-    }
-    Ok(files)
-}
-
-fn hash_file(path: &Path) -> std::io::Result<(Digest, u64)> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut size = 0u64;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            return Ok((Digest::from_sha256(hash.finalize().into()), size));
-        }
-        hash.update(&buf[..n]);
-        size += n as u64;
-    }
-}
-
-/// A writer that hashes what passes through it.
-struct Hashing<W> {
-    inner: W,
-    hash: Sha256,
-}
-
-impl<W: Write> Write for Hashing<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.hash.update(&buf[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
 }

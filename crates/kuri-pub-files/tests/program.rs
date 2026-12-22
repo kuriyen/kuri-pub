@@ -15,7 +15,8 @@ use kuri_link::{
     Person, Relays, Role, Scope, Value,
 };
 use kuri_pub::files::{APP, SERVICES, START, STOP, Standing, StartArgs, StopArgs};
-use kuri_pub::{Code, Fault, methods};
+use kuri_pub::{Channel, Code, Fault, Kind, Name, methods};
+use kuri_pub_client::Pub;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -404,6 +405,127 @@ async fn a_service_does_not_outlive_the_program() {
     let program = home.run();
     program.says("depot: registered with the gateway");
     home.run().says("this program runs already");
+}
+
+/// Runs one of the installer's commands to its end: whether it did well, and
+/// what it said on both.
+fn command(args: &[&str]) -> (bool, String, String) {
+    let done = Command::new(env!("CARGO_BIN_EXE_kuri-pub-files"))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("it runs");
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (done.status.success(), text(done.stdout), text(done.stderr))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn before_its_first_start_it_is_made_ready_and_given_a_page() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new().await;
+    std::fs::remove_dir(home.at("mods")).unwrap();
+    let config = home.at("files.toml");
+    let config = config.to_str().unwrap();
+    let mode = |of: &str| home.at(of).metadata().unwrap().permissions().mode() & 0o777;
+    let names = |of: &str| std::fs::read_dir(home.at(of)).unwrap().count();
+    for _ in 0..2 {
+        let (well, _, said) = command(&["prepare", config]);
+        assert!(well, "{said}");
+        for (folder, is) in [("state/depot", 0o700), ("store", 0o700), ("mods", 0o755)] {
+            assert_eq!((mode(folder), names(folder)), (is, 0), "{folder}");
+        }
+    }
+
+    let (tree, out) = (home.at("tree"), home.at("out"));
+    for dir in [&tree, &out] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>hello</p>").unwrap();
+    }
+    let (tree, out) = (tree.to_str().unwrap(), out.to_str().unwrap());
+    let publish = |version, config| {
+        let of = [
+            "publish", config, "app", "page", version, tree, out, "stable",
+        ];
+        command(&of)
+    };
+    for (version, then) in [
+        ("1.0", "stable points to 1.0 now"),
+        ("1.0", "stable points to 1.0, and is left there"),
+        // Someone chose what is on it, for all this knows.
+        ("1.1", "stable points to 1.0, and is left there"),
+    ] {
+        let (well, _, said) = publish(version, config);
+        assert!(well && said.contains(then), "{version}: {said}");
+    }
+    assert_eq!(names("state/depot"), 0, "nothing of it stays there");
+
+    let _program = home.paired();
+    let (well, _, said) = publish("1.2", config);
+    assert!(
+        !well && said.contains("this program runs already"),
+        "{said}"
+    );
+    let (_setup, files) = home.as_(setup(), APP).await;
+    assert!(begin(&files, home.ticket()).await.unwrap().up);
+    let (_ana, pub_) = home.as_(ana(), kuri_pub::APP).await;
+    kinds(&pub_).await;
+    let (kind, name) = (Kind::new("app").unwrap(), Name::new("page").unwrap());
+    let pub_ = Pub(pub_);
+    let stable = Channel::new("stable").unwrap();
+    let on = pub_.on_channel(&kind, &name, &stable).await.unwrap();
+    assert_eq!(on.manifest.version().as_str(), "1.0");
+    assert_eq!(on.manifest.files()[0].path, "index.html");
+    let all = pub_.versions_in_order(&kind, &name).await.unwrap();
+    assert_eq!(all, ["1.0", "1.1"]);
+}
+
+#[test]
+fn every_folder_it_cannot_work_in_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().display();
+    let config = dir.path().join("files.toml");
+    let prepare = |store: &str, share: &str| {
+        let text = format!(
+            "state = '{at}/state'\n[depot]\nstore = '{at}/{store}'\nshare = '{at}/{share}'\n"
+        );
+        std::fs::write(&config, text).unwrap();
+        command(&["prepare", config.to_str().unwrap()])
+    };
+    // As where the disk is not mounted.
+    let (well, _, said) = prepare("disk/store", "other/mods");
+    assert!(!well);
+    for folder in ["disk/store", "other/mods"] {
+        let why = format!("{at}/{folder}: the folder it is to be in is not there");
+        assert!(said.contains(&why), "{said}");
+    }
+    assert!(!dir.path().join("disk").exists());
+    for file in ["a", "b"] {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    let (well, _, said) = prepare("a", "b");
+    assert!(!well);
+    for folder in ["a", "b"] {
+        assert!(
+            said.contains(&format!("{at}/{folder}: Not a dir")),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_mark_tells_which_folder_a_share_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    let (well, left, _) = command(&["mark", at]);
+    assert!(well);
+    let (name, text) = left.trim_end().split_once(' ').unwrap();
+    let there = std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(there, text);
+    assert!(command(&["unmark", at, name]).0);
+    assert!(!dir.path().join(name).exists());
+    assert!(!command(&["unmark", at, "../x"]).0);
+    let (well, _, said) = command(&["mark"]);
+    assert!(!well && said.contains("usage"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

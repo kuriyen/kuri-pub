@@ -31,8 +31,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::child::{AS_SERVICE, GATEWAY, KEY, TICKET, Told};
-use crate::config::{Config, Name, OWN, Service};
+use crate::child::{AS_SERVICE, GATEWAY, Job, KEY, Release, TICKET, Told};
+use crate::config::{Config, Name, OWN, Service, Settings};
 
 /// How long a service may take to pair. A gateway that is there answers in a
 /// second or two.
@@ -184,6 +184,37 @@ impl Keeper {
         }
     }
 
+    /// Makes the folders that are not there, each its service's own, and has
+    /// each service try all of its own. Nothing that is there is changed, so
+    /// it may be done again.
+    pub async fn prepare(&self) -> Result<(), String> {
+        let mut wrong = 0;
+        for Kept { it, .. } in self.services.values() {
+            let made = it.make_folder().map_err(|e| storage(&it.at, &e).detail);
+            let made = made.and_then(|()| it.make_folders());
+            let tried = match made {
+                Ok(()) => it.clone().once(Job::Try).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = tried {
+                it.say(e);
+                wrong += 1;
+            }
+        }
+        match wrong {
+            0 => Ok(()),
+            _ => Err("not every service could work here".into()),
+        }
+    }
+
+    /// Puts a version in the depot's store before the depot first starts.
+    pub async fn publish(&self, release: Release) -> Result<(), String> {
+        let depot = self.services.get(&Name::Depot);
+        let Kept { it, .. } = depot.ok_or("the configuration has no depot")?;
+        it.make_folder().map_err(|e| storage(&it.at, &e).detail)?;
+        it.clone().once(Job::Publish(release)).await
+    }
+
     /// How each stands.
     pub fn services(&self) -> Vec<Standing> {
         self.services.values().map(|s| s.it.standing()).collect()
@@ -271,10 +302,42 @@ impl It {
 
     fn make_folder(&self) -> io::Result<()> {
         make(&self.at, 0o700)?;
-        if let Some(user) = self.service.user {
-            std::os::unix::fs::chown(&self.at, Some(user.uid), Some(user.gid))?;
+        self.give(&self.at)
+    }
+
+    /// Gives what this program made to the service's user.
+    fn give(&self, at: &Path) -> io::Result<()> {
+        let Some(user) = self.service.user else {
+            return Ok(());
+        };
+        std::os::unix::fs::chown(at, Some(user.uid), Some(user.gid))
+    }
+
+    /// Makes those of the folders it works in that are not there. Not what
+    /// they are in: where a disk is not mounted, or a name is mistyped, that
+    /// would be made too, and filled in the wrong place.
+    fn make_folders(&self) -> Result<(), String> {
+        let mut wrong = Vec::new();
+        for at in self.service.settings.folders() {
+            if at.exists() {
+                continue;
+            }
+            // The share is for the whole home, the store for no one else.
+            let Settings::Depot { store, .. } = &self.service.settings;
+            let mode = if at == store { 0o700 } else { 0o755 };
+            if let Err(e) = make(at, mode).and_then(|()| self.give(at)) {
+                let why = match e.kind() {
+                    io::ErrorKind::NotFound => "the folder it is to be in is not there".into(),
+                    _ => e.to_string(),
+                };
+                wrong.push(format!("{}: {why}", at.display()));
+            }
         }
-        Ok(())
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(wrong.join("\n"))
+        }
     }
 
     /// The key the gateway knows it by.
@@ -320,7 +383,8 @@ impl It {
             let mut wait = FIRST_WAIT;
             loop {
                 let since = Instant::now();
-                let end = match self.spawn(ticket.take()).await {
+                let ticket = ticket.take();
+                let end = match self.spawn(Job::Serve { ticket }).await {
                     Ok(child) => self.attend(child, &mut stopped).await,
                     Err(e) => Some(format!("it could not be started: {e}")),
                 };
@@ -343,7 +407,23 @@ impl It {
         Running { stop, ended, task }
     }
 
-    async fn spawn(&self, ticket: Option<String>) -> io::Result<Child> {
+    /// Has a process of it do `job` and end.
+    async fn once(self: Arc<It>, job: Job) -> Result<(), String> {
+        let lost = |e: io::Error| format!("it could not be started: {e}");
+        let mut child = self.spawn(job).await.map_err(lost)?;
+        // See `attend`.
+        let _here = child.stdin.take();
+        let hearing = tokio::spawn(self.clone().hear(child.stderr.take().expect("piped")));
+        let end = child.wait().await.map_err(lost)?;
+        let _ = hearing.await;
+        if end.success() {
+            Ok(())
+        } else {
+            Err(format!("it ended: {end}"))
+        }
+    }
+
+    async fn spawn(&self, job: Job) -> io::Result<Child> {
         // Itself as it runs now, though its file was replaced since: both
         // ends of the pipe are then of one version.
         let mut command = Command::new("/proc/self/exe");
@@ -363,8 +443,8 @@ impl It {
         let mut child = command.spawn()?;
         let told = Told {
             state: self.at.clone(),
-            ticket,
             settings: self.service.settings.clone(),
+            job,
         };
         let mut line = serde_json::to_vec(&told)?;
         line.push(b'\n');

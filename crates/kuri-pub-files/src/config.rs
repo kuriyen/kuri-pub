@@ -67,6 +67,14 @@ pub enum Settings {
     },
 }
 
+impl Settings {
+    /// The folders it works in.
+    pub fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        let Settings::Depot { store, share } = self;
+        [store].into_iter().chain(share)
+    }
+}
+
 /// An account of the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct User {
