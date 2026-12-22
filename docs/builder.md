@@ -21,7 +21,8 @@ The agent has no method of `pub` at all. The builder has `put` and `offer` and, 
 
 On a machine that has the toolchains of the app it changes and can run the sandbox: not on the storage host and not on a facade, which keep no work trees. Which machine is configuration.
 
-**Not where the agent can reach its keys.** What an owner decides is worth nothing if an agent can take the builder's key and offer in its name, or a key that publishes. Two programs of one user can read each other's files, so the builder runs as a user of its own, whose `state` nobody else may enter. Two things follow:
+**Not where the agent can reach its keys.** What an owner decides is worth nothing if an agent can take the builder's key and offer in its name, or a key that publishes. Two programs of one user can read each other's files, so the builder runs as a user of its own, whose `state` nobody else may enter. Three things follow:
+- **The agent's user must not be able to become another.** One that may use `sudo`, or that is in a group like `docker`, reads every file of the machine, and then the builder's own user keeps nothing from it. So where both are on one machine the agent has a user of its own too, with none of that.
 - **The search for secrets needs the agent's user**, since only that one can read the logins it looks for. Where both are on one machine, the builder may run that one program as that user, and nothing else, and what it is shown that user may read and not write.
 - **No key that may `publish`, `put` or `set_channel` is kept** on the machine the agent runs on, unless the agent's user cannot read it.
 
