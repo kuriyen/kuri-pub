@@ -86,9 +86,11 @@ A home has one or two machines:
   - They are started by the **file-side program**, one static binary. It
     runs each service as its own node, with its own key and its own
     pairing. Where the installer has root on the file server, each also
-    runs as its own system user. Otherwise all three share one user, and
-    the drive refuses any root that meets the file-side program's own
-    folders: its state, the depot's store, the folder for delivered mods.
+    runs as its own system user. Otherwise all three share one user. Either
+    way the drive is started with the file-side program's own folders to
+    keep out (`keep_out`): its state, the depot's store, the folder for
+    delivered mods. A root may hold them, no place may meet them, and they
+    are shown to no one who picks a folder.
   - It is `kuri-pub-files`; what setup asks of it and how it runs the
     services is in `files.md`.
 
@@ -488,10 +490,12 @@ A service starts with no setup of its own done. Until its own setup step
 has been through, it answers only its owner and service methods, and says
 so to a member who asks.
 
-A drive that starts answers only `library_folders` until it has been told
-them once. Setup tells it, through that service method, each time it
-starts the drive and before it calls `check`, so a drive added after the
-library knows the library's folders before it answers anyone.
+A drive answers only `library_folders` and `forget` until it has been told
+the library's folders once. Setup tells it, through that service method,
+each time it starts the drive and before it calls `check`, so a drive added
+after the library knows the library's folders before it answers anyone. The
+drive keeps what it is told, so one that starts again by itself, as after a
+power failure, keeps them out too.
 
 Removing a service stops it, unpairs it, and narrows the devices back. It
 leaves the files it served where they are.
@@ -574,8 +578,9 @@ adds once, like any other: "each person's own, in this folder".
 
 **The library's folders.** No place may meet the library's folders, whoever
 reads it, since only the library keeps a book from a minor. The drive is
-where both kinds of folder are compared, by their paths on the file
-server:
+where both kinds of folder are compared. It finds each by its path on the
+file server and compares the folders themselves, since one folder may have
+several paths (`drive.md`, "How folders are told apart"):
 - A new place that meets a library folder is refused.
 - A library folder that meets a place is refused before the library ever
   serves it (library, step 2).
@@ -686,11 +691,10 @@ to nothing else.
 | `pair phone` with no `--app`, every app | refused; a role's methods |
 | `pair back-end`, the ticket copied to the back end's state | setup pairs each service it adds |
 | the library's `admin` file, `persons` by hand | library page, step 1; `persons` stays the bridge's |
-| `library.toml` `[readers]`, `adults` | the household's `minor`; library page, step 3 |
+| `library.toml` `[readers]` | library page, step 3 |
 | a Kavita user made for any paired person | only for a household person the library was given to |
 | Kavita installed, its admin, libraries and ratings | library page, steps 1 to 4 |
-| a reader's Kavita user never changed after it is made | the library keeps its users in step with the household |
-| the drive's `[[place]]`s and `adults` | drive owner methods; the household |
+| the drive's config: its `state`, `roots`, `keep_out` and `library` | setup starts it with its folders, and tells it the library's |
 | Kavita's and the bridge's mounts | setup: the books share, read-only |
 | the depot's start script, `--bind`, `--peers`, `--share` | first install: the file-side program starts it, paired through the gateway |
 | the web server's headers and `app.json` | setup, from the manifest |
