@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use kuri_link::{Node, Relays, Service, Ticket};
+use kuri_link::{Client, Node, PeerAddr, Relays, Service, Ticket};
+use kuri_pub::setup::{self, Household, Issued, Made};
 use kuri_pub_setup::gateway::{self, Socket};
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
 /// A running program, killed when it is dropped.
 pub struct Program(Child);
@@ -46,6 +48,20 @@ pub fn gateway(dir: &Path) -> Program {
     gateway
 }
 
+/// The home's own kuri-dot with its state in `dir`, which it is behind the
+/// gateway from. The program is no dependency: the variable `named` names it.
+pub async fn kuri_dot(named: &str, gateway: &Socket, dir: &Path) -> Program {
+    let program = std::env::var_os(named).unwrap_or_else(|| panic!("{named} is set"));
+    std::fs::create_dir_all(dir).unwrap();
+    if !dir.join("gateway").exists() {
+        let ticket = gateway::issue_back_end(gateway).await.unwrap();
+        std::fs::write(dir.join("gateway.ticket"), ticket.to_string()).unwrap();
+    }
+    let mut command = Command::new(program);
+    command.arg(dir).stdout(Stdio::null()).stderr(Stdio::null());
+    Program::start(&mut command)
+}
+
 /// A node that serves `app` behind the gateway.
 pub async fn behind(gateway: &Socket, app: &str, service: impl Service) -> Node {
     let ticket: Ticket = gateway::issue_back_end(gateway).await.unwrap();
@@ -69,6 +85,87 @@ pub async fn soon(what: &str, holds: impl AsyncFn() -> bool) {
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     panic!("not in 30 seconds: {what}");
+}
+
+/// A person's device.
+pub struct Phone {
+    node: Node,
+    gateway: Option<PeerAddr>,
+}
+
+impl Phone {
+    pub async fn new() -> Phone {
+        let node = Node::builder().relays(Relays::None).bind().await.unwrap();
+        let gateway = None;
+        Phone { node, gateway }
+    }
+
+    pub fn key(&self) -> String {
+        self.node.id().to_string()
+    }
+
+    pub async fn redeem(&mut self, issued: &Issued) {
+        let ticket: Ticket = issued.ticket.parse().unwrap();
+        self.spend(&ticket).await.unwrap();
+    }
+
+    /// Pairs with `ticket`, if it can be redeemed.
+    pub async fn spend(&mut self, ticket: &Ticket) -> Result<(), String> {
+        let gateway = self.node.pair(ticket).await.map_err(|e| e.to_string())?;
+        self.gateway = Some(gateway);
+        Ok(())
+    }
+
+    pub async fn app(&self, app: &str) -> Result<Client, String> {
+        let gateway = self.gateway.clone().expect("it has paired");
+        let client = self.node.connect(gateway, app).await;
+        client.map_err(|e| e.to_string())
+    }
+
+    /// Asks setup for `method`.
+    pub async fn asks<R: DeserializeOwned>(
+        &self,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<R, String> {
+        let setup = self.app(setup::APP).await?;
+        let answer = setup.call_typed(method, &args).await;
+        answer.map_err(|e| e.to_string())
+    }
+
+    /// Asks setup for `method`, which it answers.
+    pub async fn ask<R: DeserializeOwned>(&self, method: &str, args: serde_json::Value) -> R {
+        let answer = self.asks(method, args).await;
+        answer.unwrap_or_else(|e| panic!("{method}: {e}"))
+    }
+
+    /// Asks setup for a change, and waits until it is done.
+    pub async fn make(&self, method: &str, args: serde_json::Value) {
+        let made: Made = self.ask(method, args).await;
+        if !made.done {
+            let done = async || self.household().await.done >= made.number;
+            soon(method, done).await;
+        }
+    }
+
+    pub async fn household(&self) -> Household {
+        self.ask(setup::HOUSEHOLD, json!({})).await
+    }
+
+    /// Pairs `phone` with a ticket this owner asks setup for, and waits until
+    /// the household holds it.
+    pub async fn pair(&self, phone: &mut Phone, args: serde_json::Value) -> Issued {
+        let issued: Issued = self.ask(setup::PAIR, args).await;
+        phone.redeem(&issued).await;
+        let key = phone.key();
+        soon("the device is in the household", async || {
+            let household = self.household().await;
+            let mut devices = household.persons.iter().flat_map(|p| &p.devices);
+            household.done == household.number && devices.any(|d| d.device == key && d.paired)
+        })
+        .await;
+        issued
+    }
 }
 
 /// The program `kuri-pub-setup`, and its configuration.

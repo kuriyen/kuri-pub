@@ -781,6 +781,8 @@ for an owner who has lost every device.
 `examples/dot.rs` of the crate stands in for kuri-dot's log, to try a home on
 one machine, "Ask for a change" included. It forgets the household when it
 stops, and the home with it: begin again with an empty `D`. It has no chat.
+kuri-dot itself takes its place with the same directory, `kuri-dot "$D/dot"`,
+and keeps both.
 
 From this repository, with Kuri Link's `kuri-link-gateway` installed, each of
 the three programs that stay in a terminal of its own:

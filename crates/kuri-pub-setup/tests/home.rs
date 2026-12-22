@@ -18,19 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kuri_link::{
-    AppError, BoxFuture, CallError, Caller, Client, FaultCode, Node, PeerAddr, Relays, Service,
-    Ticket, Value, from_value,
-};
+use kuri_link::{AppError, BoxFuture, CallError, Caller, FaultCode, Service, Value, from_value};
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::setup::{self, Apps, Household, Issued, Made};
 use kuri_pub_setup::gateway::{Command, Control, Socket};
-use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use dot::Served;
-use programs::{Setup, behind, soon};
+use programs::{Phone, Setup, behind, soon};
 
 /// The builder's app for `app/kuri-pub`.
 const BUILD: &str = "pub-build:app:kuri-pub";
@@ -83,34 +79,7 @@ impl Service for Stand {
     }
 }
 
-/// A person's device.
-struct Phone {
-    node: Node,
-    gateway: Option<PeerAddr>,
-}
-
 impl Phone {
-    async fn new() -> Phone {
-        let node = Node::builder().relays(Relays::None).bind().await.unwrap();
-        let gateway = None;
-        Phone { node, gateway }
-    }
-
-    fn key(&self) -> String {
-        self.node.id().to_string()
-    }
-
-    async fn redeem(&mut self, issued: &Issued) {
-        let ticket: Ticket = issued.ticket.parse().unwrap();
-        self.gateway = Some(self.node.pair(&ticket).await.unwrap());
-    }
-
-    async fn app(&self, app: &str) -> Result<Client, String> {
-        let gateway = self.gateway.clone().expect("it has paired");
-        let client = self.node.connect(gateway, app).await;
-        client.map_err(|e| e.to_string())
-    }
-
     /// Every method the gateway lets through, of every app behind it.
     async fn can(&self) -> BTreeSet<String> {
         let mut can = BTreeSet::new();
@@ -133,55 +102,10 @@ impl Phone {
         can
     }
 
-    /// Asks setup for `method`.
-    async fn asks<R: DeserializeOwned>(
-        &self,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<R, String> {
-        let setup = self.app(setup::APP).await?;
-        let answer = setup.call_typed(method, &args).await;
-        answer.map_err(|e| e.to_string())
-    }
-
-    /// Asks setup for `method`, which it answers.
-    async fn ask<R: DeserializeOwned>(&self, method: &str, args: serde_json::Value) -> R {
-        let answer = self.asks(method, args).await;
-        answer.unwrap_or_else(|e| panic!("{method}: {e}"))
-    }
-
-    /// Asks setup for a change, and waits until it is done.
-    async fn make(&self, method: &str, args: serde_json::Value) {
-        let made: Made = self.ask(method, args).await;
-        if !made.done {
-            let done = async || self.household().await.done >= made.number;
-            soon(method, done).await;
-        }
-    }
-
     /// The apps setup says it may use.
     async fn told(&self) -> BTreeSet<String> {
         let Apps { apps } = self.ask(setup::APPS, json!({})).await;
         apps.into_iter().collect()
-    }
-
-    async fn household(&self) -> Household {
-        self.ask(setup::HOUSEHOLD, json!({})).await
-    }
-
-    /// Pairs `phone` with a ticket this owner asks setup for, and waits until
-    /// the household holds it.
-    async fn pair(&self, phone: &mut Phone, args: serde_json::Value) -> Issued {
-        let issued: Issued = self.ask(setup::PAIR, args).await;
-        phone.redeem(&issued).await;
-        let key = phone.key();
-        soon("the device is in the household", async || {
-            let household = self.household().await;
-            let mut devices = household.persons.iter().flat_map(|p| &p.devices);
-            household.done == household.number && devices.any(|d| d.device == key && d.paired)
-        })
-        .await;
-        issued
     }
 }
 
