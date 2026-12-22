@@ -100,7 +100,7 @@ impl Depot {
         args: Value,
     ) -> Result<Result<Value, Fault>, AppError> {
         Ok(match method {
-            methods::KINDS => self.kinds(asker, args).and_then(encode),
+            methods::KINDS => self.kinds(args).and_then(encode),
             methods::LIST => self.list(asker, args).and_then(encode),
             methods::VERSIONS => self.versions(asker, args).and_then(encode),
             methods::MANIFEST => self.manifest(asker, args).and_then(encode),
@@ -121,7 +121,9 @@ impl Depot {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn kinds(&self, asker: &Asker, args: Value) -> Result<Vec<KindCount>, Fault> {
+    // A name is there for everyone or not at all: a candidate is a change to
+    // a version of the same name (`check_origin`), so it never brings one.
+    fn kinds(&self, args: Value) -> Result<Vec<KindCount>, Fault> {
         let Empty {} = parse(args, Code::BadName)?;
         Ok(self
             .index()
@@ -129,9 +131,8 @@ impl Depot {
             .iter()
             .map(|(kind, names)| KindCount {
                 kind: kind.clone(),
-                names: names.values().filter(|e| shows(asker, e)).count() as u64,
+                names: names.len() as u64,
             })
-            .filter(|k| k.names > 0)
             .collect())
     }
 
@@ -152,7 +153,6 @@ impl Depot {
         };
         let mut items: Vec<ListItem> = names
             .range::<str, _>((start, Bound::Unbounded))
-            .filter(|(_, entry)| shows(asker, entry))
             .take(size + 1)
             .map(|(name, entry)| ListItem {
                 name: name.clone(),
@@ -188,7 +188,6 @@ impl Depot {
         let index = self.index();
         let entry = index
             .entry(args.kind.as_str(), args.name.as_str())
-            .filter(|e| shows(asker, e))
             .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
         let start = match &args.after {
             Some(after) => {
@@ -227,7 +226,6 @@ impl Depot {
             let index = self.index();
             let entry = index
                 .entry(args.kind.as_str(), args.name.as_str())
-                .filter(|e| shows(asker, e))
                 .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
             let (version, seq) = match at {
                 At::Version(v) => (v.as_str().to_owned(), None),
@@ -330,6 +328,15 @@ impl Depot {
             .map_err(|e| Fault::new(Code::BadName, format!("person: {e}")))?;
         let person = person.as_str();
         let manifest = Manifest::from_value(args.manifest)?;
+        // What a home makes is a change to a version it has, and says so: a
+        // candidate that called itself a build or an upload would pass for
+        // one from upstream once an owner kept it.
+        if !matches!(manifest.origin(), Some(Origin::Patch { .. })) {
+            return Err(Fault::new(
+                Code::BadManifest,
+                "a candidate is a patch: its origin says on which version",
+            ));
+        }
         // As the person would find it: a patch on someone else's candidate
         // would show them that one's source.
         self.check_complete(&manifest, &Asker::Person(person.to_owned()))?;
@@ -566,17 +573,20 @@ impl Depot {
         let mut index = self.index();
         let entry = index
             .entry(args.kind.as_str(), args.name.as_str())
-            .filter(|e| shows(asker, e))
             .ok_or_else(|| not_found(format!("{} {}", args.kind, args.name)))?;
         let version = entry
             .version(args.version.as_str())
             .filter(|v| asker.reads(v.held_for.as_deref()))
             .ok_or_else(|| not_found(format!("version {}", args.version)))?;
         let candidate = version.held_for.is_some().then(|| version.digest.clone());
-        if candidate.is_some() && *asker != Asker::Owner {
+        if candidate.is_some() && !matches!(asker, Asker::Owner { decides: true }) {
             return Err(Fault::new(
                 Code::ReadOnly,
-                format!("{} is a candidate, which only an owner keeps", args.version),
+                format!(
+                    "{} is a candidate, which only an owner keeps, in the native app or on \
+                     the setup page",
+                    args.version
+                ),
             ));
         }
         let current = entry.channels.get(args.channel.as_str());
@@ -1067,11 +1077,6 @@ fn readable<'a>(asker: &Asker, entry: &'a Entry) -> impl Iterator<Item = &'a Ver
         .versions
         .iter()
         .filter(|v| asker.reads(v.held_for.as_deref()))
-}
-
-/// Whether `asker` may know that `entry` is there at all.
-fn shows(asker: &Asker, entry: &Entry) -> bool {
-    readable(asker, entry).next().is_some()
 }
 
 fn versions_in(index: &Index) -> impl Iterator<Item = &VersionRec> {

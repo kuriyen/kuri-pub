@@ -50,9 +50,13 @@ fn claims(entries: &[(&str, Value)]) -> Value {
 }
 
 fn person(name: &str, owner: bool) -> Value {
+    device(name, "app", owner)
+}
+
+fn device(name: &str, role: &str, owner: bool) -> Value {
     claims(&[
         ("person", Value::Text(name.into())),
-        ("role", Value::Text("app".into())),
+        ("role", Value::Text(role.into())),
         ("household", Value::Bool(true)),
         ("owner", Value::Bool(owner)),
     ])
@@ -79,6 +83,8 @@ async fn node(key: NodeKey) -> Node {
 struct Home {
     /// Owns the home.
     ana: Who,
+    /// Her browser, on the page that a change changes.
+    anas_page: Who,
     /// Asked for the change.
     bo: Who,
     /// Lives there too.
@@ -107,6 +113,7 @@ async fn serve(through_facade: bool, store: tempfile::TempDir, share: tempfile::
     let depot = Arc::new(Depot::open(store.path(), settings).unwrap());
     let everyone = [
         person("ana", true),
+        device("ana", "page", true),
         person("bo", false),
         person("cy", false),
         service("builder"),
@@ -175,6 +182,7 @@ async fn serve(through_facade: bool, store: tempfile::TempDir, share: tempfile::
     let mut next = || clients.next().unwrap();
     Home {
         ana: next(),
+        anas_page: next(),
         bo: next(),
         cy: next(),
         builder: next(),
@@ -363,7 +371,7 @@ async fn a_candidate_is_its_persons_and_the_owners_until_it_is_kept() {
 
         let kept = ("1".to_owned(), None);
         let held = ("1+p1".to_owned(), Some("bo".to_owned()));
-        for who in [&home.ana, &home.bo, &home.builder] {
+        for who in [&home.ana, &home.anas_page, &home.bo, &home.builder] {
             assert_eq!(who.versions().await, [kept.clone(), held.clone()]);
             assert_eq!(who.manifest("1+p1").await.unwrap().version, "1+p1");
             for blob in &own {
@@ -390,8 +398,9 @@ async fn a_candidate_is_its_persons_and_the_owners_until_it_is_kept() {
             assert_eq!(who.get(&engine).await.unwrap(), b"engine");
         }
 
-        // The person it was made for does not keep it, nor does the builder.
-        for who in [&home.bo, &home.builder] {
+        // The person it was made for does not keep it, nor does the builder,
+        // nor the page an owner has open: a change may have written that.
+        for who in [&home.bo, &home.builder, &home.anas_page] {
             assert_eq!(who.point("1+p1").await.unwrap_err().code, Code::ReadOnly);
         }
         for who in [&home.cy, &home.tools] {
@@ -452,42 +461,60 @@ async fn what_is_held_is_held_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_with_nothing_but_candidates_is_not_there_for_others() {
+async fn a_candidate_never_brings_a_name() {
     let home = home(true).await;
-    home.builder.put(b"page").await;
-    let m = manifest("1", &[("page.js", b"page")], &Origin::Upload);
-    home.builder.offer(&m, "bo").await.unwrap();
-    let list = || ListArgs {
-        kind: kind(),
-        after: None,
-        limit: None,
-    };
-    for (who, names) in [(&home.bo, 1), (&home.ana, 1), (&home.cy, 0)] {
+    let one = base(&home).await;
+    // A change to the reader that calls itself the writer.
+    let (m, _) = candidate(&home, one.digest(), "1+p1").await;
+    let writer = Name::new("writer").unwrap();
+    let writers = ManifestBuilder::new(&kind(), &writer, &Version::new("1").unwrap())
+        .origin(m.origin().unwrap())
+        .file("page.js", &Digest::sha256(b"page of 1+p1"), 12)
+        .build()
+        .unwrap();
+    let e = home.builder.offer(&writers, "bo").await.unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
+    for who in [&home.ana, &home.bo, &home.cy] {
         let kinds: Vec<KindCount> = who.call(methods::KINDS, methods::Empty {}).await.unwrap();
-        assert_eq!(kinds.len(), names);
-        let page: ListPage = who.call(methods::LIST, list()).await.unwrap();
-        assert_eq!(page.items.len(), names);
+        assert_eq!((kinds.len(), kinds[0].names), (1, 1));
+        let list = ListArgs {
+            kind: kind(),
+            after: None,
+            limit: None,
+        };
+        let page: ListPage = who.call(methods::LIST, list).await.unwrap();
+        assert_eq!(page.items.len(), 1);
     }
-    let e = home.cy.manifest("1").await.unwrap_err();
-    assert_eq!(e.to_string(), "not_found: app reader");
-    // A page of versions passes over a candidate, and none starts after it.
-    base_after(&home).await;
-    assert_eq!(home.cy.versions().await, [("2".to_owned(), None)]);
-    let after = VersionsArgs {
-        kind: kind(),
-        name: name(),
-        after: Some("1".into()),
-        limit: None,
-    };
-    let e = home.cy.call::<VersionsPage>(methods::VERSIONS, after).await;
-    assert_eq!(e.unwrap_err().code, Code::NotFound);
 }
 
-async fn base_after(home: &Home) {
-    let m = manifest("2", &[("page.js", b"page")], &Origin::Upload);
-    home.tools.publish(&m).await.unwrap();
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_versions_passes_over_a_candidate_and_none_starts_after_it() {
+    let home = home(true).await;
+    let one = base(&home).await;
+    let (m, _) = candidate(&home, one.digest(), "1+p1").await;
+    home.builder.offer(&m, "bo").await.unwrap();
+    let page: &[u8] = b"page of 1+p1";
+    assert!(!home.cy.has(&Digest::sha256(page)).await);
+    let two = manifest("2", &[("page.js", page)], &Origin::Upload);
+    home.tools.publish(&two).await.unwrap();
     // It leads to the candidate's page too, which is everyone's from then on.
-    assert!(home.cy.has(&Digest::sha256(b"page")).await);
+    assert!(home.cy.has(&Digest::sha256(page)).await);
+
+    let everyones = [("1".to_owned(), None), ("2".to_owned(), None)];
+    assert_eq!(home.cy.versions().await, everyones);
+    let after = || VersionsArgs {
+        kind: kind(),
+        name: name(),
+        after: Some("1+p1".into()),
+        limit: None,
+    };
+    let next: VersionsPage = home.bo.call(methods::VERSIONS, after()).await.unwrap();
+    assert_eq!(next.items.len(), 1);
+    let e = home
+        .cy
+        .call::<VersionsPage>(methods::VERSIONS, after())
+        .await;
+    assert_eq!(e.unwrap_err().code, Code::NotFound);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -504,10 +531,12 @@ async fn offers_are_the_builders_and_keep_to_one_person() {
     // Offered again it is the same one; for another person it is refused,
     // and so is a version of that name for everyone.
     assert!(!home.builder.offer(&m, "bo").await.unwrap().created);
+    let (everyones, _) = candidate(&home, one.digest(), "1+p0").await;
+    home.tools.publish(&everyones).await.unwrap();
     let refused = [
         home.builder.offer(&m, "cy").await,
         home.tools.publish(&m).await,
-        home.builder.offer(&one, "bo").await,
+        home.builder.offer(&everyones, "bo").await,
     ];
     for refused in refused {
         assert_eq!(refused.unwrap_err().code, Code::Conflict);
@@ -520,6 +549,23 @@ async fn offers_are_the_builders_and_keep_to_one_person() {
     let e = home.tools.publish(&next).await.unwrap_err();
     assert_eq!(e.code, Code::BadManifest, "{e}");
     home.builder.offer(&next, "bo").await.unwrap();
+}
+
+/// What was made at home says so, whatever the builder makes of it: kept, it
+/// must not pass for a version from upstream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_says_that_it_is_a_change() {
+    let home = home(true).await;
+    let one = base(&home).await;
+    let source = home.builder.put(b"a source").await;
+    for origin in [Origin::Upload, Origin::Build { source }] {
+        let m = manifest("9", &[("page.js", b"page")], &origin);
+        let e = home.builder.offer(&m, "bo").await.unwrap_err();
+        assert_eq!(e.code, Code::BadManifest, "{e}");
+        assert!(e.detail.contains("a candidate is a patch"), "{e}");
+    }
+    let e = home.builder.offer(&one, "bo").await.unwrap_err();
+    assert_eq!(e.code, Code::BadManifest, "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

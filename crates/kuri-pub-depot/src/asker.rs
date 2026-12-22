@@ -18,8 +18,12 @@ pub enum Asker {
     /// The home's previewer: reads them all, to show each to whom it is
     /// for, and changes nothing.
     Previewer,
-    /// An owner: reads them all, and keeps one by pointing a channel at it.
-    Owner,
+    /// An owner: reads them all, and keeps one by pointing a channel at it,
+    /// if this is a device they decide from ([`access::decides`]).
+    Owner {
+        /// Whether it is.
+        decides: bool,
+    },
 }
 
 impl Asker {
@@ -37,7 +41,9 @@ impl Asker {
             return Asker::Anyone;
         };
         if caller.role().is_some() && access::is_owner(&caller.claims) {
-            Asker::Owner
+            Asker::Owner {
+                decides: access::decides(&caller.claims),
+            }
         } else {
             Asker::Person(person.as_str().to_owned())
         }
@@ -47,7 +53,7 @@ impl Asker {
     /// held for no one.
     pub fn reads(&self, held_for: Option<&str>) -> bool {
         match (self, held_for) {
-            (_, None) | (Asker::Builder | Asker::Previewer | Asker::Owner, Some(_)) => true,
+            (_, None) | (Asker::Builder | Asker::Previewer | Asker::Owner { .. }, Some(_)) => true,
             (Asker::Person(person), Some(held_for)) => person == held_for,
             (Asker::Anyone, Some(_)) => false,
         }
@@ -98,10 +104,18 @@ mod tests {
             of(&[app.clone(), home.clone(), owner.clone()]),
             Asker::Anyone
         );
-        assert_eq!(
-            of(&[ana.clone(), app.clone(), home.clone(), owner.clone()]),
-            Asker::Owner
-        );
+        for (role, decides) in [("app", true), ("setup", true), ("page", false)] {
+            assert_eq!(
+                of(&[
+                    ana.clone(),
+                    ("role", text(role)),
+                    home.clone(),
+                    owner.clone()
+                ]),
+                Asker::Owner { decides },
+                "{role}"
+            );
+        }
         for short in [
             vec![ana.clone()],
             vec![ana.clone(), home.clone(), owner.clone()],

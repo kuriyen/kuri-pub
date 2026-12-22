@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Role, Service, Value};
+use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
 use kuri_pub::tinker::{
     self, AnswerArgs, FOLLOW_SECS, FollowArgs, Item, MAX_TEXT, STILL_SECS, SayArgs, StopArgs,
     Welcome,
@@ -46,11 +46,6 @@ pub struct Bridge {
 struct Conversation {
     host: Host,
     followers: Arc<Semaphore>,
-}
-
-fn is_owner_device(caller: &Caller) -> bool {
-    // Never a page: the assistant can change those.
-    matches!(caller.role(), Some(Role::App | Role::Setup)) && access::is_owner(&caller.claims)
 }
 
 fn read<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, Fault> {
@@ -102,7 +97,8 @@ impl Bridge {
                 "this device is no one's: the assistant speaks with its own person",
             )
         })?;
-        if !is_owner_device(caller) {
+        // Never from a page: the assistant can change those.
+        if !access::decides(&caller.claims) {
             return Err(Fault::new(
                 Code::ReadOnly,
                 "the assistant speaks with an owner, in the app or on the setup page",

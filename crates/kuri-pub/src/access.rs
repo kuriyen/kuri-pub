@@ -141,17 +141,31 @@ pub fn is_owner(claims: &Value) -> bool {
     says_yes(claims, "household") && says_yes(claims, "owner")
 }
 
+/// Whether `claims` are those of a device from which an owner decides: an
+/// owner's, whose program no change made at home can reach. That is the
+/// native app and the setup page. An owner's everyday page reads what they
+/// may read and decides nothing, since a change may have written it.
+pub fn decides(claims: &Value) -> bool {
+    is_owner(claims)
+        && matches!(said(claims, "role"), Some(Value::Text(role)) if role == "app" || role == "setup")
+}
+
 fn says_yes(claims: &Value, key: &str) -> bool {
+    matches!(said(claims, key), Some(Value::Bool(true)))
+}
+
+/// What `claims` say of `key`: nothing, if they say it twice.
+fn said<'a>(claims: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Map(entries) = claims else {
-        return false;
+        return None;
     };
     let mut said = entries
         .iter()
         .filter(|(k, _)| matches!(k, Value::Text(k) if k == key));
-    matches!(
-        (said.next(), said.next()),
-        (Some((_, Value::Bool(true))), None)
-    )
+    match (said.next(), said.next()) {
+        (Some((_, value)), None) => Some(value),
+        _ => None,
+    }
 }
 
 impl Method {
@@ -218,6 +232,45 @@ mod tests {
         assert!(Method::of(PUB, "offer").unwrap().serves(BUILDER));
         // The drive's `put` is another method of the same name.
         assert_eq!(Method::of(DRIVE, "put").unwrap().kind, Member);
+    }
+
+    #[test]
+    fn an_owner_decides_where_no_change_can_reach() {
+        let claims = |entries: &[(&str, Value)]| {
+            Value::Map(
+                entries
+                    .iter()
+                    .map(|(k, v)| (Value::Text((*k).into()), v.clone()))
+                    .collect(),
+            )
+        };
+        let role = |role: &str| ("role", Value::Text(role.into()));
+        let (home, owner) = (
+            ("household", Value::Bool(true)),
+            ("owner", Value::Bool(true)),
+        );
+        for (word, decided) in [
+            ("app", true),
+            ("setup", true),
+            ("page", false),
+            ("preview", false),
+            ("agent", false),
+            ("service", false),
+            ("later", false),
+        ] {
+            let said = claims(&[role(word), home.clone(), owner.clone()]);
+            assert_eq!(decides(&said), decided, "{word}");
+            assert!(is_owner(&said), "an owner all the same");
+        }
+        for short in [
+            claims(&[home.clone(), owner.clone()]),
+            claims(&[role("app"), home.clone()]),
+            claims(&[role("app"), owner.clone()]),
+            // Said twice, it says nothing.
+            claims(&[role("page"), role("app"), home, owner]),
+        ] {
+            assert!(!decides(&short), "{short:?}");
+        }
     }
 
     #[test]
