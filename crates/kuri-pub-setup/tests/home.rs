@@ -25,7 +25,8 @@ use kuri_link::{
     Ticket, Value, from_value, to_value,
 };
 use kuri_pub::access::{self, Method, MethodKind};
-use kuri_pub_setup::contract::{self, Apps, FORGET, ForgetArgs, Household, Issued, Made};
+use kuri_pub::forget::{FORGET, ForgetArgs};
+use kuri_pub_setup::contract::{self, Apps, Household, Issued, Made};
 use kuri_pub_setup::gateway::{Control, Socket};
 use kuri_pub_setup::household::Role;
 use kuri_pub_setup::log::{ReadArgs, WriteArgs, Written};

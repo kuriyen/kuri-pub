@@ -10,7 +10,8 @@
 use std::collections::BTreeSet;
 
 use kuri_link::Scope;
-use kuri_pub::access::{self, Method};
+use kuri_pub::access::{self, Method, MethodKind};
+use kuri_pub::forget::FORGET;
 use kuri_pub::{drive, library, methods, preview};
 
 use crate::contract;
@@ -85,15 +86,16 @@ impl Catalog {
     }
 
     /// What the client setup calls others with may use: the household's log,
-    /// [`FORGET`](contract::FORGET) at every service, and whatever else names
-    /// setup. It is the same whichever services the home runs, so setup need
-    /// not pair again for each it adds.
+    /// [`FORGET`] at every service, and whatever else names setup. It is the
+    /// same whichever services the home runs, so setup need not pair again for
+    /// each it adds.
     pub fn for_setup(&self) -> Scope {
         let mut services = self.0.clone();
         for served in services.values_mut() {
             let forgets: Vec<Served> = served
                 .iter()
-                .map(|s| self::served(&s.app, contract::FORGETS))
+                .filter(|s| Method::of(s.methods, FORGET).is_none())
+                .map(|s| self::served(&s.app, FORGETS))
                 .collect();
             served.extend(forgets);
         }
@@ -101,6 +103,13 @@ impl Catalog {
         grants::service(access::SETUP, &services)
     }
 }
+
+/// [`FORGET`], for the services whose tables do not have it yet.
+const FORGETS: &[Method] = &[Method {
+    name: FORGET,
+    kind: MethodKind::Service,
+    services: &[access::SETUP],
+}];
 
 /// These services, whatever they are.
 impl From<Services> for Catalog {

@@ -1,7 +1,7 @@
 //! What setup agrees on with who calls it, and with whom it calls: the
 //! methods of the Kuri Link app [`APP`], which the setup page and the native
-//! app on an owner's device reach it by, and [`FORGET`], which it asks of
-//! every service.
+//! app on an owner's device reach it by. What it asks of every service is
+//! [`kuri_pub::forget`].
 //!
 //! Every method of [`APP`] is an owner's ([`METHODS`]), what only shows the
 //! household included, but for two that are for anyone in the home:
@@ -19,7 +19,7 @@
 //! These types are to move to the contract crate, `kuri-pub`, with the
 //! tables of the other services.
 
-use kuri_pub::access::{self, Method, MethodKind};
+use kuri_pub::access::{Method, MethodKind};
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 
@@ -102,28 +102,6 @@ const fn owners(name: &'static str) -> Method {
         kind: MethodKind::Owner,
         services: &[],
     }
-}
-
-/// `call`, of every app of every service: the person no longer has the
-/// service, which is to drop what it keeps of them; [`ForgetArgs`]. What it
-/// answers is not read. A service that has answered the same number for that
-/// person, or a later one, answers again and does nothing.
-pub const FORGET: &str = "forget";
-
-/// [`FORGET`], as each service's table is to have it.
-pub const FORGETS: &[Method] = &[Method {
-    name: FORGET,
-    kind: MethodKind::Service,
-    services: &[access::SETUP],
-}];
-
-/// Arguments of [`FORGET`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForgetArgs {
-    /// The person's name.
-    pub person: String,
-    /// The number of the change that took the service from them.
-    pub number: u64,
 }
 
 /// The reply to [`APPS`]. More may be said here later; a reader takes no
@@ -432,6 +410,5 @@ mod tests {
             assert_eq!(method.kind, kind, "{}", method.name);
             assert!(method.services.is_empty(), "{}", method.name);
         }
-        assert!(FORGETS[0].serves(access::SETUP) && FORGETS[0].kind == MethodKind::Service);
     }
 }

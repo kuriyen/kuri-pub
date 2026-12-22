@@ -13,8 +13,8 @@ use kuri_link::{
     AppError, BoxFuture, Caller, Gateway, Node, NodeKey, PairedAs, Pairing, PeerAddr, PeerSet,
     Person, Registration, Relays, Scope, Service, Value, from_value, to_value,
 };
+use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub_setup::catalog::Catalog;
-use kuri_pub_setup::contract::{FORGET, ForgetArgs};
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::Socket;
 use kuri_pub_setup::household::Change;
