@@ -1,22 +1,23 @@
-# pub's drive (proposed)
+# pub's drive
 
-pub's drive is a home's files, browsed, fetched and added to from pub's
-front anywhere a paired device reaches. The files stay where they are, as
-ordinary files in ordinary folders on the machine that stores them: the
-drive adds no store, no database and no copy. A PC at home keeps reading
-the same folders over its network share, as it does today; the drive is how
-everything else reaches them.
+pub's drive is a home's files, browsed, fetched and added to from anywhere a
+paired device reaches. The files stay where they are, as ordinary files in
+ordinary folders on the machine that stores them: the drive adds no store,
+no database and no copy. A PC at home keeps reading the same folders over
+its network share, as it does today; the drive is how everything else
+reaches them.
 
-A server, the crate `kuri-pub-drive`, runs on the storage host, beside the
-folders, and puts them behind the home's Kuri Link gateway as the app
-`pub-drive`, registered with the gateway itself as the library's bridge
-is. It answers each person as themselves, by what the gateway says of
-each request, so no facade passes drive requests on: it would not carry
-who is asking. No file is kept anywhere but the storage host.
+A server, the crate `kuri-pub-drive`, runs on the machine that stores the
+files, beside the folders, and puts them behind the home's Kuri Link gateway
+as the app `pub-drive`, registered with the gateway itself as the library's
+bridge is. It answers each person as themselves, by what the gateway says of
+each request, so no facade passes drive requests on: it would not carry who
+is asking.
 
-Nothing here is released: it is the shape proposed before the code.
+[Setting it up](#setting-it-up) goes step by step. The rest says what the
+drive promises, and to whom.
 
-## What it is not
+## What it does not do
 
 The drive is the open part: browsing, fetching, adding, moving and taking
 away files, in the folders a home chose to share. Sharing links, a file's
@@ -27,6 +28,194 @@ thumbnails or play anything: books are read through pub's library, and
 films and music will be played through their own app, from the same
 folders.
 
+Know these too before you rely on it:
+
+- pub's front has no place for the drive yet. What is here is the server and
+  its contract, for a program to call.
+- It is no backup. The trash is on the same disk as the files.
+- The trash is emptied by hand ([The trash](#the-trash)). Until then what
+  was removed or replaced takes up its room.
+- An upload broken off begins again from its start. A fetch goes on from
+  where it stopped.
+- Whoever may change a place can fill its disk: only the size of one file
+  is capped. An upload that stops sending keeps what it sent until its
+  connection closes.
+- It changes nothing on a network share, on a FAT disk, or on a disk
+  mounted inside a place ([What a place is on](#what-a-place-is-on)).
+
+## Setting it up
+
+You need:
+
+- the machine that stores the files. It runs Linux 3.10 or later, with
+  `/proc`; the drive runs on it and not on one that only mounts its folders
+  over the network;
+- a Kuri Link gateway, 0.7.0 or later, that this machine reaches
+  ([its docs](https://github.com/kuriyen/kuri-link) say how to run one).
+
+The names and paths below are examples.
+
+1. **Build it**, with the Rust that `rust-toolchain.toml` names, which
+   `rustup` fetches by itself, and a C compiler:
+
+   ```text
+   cargo build --release --locked -p kuri-pub-drive
+   ```
+
+   The program is `target/release/kuri-pub-drive`; copy it to
+   `/usr/local/bin`. For a storage box with another processor, or an older
+   system, build one that needs nothing of the box's own libraries. For a
+   32-bit ARM box, with clang:
+
+   ```text
+   export CC_armv7_unknown_linux_musleabihf=clang
+   export CFLAGS_armv7_unknown_linux_musleabihf=--target=armv7-unknown-linux-musleabihf
+   export AR_armv7_unknown_linux_musleabihf=ar
+   export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=rust-lld
+   cargo build --release --locked -p kuri-pub-drive --target armv7-unknown-linux-musleabihf
+   ```
+
+2. **Give it a user of its own**, never root, and let that user into the
+   folders it is to serve. It must be able to read them, and to change those
+   that are changed through it. A group that everyone at home is in does
+   both, and keeps what the drive makes open to the PCs on the share, and
+   theirs to it:
+
+   ```text
+   useradd --system --home-dir /var/lib/kuri-pub-drive --shell /usr/sbin/nologin kuri-pub-drive
+   install -d -m 700 -o kuri-pub-drive -g kuri-pub-drive /var/lib/kuri-pub-drive
+
+   groupadd family
+   usermod --append --groups family kuri-pub-drive
+   chgrp -R family /srv/family
+   find /srv/family -type d -exec chmod 2770 {} +
+   find /srv/family -type f -exec chmod 660 {} +
+   ```
+
+3. **Say what it serves**, in `/etc/kuri-pub-drive.toml`:
+
+   ```toml
+   state = "/var/lib/kuri-pub-drive"  # its key and the gateway's address
+   library = ["/srv/books"]           # the folders pub's library serves, or []
+
+   [[place]]
+   name = "Family"
+   path = "/srv/family"
+   write = "everyone"
+   ```
+
+   `library` must be said. [Places](#places) has the rest: who may read and
+   who may change each, and a folder of each person's own. Keep out of every
+   place what other services keep to themselves: the gateway's directory, a
+   depot's store, the library bridge's `state`, and this file. The drive
+   knows only of its own.
+
+4. **Pair it with the gateway.** On the gateway's machine, as the user that
+   runs the gateway:
+
+   ```text
+   kuri-link-gateway pair back-end
+   ```
+
+   It prints a ticket, good once and for ten minutes. On the drive's
+   machine, put it in `gateway.ticket` in `state`, where only the drive's
+   user can read it (paste it, then Enter and Ctrl-D):
+
+   ```text
+   install -m 600 -o kuri-pub-drive -g kuri-pub-drive /dev/stdin /var/lib/kuri-pub-drive/gateway.ticket
+   ```
+
+5. **Start it**, once by hand, to see what it says:
+
+   ```text
+   sudo -u kuri-pub-drive kuri-pub-drive /etc/kuri-pub-drive.toml
+   ```
+
+   ```text
+   serving pub-drive as 3f1c7a09d2 through the gateway 9a04be61f7: Family (/srv/family)
+   registered with the gateway: devices paired with it reach the drive
+   ```
+
+   It pairs, removes the ticket, and finds the gateway by itself from then
+   on. This first time it may say, before the second line, that the gateway
+   refused it: it had asked before it was paired. If it does not start, it
+   says why and which folder it is about. Then have the system start it,
+   after the disks are mounted. With systemd, in
+   `/etc/systemd/system/kuri-pub-drive.service`:
+
+   ```ini
+   [Unit]
+   Description=pub's drive
+   RequiresMountsFor=/srv/family /srv/books
+   Wants=network-online.target
+   After=network-online.target
+
+   [Service]
+   User=kuri-pub-drive
+   ExecStart=/usr/local/bin/kuri-pub-drive /etc/kuri-pub-drive.toml
+   Restart=on-failure
+   RestartSec=5s
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```text
+   systemctl enable --now kuri-pub-drive
+   ```
+
+6. **Let people in.** Each device is paired for a person and with a role, on
+   the gateway's machine:
+
+   ```text
+   kuri-link-gateway pair phone --role app --app pub-drive --person ana --adult
+   kuri-link-gateway pair phone --role app --app pub-drive --person bo
+   kuri-link-gateway household
+   ```
+
+   `ana` is an adult, and `bo`, of whom nothing else is said, under age. Add
+   `--app` once more for each other app the device may use. For a device
+   already paired, `kuri-link-gateway scope KEY` with every `--app` it is to
+   have, the drive's among them, gives it those; `kuri-link-gateway status`
+   shows the keys. [Who](#who) says what each person and device gets.
+
+Start the drive again after changing its config, and after mounting or moving
+any folder it names.
+
+### Moving over an installation from before
+
+One whose config lists the `adults` moves over in this order. Until the last
+step everything works as it did.
+
+1. Bring the gateway to Kuri Link 0.7.0 or later. Copy its directory first:
+   an older gateway does not start on what a newer one has written.
+2. Say who lives in the home, each person once, with `--adult` or `--owner`
+   for those who are:
+
+   ```text
+   kuri-link-gateway pair phone --nothing --person ana --adult
+   kuri-link-gateway pair phone --nothing --person bo
+   kuri-link-gateway household
+   ```
+
+   Saying it is all the first two are for. Each also prints a ticket, which
+   no device needs: withdraw it (`kuri-link-gateway withdraw NAME`, with the
+   ticket's name) or let it expire. Check the names against `household`
+   before going on: by hand, someone said to be an adult cannot be made a
+   minor again. Someone left out is refused by the drive from the last step
+   on. If the library's bridge has moved over already, this is done.
+3. Stop the drive, take the line `adults` out of its config, add `library`
+   if it is not there, and start the new one.
+
+The places, their files and their trash stay as they are. Two things change:
+
+- A device paired before there were roles is a `preview`, which only looks,
+  and a role never changes. To add files from it, unpair it
+  (`kuri-link-gateway unpair KEY`) and pair it anew with `--role app`.
+- The new drive does not start on a config the old one took if two folders in
+  it meet, or it cannot tell whether they do, or a place that is changed is
+  on a network share or a FAT disk. It says which.
+
 ## Places
 
 > **Changing:** [setup.md](setup.md#the-drive). Places move out of the config
@@ -35,23 +224,23 @@ folders.
 > describes the config this replaces.
 
 A home does not give the drive its disks. It names **places**: folders on
-the storage host, each with who may see it and who may change it.
+this machine, each with who may see it and who may change it.
 
 ```toml
 [[place]]
 name = "Mine"                     # what the front shows
-path = "/volume1/home/{person}"   # {person}: each person's own folder
+path = "/srv/home/{person}"       # {person}: each person's own folder
 write = "self"
 
 [[place]]
 name = "Family"
-path = "/volume1/family"
+path = "/srv/family"
 read = ["ana", "bo", "di"]
 write = ["ana", "bo"]
 
 [[place]]
 name = "Films"
-path = "/volume1/films"
+path = "/srv/films"
 read = "adults"
 kind = "video"                    # a hint for the front, below
 ```
@@ -72,6 +261,8 @@ kind = "video"                    # a hint for the front, below
 - `kind` (`files` by default, `books`, `video`, `music`, `games`; any
   other word is refused) tells the front which app opens what is inside.
   The drive itself treats every place alike.
+- `max_file_gib`, beside `state` at the top, is the largest file a `put`
+  takes: 64 if it is not said.
 - **Books stay with the library.** A minor's books are kept from them by
   their age rating, which only the library applies. A folder the library
   serves is therefore never in a place, whoever may read it: a place for
@@ -81,13 +272,17 @@ kind = "video"                    # a hint for the front, below
   place whose folder is, holds or is inside one of them. Adults manage the
   library's files over the home's share.
 
-**How folders are told apart.** Before it answers anyone, the drive opens
-each place's folder and finds each of the library's, and goes by the folders
-themselves, not by their paths: a link to a library folder is that folder,
-and so is a mount of it, or of a part of a disk that holds it, wherever it
-is mounted (a container's volumes are such mounts), or one mounted somewhere
-inside a place. From then on it serves the folders it opened, whatever their
-paths lead to later. So:
+One drive at a time changes a folder: a second, started on a folder of the
+first's, is refused.
+
+### How folders are told apart
+
+Before it answers anyone, the drive opens each place's folder and finds each
+of the library's, and goes by the folders themselves, not by their paths: a
+link to a library folder is that folder, and so is a mount of it, or of a
+part of a disk that holds it, wherever it is mounted (a container's volumes
+are such mounts), or one mounted somewhere inside a place. From then on it
+serves the folders it opened, whatever their paths lead to later. So:
 
 - The drive must see the library's folders, though it needs no right to read
   what is in them. In a container, mount them too, read-only. One that is not
@@ -108,26 +303,25 @@ paths lead to later. So:
 - It does not see that a file in a place is a copy of a book, or a hard link
   to one.
 
-**What a place is on.** A place that is changed is on a file system of this
-machine's own disks, and one that keeps files apart from each other: over a
-network share (NFS, SMB, a virtual machine's shared folder) the drive would
-learn late or never that a PC changed a file, and FAT and exFAT keep too
-little of a file to tell. The drive refuses to change anything on those, by
-name; a place that is only read may be on them.
+### What a place is on
+
+A place that is changed is on a file system of this machine's own disks, and
+one that keeps files apart from each other: ext4, XFS, Btrfs, ZFS and the
+like. Over a network share (NFS, SMB, a virtual machine's shared folder) the
+drive would learn late or never that a PC changed a file, and FAT and exFAT
+keep too little of a file to tell. The drive refuses to change anything on
+those, by name. A place that is only read may be on them.
 
 A disk mounted inside a place is only read as well, since nothing can be
 renamed from one file system to another: every change there is refused,
 `storage`. To change what is on it, mount it elsewhere and make it a place of
 its own.
 
-One drive at a time changes a folder: a second, started on a folder of the
-first's, is refused.
-
 ## Who
 
-As the library's: a person is a name the gateway pairs devices for, and
-the gateway tells the drive whose device is calling in each request's
-claims. The drive believes nothing else, never a name in the arguments.
+A person is a name the gateway pairs devices for, and the gateway tells the
+drive whose device is calling in each request's claims. The drive believes
+nothing else, never a name in the arguments.
 
 Who lives in the home, and who among them is an adult, is one list, the
 household, kept at the gateway (Kuri Link 0.7.0 or later) and said on every
@@ -151,21 +345,17 @@ the household, and under age.
   role is not said, it is `no_person`. The gateway holds each device to the
   methods it was paired for already; the drive checks again, by the table
   every service of pub's sorts its methods in.
-- A device paired before there were roles is a `preview`, and a role never
-  changes: to add files from it, unpair it and pair it anew with
-  `--role app`.
 - By hand, a pairing says it: `kuri-link-gateway pair phone --person NAME`,
   with `--adult` or `--owner`; with neither, a new NAME is a minor. With
   `--nothing` in place of the apps it only says it, for a person whose
   devices are paired already. `kuri-link-gateway household` shows the list.
 
-A config from before that lists the `adults` itself is refused at start.
-Say each of them to the gateway, look at `household`, then take the line
-out.
+A config from before that lists the `adults` itself is refused at start
+([Moving over](#moving-over-an-installation-from-before)).
 
-The drive runs as one user of the storage host, which owns the places'
-folders or may write them, and nothing else. Every person's rights are the
-drive's own checks above; the host's permissions only bound them.
+The drive runs as one user of this machine, which owns the places' folders
+or may write them, and nothing else. Every person's rights are the drive's
+own checks above; the machine's permissions only bound them.
 
 **Who may open what the drive makes, over the share,** is said by the folder
 it is made in, and not by the drive's umask: a new folder has its folder's
@@ -323,8 +513,10 @@ for none of this:
   nothing by its name.
 - A file's times move with the kernel's clock, by steps of up to 10 ms. A PC
   that writes a file twice in one step, leaving its size, gives both the same
-  tag. What the drive then replaces or removes is still in the trash, with
-  the last of what was written.
+  tag. On a disk that keeps whole seconds only (ext3, or an ext4 made with
+  small inodes, as on some older boxes) the step is a second. What the drive
+  then replaces or removes is still in the trash, with the last of what was
+  written.
 
 ### The trash
 
@@ -342,33 +534,3 @@ find /srv/family/.kuri-drive/trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -
 
 A place with `{person}` has a trash in each person's folder:
 `/srv/home/*/.kuri-drive/trash`.
-
-## Running it
-
-```text
-kuri-pub-drive CONFIG
-```
-
-CONFIG is TOML, the places above and:
-
-```toml
-state = "/var/lib/kuri-pub-drive"
-library = ["/volume1/books"]  # the folders pub's library serves
-max_file_gib = 64             # optional: the largest file put takes
-```
-
-As the library's bridge: its key and the gateway's address are in `state`,
-and the first time it pairs once from a back-end ticket left there as
-`gateway.ticket`. It runs read-write only on the places' folders, with no
-other share mounted.
-
-It runs on the machine that stores the folders, beside them.
-
-## Order of work
-
-1. The contract module and its tests (paths, tags, the encoding). Done.
-2. The server: places, `list`, `stat`, `get`, then `put`, `mkdir`, `move`,
-   `remove`, `trash`, `restore`, each tested on a real directory, links
-   and races included. Done.
-3. On the storage host, beside the library's bridge.
-4. The front: a Drive place beside Library.

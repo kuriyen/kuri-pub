@@ -1,5 +1,5 @@
 //! What the drive reads at start: its config, and the places it serves
-//! (docs/drive.md, "Places" and "Running it").
+//! (docs/drive.md, "Places" and "Setting it up").
 //!
 //! ```toml
 //! # Where the drive keeps its key and the gateway's address.
