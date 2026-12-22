@@ -13,7 +13,7 @@
 //! methods it was paired for; the drive looks again, so that one paired for
 //! too much by hand can still change nothing it should not.
 
-use kuri_link::{Caller, Role};
+use kuri_link::{Caller, Person, Role};
 use kuri_pub::access::{self, Method, MethodKind, says};
 use kuri_pub::{Code, Fault};
 
@@ -21,6 +21,7 @@ use kuri_pub::{Code, Fault};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asker {
     person: String,
+    owner: bool,
     adult: bool,
     changes: bool,
 }
@@ -29,23 +30,13 @@ impl Asker {
     /// Who `caller` is: refused unless the claims name a person, say they are
     /// of the household, and give the device a role that may use the drive.
     pub fn of(caller: &Caller) -> Result<Asker, Fault> {
-        let Some(person) = caller.person() else {
-            return Err(Fault::new(
-                Code::NoPerson,
-                "this device is no one's: pair it for a person to use the drive",
-            ));
-        };
-        if says(&caller.claims, "household") != Some(true) {
-            return Err(Fault::new(
-                Code::NoPerson,
-                format!("the home's gateway does not say {person} is of the household"),
-            ));
-        }
+        let person = person(caller)?;
+        let owner = access::is_owner(&caller.claims);
         let changes = match caller.role() {
             Some(Role::App | Role::Page) => true,
             Some(Role::Preview) => false,
             // A setup page shows an owner what every service holds.
-            Some(Role::Setup) if access::is_owner(&caller.claims) => false,
+            Some(Role::Setup) if owner => false,
             Some(Role::Setup) | None => {
                 return Err(Fault::new(
                     Code::NoPerson,
@@ -55,6 +46,7 @@ impl Asker {
         };
         Ok(Asker {
             person: person.as_str().to_owned(),
+            owner,
             adult: says(&caller.claims, "minor") == Some(false),
             changes,
         })
@@ -65,14 +57,29 @@ impl Asker {
     pub(crate) fn known(person: &str, adult: bool) -> Asker {
         Asker {
             person: person.into(),
+            owner: false,
             adult,
             changes: true,
+        }
+    }
+
+    /// The same person, an owner of the home.
+    #[cfg(test)]
+    pub(crate) fn an_owner(self) -> Asker {
+        Asker {
+            owner: true,
+            ..self
         }
     }
 
     /// The person's name.
     pub fn person(&self) -> &str {
         &self.person
+    }
+
+    /// Whether the household says they are an owner of the home.
+    pub fn owner(&self) -> bool {
+        self.owner
     }
 
     /// Whether the household says they are an adult.
@@ -90,6 +97,23 @@ impl Asker {
 /// sort their methods in; one the table has not is taken to.
 pub(crate) fn is_change(method: &str) -> bool {
     Method::of(access::DRIVE, method).is_none_or(|m| m.kind != MethodKind::Read)
+}
+
+/// The person of the household `caller`'s device is.
+fn person(caller: &Caller) -> Result<Person, Fault> {
+    let Some(person) = caller.person() else {
+        return Err(Fault::new(
+            Code::NoPerson,
+            "this device is no one's: pair it for a person to use the drive",
+        ));
+    };
+    if says(&caller.claims, "household") != Some(true) {
+        return Err(Fault::new(
+            Code::NoPerson,
+            format!("the home's gateway does not say {person} is of the household"),
+        ));
+    }
+    Ok(person)
 }
 
 #[cfg(test)]

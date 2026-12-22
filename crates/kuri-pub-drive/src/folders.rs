@@ -18,7 +18,7 @@
 //! so a link or a mount changed afterwards leads it nowhere else.
 
 use std::ffi::OsString;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -115,11 +115,11 @@ fn open_among(config: &Config, mounts: &Mounts) -> Result<Vec<OwnedFd>, String> 
 
 /// Keeps the folder `fd` for this drive alone, for as long as it is open:
 /// another drive would take what this one has on its way in for left over,
-/// and clear it.
-pub(crate) fn hold(fd: &OwnedFd) -> Result<(), String> {
+/// and clear it. `busy` is what is said if one has it.
+pub(crate) fn hold(fd: impl AsFd, busy: &str) -> Result<(), String> {
     match rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(()),
-        Err(Errno::WOULDBLOCK) => Err("another drive is serving this folder".into()),
+        Err(Errno::WOULDBLOCK) => Err(busy.into()),
         Err(e) => Err(format!("its folder cannot be locked: {e}")),
     }
 }
@@ -592,12 +592,12 @@ mod tests {
         let (_root, r) = disk();
         let family = config(&r, &place(&r, "/family", "\"everyone\""));
         let first = open(&family).unwrap();
-        hold(&first[0]).unwrap();
+        hold(&first[0], "another drive").unwrap();
         let second = open(&family).unwrap();
-        let e = hold(&second[0]).unwrap_err();
+        let e = hold(&second[0], "another drive").unwrap_err();
         assert!(e.contains("another drive"), "{e}");
         drop(first);
-        hold(&second[0]).unwrap();
+        hold(&second[0], "another drive").unwrap();
     }
 
     fn at(mounts: &str, path: &str) -> At {

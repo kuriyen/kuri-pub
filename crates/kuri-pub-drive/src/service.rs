@@ -85,7 +85,8 @@ impl Drive {
                 // Of one no one may change, nothing is written: it may be
                 // mounted read-only, and be another drive's too.
                 if !rule.is_only_read() {
-                    folders::hold(&folder).map_err(|e| format!("place {:?}: {e}", rule.name))?;
+                    folders::hold(&folder, "another drive is serving this folder")
+                        .map_err(|e| format!("place {:?}: {e}", rule.name))?;
                 }
                 Ok(match &rule.folder {
                     Folder::PerPerson(_) => Opened::PerPerson(Arc::new(folder)),
