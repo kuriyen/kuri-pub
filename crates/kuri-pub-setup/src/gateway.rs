@@ -12,6 +12,13 @@
 //! serve every device at once with what the device had before, one whose
 //! person just lost a service included.
 //!
+//! **Whose a device is, the gateway is asked.** A phone that redeems a ticket
+//! made for someone else is theirs from then on, and its requests say so,
+//! before the household holds it as theirs. Given what the person before had,
+//! it would reach for the new one what they were never given. So a device
+//! that the gateway holds as anything but what the household says is given
+//! nothing.
+//!
 //! See `docs/setup.md`, "The household".
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,73 +28,14 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kuri_link::{Role, Scope};
+use kuri_link::{Scope, Ticket, TicketState};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use crate::forgets::Forgets;
-use crate::grants::{self, Holder, Services};
-
-/// The household as kuri-dot's log says it up to some number.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Home {
-    /// Who lives in the home, by name.
-    pub persons: BTreeMap<String, Resident>,
-    /// The names of persons removed.
-    pub removed: BTreeSet<String>,
-    /// The paired devices, by key.
-    pub devices: BTreeMap<String, Device>,
-    /// The names of the tickets not yet redeemed or withdrawn.
-    pub tickets: BTreeSet<String>,
-}
-
-/// A person in the household.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Resident {
-    /// Whether they are under age.
-    pub minor: bool,
-    /// Whether they are an owner.
-    pub owner: bool,
-    /// The services given to them by name.
-    pub given: BTreeSet<String>,
-}
-
-/// A paired device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    /// Whose it is.
-    pub person: String,
-    /// What it is paired as.
-    pub role: Role,
-}
-
-impl Home {
-    /// What `person` has of the services, with what `forgets` still keeps
-    /// them from; `None` for someone the household does not hold.
-    pub fn holder(&self, person: &str, forgets: &Forgets) -> Option<Holder> {
-        self.persons.get(person).map(|resident| Holder {
-            owner: resident.owner,
-            given: resident.given.clone(),
-            withheld: forgets.withheld(person),
-        })
-    }
-
-    /// The household as the gateway's `household set` takes it.
-    fn words(&self) -> impl Iterator<Item = String> {
-        let persons = self.persons.iter().map(|(name, resident)| {
-            let what = match (resident.owner, resident.minor) {
-                (true, false) => "owner",
-                (false, false) => "adult",
-                // kuri-dot lets no minor be an owner. Were one ever said to
-                // be, they would be the narrower of the two.
-                (_, true) => "minor",
-            };
-            format!("{name}={what}")
-        });
-        persons.chain(self.removed.iter().map(|name| format!("{name}=removed")))
-    }
-}
+use crate::grants::{self, Services};
+use crate::household::{Device, Home, Role};
 
 /// Why the gateway did not do as told.
 #[derive(Debug)]
@@ -96,6 +44,8 @@ pub enum ControlError {
     Unreachable(io::Error),
     /// It refused, and says why.
     Refused(String),
+    /// Its answer is not one this setup reads: another version's, say.
+    Unreadable(String),
 }
 
 impl fmt::Display for ControlError {
@@ -103,6 +53,9 @@ impl fmt::Display for ControlError {
         match self {
             ControlError::Unreachable(e) => write!(f, "the gateway did not answer: {e}"),
             ControlError::Refused(why) => write!(f, "the gateway refused: {why}"),
+            ControlError::Unreadable(what) => {
+                write!(f, "the gateway's answer does not read: {what:?}")
+            }
         }
     }
 }
@@ -154,6 +107,152 @@ impl Control for Socket {
     }
 }
 
+/// Where the gateway's copy of the household stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// Setup has never given it one: each pairing made by hand says whose it
+    /// is.
+    ByHand,
+    /// At this change.
+    At(u64),
+    /// At this change, and serving no person's device until it is given the
+    /// household again, as after a start.
+    Held(u64),
+}
+
+/// Where the copy of the household stands.
+pub async fn stands(gateway: &impl Control) -> Result<Stands, ControlError> {
+    let answer = gateway.ask("household").await?;
+    let line = answer.lines().next().unwrap_or_default();
+    if line.starts_with("household by hand (") {
+        return Ok(Stands::ByHand);
+    }
+    let read = line
+        .strip_prefix("household from setup at ")
+        .and_then(|rest| {
+            let end = rest.find(|c: char| !c.is_ascii_digit())?;
+            let number = rest[..end].parse().ok()?;
+            match &rest[end..] {
+                after if after.starts_with(" (") => Some(Stands::At(number)),
+                after if after.starts_with(", held ") => Some(Stands::Held(number)),
+                _ => None,
+            }
+        });
+    read.ok_or_else(|| ControlError::Unreadable(line.to_owned()))
+}
+
+/// How long a ticket of the gateway's can be redeemed.
+pub const TICKET_LIFE: Duration = Duration::from_secs(10 * 60);
+
+/// A ticket that makes the device that redeems it `device`, and allows it
+/// nothing. A page's is good on the page at `origin` alone.
+pub async fn issue(
+    gateway: &impl Control,
+    device: &Device,
+    origin: &str,
+) -> Result<Ticket, ControlError> {
+    let (person, role) = (&device.person, device.role);
+    // Each is one word of a command. With a space in it, it would say more,
+    // such as what the device may use.
+    let words = [person.as_str(), origin].into_iter();
+    let words = words.chain(device.agent.as_deref());
+    if let Some(word) = words.into_iter().find(|w| w.contains(char::is_whitespace)) {
+        return Err(ControlError::Refused(format!("{word:?} is not one word")));
+    }
+    let what = match (role, &device.agent) {
+        (_, Some(name)) => format!("agent {name}"),
+        (Role::App, None) => "phone --role app".to_owned(),
+        (_, None) => format!("browser --role {role} --origin {origin}"),
+    };
+    let answer = gateway
+        .ask(&format!("pair {what} --person {person} --nothing"))
+        .await?;
+    // What it answered is a secret, and is not in the error.
+    let unreadable = |e: kuri_link::TicketError| ControlError::Unreadable(e.to_string());
+    answer.trim().parse().map_err(unreadable)
+}
+
+/// Where the ticket named `ticket` stands.
+pub async fn ticket(gateway: &impl Control, ticket: &str) -> Result<TicketState, ControlError> {
+    let answer = gateway.ask(&format!("ticket {ticket}")).await?;
+    let state = match answer.trim_end().split_once(' ') {
+        Some(("redeemed", key)) => key.parse().ok().map(TicketState::Redeemed),
+        Some(_) => None,
+        None => match answer.trim_end() {
+            "live" => Some(TicketState::Live),
+            "redeeming" => Some(TicketState::Redeeming),
+            "gone" => Some(TicketState::Gone),
+            _ => None,
+        },
+    };
+    state.ok_or(ControlError::Unreadable(answer))
+}
+
+/// Withdraws the ticket named `ticket`; whether it could still be redeemed.
+pub async fn withdraw(gateway: &impl Control, ticket: &str) -> Result<bool, ControlError> {
+    match gateway.ask(&format!("withdraw {ticket}")).await {
+        Ok(_) => Ok(true),
+        Err(ControlError::Refused(why)) if why.starts_with(NO_TICKET) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What is paired with the gateway to use services, by key, each in the
+/// gateway's words for it: `ana's app`, `the service builder`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Phones(BTreeMap<String, String>);
+
+impl Phones {
+    /// What the gateway has paired now.
+    pub async fn of(gateway: &impl Control) -> Result<Phones, ControlError> {
+        let answer = gateway.ask("status").await?;
+        Phones::read(&answer).ok_or_else(|| {
+            let line = answer.lines().find(|line| line.starts_with("phones ("));
+            ControlError::Unreadable(line.unwrap_or("no phones listed").to_owned())
+        })
+    }
+
+    /// `status` lists them as
+    ///
+    /// ```text
+    /// phones (2):
+    ///   KEY ana's app, may use only pub/get
+    ///   KEY bo's setup at https://setup.example, may use nothing
+    /// ```
+    fn read(status: &str) -> Option<Phones> {
+        let mut lines = status.lines();
+        let count = lines.find_map(|line| line.strip_prefix("phones ("))?;
+        let count: usize = count.strip_suffix("):")?.parse().ok()?;
+        let phones: BTreeMap<String, String> = lines
+            .take(count)
+            .map(|line| {
+                let (key, rest) = line.strip_prefix("  ")?.split_once(' ')?;
+                let (what, _) = rest.split_once(", may use ")?;
+                Some((key.to_owned(), what.to_owned()))
+            })
+            .collect::<Option<_>>()?;
+        (phones.len() == count).then_some(Phones(phones))
+    }
+
+    /// Whether the gateway holds `key` as `device`.
+    pub fn hold(&self, key: &str, device: &Device) -> bool {
+        let person = &device.person;
+        let said = match &device.agent {
+            Some(name) => format!("{person}'s agent {name}"),
+            None => format!("{person}'s {}", device.role),
+        };
+        self.0
+            .get(key)
+            .and_then(|what| what.strip_prefix(&said))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" at "))
+    }
+
+    /// Whether anything is paired with the key `key`.
+    fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+}
+
 /// How far the gateway has been brought, and what it has yet to let go.
 /// Kept on disk with [`Forgets`], after each change and each time the
 /// gateway has been brought to one.
@@ -162,6 +261,10 @@ impl Control for Socket {
 pub struct AtGateway {
     /// The last change the gateway has answered for in full.
     number: u64,
+    /// The first change whose `forget` was answered after someone was given
+    /// the service back, if the gateway has not been told since that they
+    /// have it.
+    again: Option<u64>,
     /// The devices and tickets of the last change taken in.
     devices: BTreeSet<String>,
     tickets: BTreeSet<String>,
@@ -170,6 +273,10 @@ pub struct AtGateway {
     withdraw: BTreeSet<String>,
 }
 
+/// How often whose the devices are may change while they are given what they
+/// may use, before that is left for later.
+const TRIES: usize = 4;
+
 impl AtGateway {
     /// The last change the gateway has answered for in full; `0` before the
     /// first.
@@ -177,23 +284,43 @@ impl AtGateway {
         self.number
     }
 
+    /// The last change that every device has what it says of it.
+    pub fn settled(&self) -> u64 {
+        let before = self.again.map(|number| number.saturating_sub(1));
+        before.unwrap_or(self.number).min(self.number)
+    }
+
+    /// Whether nothing is left to be said to it about change `number`.
+    pub fn stands_at(&self, number: u64) -> bool {
+        self.number == number && self.again.is_none()
+    }
+
+    /// Someone given a service back has it from now on, since the service
+    /// has answered the `forget` owed for change `number`: the gateway is to
+    /// be told what their devices may use.
+    pub fn say_again(&mut self, number: u64) {
+        self.again = Some(self.again.map_or(number, |first| first.min(number)));
+    }
+
     /// Takes in the household after one more change, as
     /// [`Forgets::take`] does.
     pub fn take(&mut self, home: &Home) {
         let devices: BTreeSet<String> = home.devices.keys().cloned().collect();
+        let tickets: BTreeSet<String> = home.tickets.keys().cloned().collect();
         self.unpair
             .extend(self.devices.difference(&devices).cloned());
         // One paired again since is to stay.
         self.unpair.retain(|device| !devices.contains(device));
         self.withdraw
-            .extend(self.tickets.difference(&home.tickets).cloned());
+            .extend(self.tickets.difference(&tickets).cloned());
         self.devices = devices;
-        self.tickets = home.tickets.clone();
+        self.tickets = tickets;
     }
 
     /// Brings the gateway to change `number`, after which the household is
-    /// `home`, and says which of its devices the gateway does not know:
-    /// unpaired there by hand, so they reach nothing.
+    /// `home`, and says which of its devices the gateway does not hold as
+    /// what they are there: unpaired by hand, or paired again as someone
+    /// else's. Those may use nothing.
     ///
     /// Stops at the first thing the gateway does not do. All of it is then
     /// to be said again; what it let go of meanwhile stays noted.
@@ -204,41 +331,115 @@ impl AtGateway {
         home: &Home,
         services: &Services,
         forgets: &Forgets,
-    ) -> Result<Vec<String>, ControlError> {
+    ) -> Result<BTreeSet<String>, ControlError> {
         for ticket in self.withdraw.clone() {
-            withdraw(gateway, &ticket, home).await?;
+            let_go(gateway, &ticket, home).await?;
             self.withdraw.remove(&ticket);
         }
-        for device in self.unpair.clone() {
-            unpair(gateway, &device).await?;
-            self.unpair.remove(&device);
-        }
-        let mut unknown = Vec::new();
-        for (key, device) in &home.devices {
-            let holder = home.holder(&device.person, forgets);
-            let scope = grants::device(device.role, holder.as_ref(), services);
-            match gateway.ask(&format!("scope {key}{}", flags(&scope))).await {
-                Ok(_) => {}
-                Err(ControlError::Refused(why)) if why.starts_with(NOT_A_PHONE) => {
-                    unknown.push(key.clone());
+        if !self.unpair.is_empty() {
+            let redeemed = redeemed(gateway, home).await?;
+            for device in self.unpair.clone() {
+                if redeemed.contains(&device) {
+                    // It redeemed another ticket, and is about to be written
+                    // down as what that one says. Unpaired now, it would have
+                    // to be paired once more.
+                    nothing(gateway, &device).await?;
+                } else {
+                    unpair(gateway, &device).await?;
+                    self.unpair.remove(&device);
                 }
-                Err(e) => return Err(e),
             }
         }
+        let astray = scopes(gateway, home, services, forgets).await?;
         let mut line = format!("household set {number}");
-        for word in home.words() {
+        for word in words(home) {
             line.push(' ');
             line.push_str(&word);
         }
         gateway.ask(&line).await?;
         self.number = number;
-        Ok(unknown)
+        self.again = None;
+        Ok(astray)
     }
 }
 
-/// How the gateway begins its refusals about a key that is not paired.
+/// The household as the gateway's `household set` takes it.
+fn words(home: &Home) -> impl Iterator<Item = String> {
+    let persons = home.persons.iter().map(|(name, resident)| {
+        let what = match (resident.owner, resident.minor) {
+            (true, false) => "owner",
+            (false, false) => "adult",
+            // kuri-dot lets no minor be an owner. Were one ever said to be,
+            // they would be the narrower of the two.
+            (_, true) => "minor",
+        };
+        format!("{name}={what}")
+    });
+    persons.chain(home.removed.iter().map(|name| format!("{name}=removed")))
+}
+
+/// Gives each device of `home` what it may use, and says which of them the
+/// gateway does not hold as what they are there.
+async fn scopes(
+    gateway: &impl Control,
+    home: &Home,
+    services: &Services,
+    forgets: &Forgets,
+) -> Result<BTreeSet<String>, ControlError> {
+    let mut phones = Phones::of(gateway).await?;
+    for _ in 0..TRIES {
+        let mut astray = BTreeSet::new();
+        for (key, device) in &home.devices {
+            if !phones.hold(key, device) {
+                astray.insert(key.clone());
+                if phones.has(key) {
+                    nothing(gateway, key).await?;
+                }
+                continue;
+            }
+            let holder = home.holder(&device.person, forgets);
+            let scope = grants::device(device.role, holder.as_ref(), services);
+            if !give(gateway, key, &scope).await? {
+                astray.insert(key.clone());
+            }
+        }
+        // One may have become someone else's while they were said.
+        let now = Phones::of(gateway).await?;
+        let same =
+            |(key, device): (&String, &Device)| phones.hold(key, device) == now.hold(key, device);
+        if home.devices.iter().all(same) {
+            return Ok(astray);
+        }
+        phones = now;
+    }
+    Err(ControlError::Refused(
+        "whose the devices are changed each time they were told what they may use".into(),
+    ))
+}
+
+/// Lets the device with the key `key` use `scope`; whether it is paired.
+async fn give(gateway: &impl Control, key: &str, scope: &Scope) -> Result<bool, ControlError> {
+    match gateway.ask(&format!("scope {key}{}", flags(scope))).await {
+        Ok(_) => Ok(true),
+        Err(ControlError::Refused(why)) if why.starts_with(NOT_A_PHONE) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Lets the device with the key `key` use nothing. The gateway narrows no
+/// device of a person it knows was removed, so that one is unpaired.
+async fn nothing(gateway: &impl Control, key: &str) -> Result<(), ControlError> {
+    match give(gateway, key, &Scope::none()).await {
+        Err(ControlError::Refused(_)) => unpair(gateway, key).await,
+        other => other.map(drop),
+    }
+}
+
+/// How the gateway begins its refusals about a key that is not paired, and
+/// about a ticket that cannot be redeemed any more.
 const NOT_A_PHONE: &str = "no phone is paired";
 const NOT_PAIRED: &str = "no phone or back end is paired";
+const NO_TICKET: &str = "no ticket named";
 
 /// Unpairs `device`. One not paired is unpaired already.
 async fn unpair(gateway: &impl Control, device: &str) -> Result<(), ControlError> {
@@ -250,27 +451,36 @@ async fn unpair(gateway: &impl Control, device: &str) -> Result<(), ControlError
 
 /// Withdraws `ticket`. If a device redeemed it first and the household does
 /// not hold that device, the device is unpaired.
-async fn withdraw(gateway: &impl Control, ticket: &str, home: &Home) -> Result<(), ControlError> {
-    match gateway.ask(&format!("withdraw {ticket}")).await {
-        Err(ControlError::Refused(_)) => {}
-        other => return other.map(drop),
+async fn let_go(gateway: &impl Control, name: &str, home: &Home) -> Result<(), ControlError> {
+    if withdraw(gateway, name).await? {
+        return Ok(());
     }
-    let state = gateway.ask(&format!("ticket {ticket}")).await?;
-    match state.trim_end().split_once(' ') {
-        Some(("redeemed", device)) if home.devices.contains_key(device) => Ok(()),
-        Some(("redeemed", device)) => unpair(gateway, device).await,
-        None if state.trim_end() == "gone" => Ok(()),
-        // Being redeemed at this moment: whom it pairs is not known yet.
-        _ => Err(ControlError::Refused(format!(
-            "the ticket {ticket} is {}",
-            state.trim_end()
+    match ticket(gateway, name).await? {
+        TicketState::Redeemed(key) if home.devices.contains_key(&key.to_string()) => Ok(()),
+        TicketState::Redeemed(key) => unpair(gateway, &key.to_string()).await,
+        TicketState::Gone => Ok(()),
+        // Whom it pairs is not known yet.
+        TicketState::Live | TicketState::Redeeming => Err(ControlError::Refused(format!(
+            "the ticket {name} is being redeemed"
         ))),
     }
 }
 
+/// The devices that redeemed a ticket of `home`, which it is thus about to
+/// hold.
+async fn redeemed(gateway: &impl Control, home: &Home) -> Result<BTreeSet<String>, ControlError> {
+    let mut keys = BTreeSet::new();
+    for name in home.tickets.keys() {
+        if let TicketState::Redeemed(key) = ticket(gateway, name).await? {
+            keys.insert(key.to_string());
+        }
+    }
+    Ok(keys)
+}
+
 /// `scope` as the gateway's commands take it, with a space before each word.
 /// Everything is said as nothing: setup never works it out ([`grants`]).
-fn flags(scope: &Scope) -> String {
+pub(crate) fn flags(scope: &Scope) -> String {
     let rules: String = scope.rules().map(|rule| format!(" --app {rule}")).collect();
     if rules.is_empty() {
         " --nothing".into()
@@ -283,39 +493,87 @@ fn flags(scope: &Scope) -> String {
 mod tests {
     use std::sync::Mutex;
 
+    use kuri_link::NodeKey;
     use kuri_pub::access;
 
     use super::*;
     use crate::grants::Served;
+    use crate::household::{Resident, Ticket as Issued};
+
+    /// A device's key.
+    fn key(seed: u8) -> String {
+        NodeKey::from_bytes(&[seed; 32]).public().to_string()
+    }
+
+    /// Ana's phone, bo's phone, and one the household does not hold.
+    fn keys() -> (String, String, String) {
+        (key(1), key(2), key(9))
+    }
 
     /// A gateway that notes what it is told, and answers what a test says
     /// for lines that begin a certain way, or `ok`.
     #[derive(Default)]
     struct Told {
         lines: Mutex<Vec<String>>,
-        answers: Vec<(&'static str, Option<&'static str>)>,
+        answers: Vec<(String, Option<String>)>,
+        /// What it lists as paired, each time it is asked; the last again.
+        phones: Mutex<Vec<Vec<(String, String)>>>,
     }
 
     impl Told {
-        fn answering(answers: &[(&'static str, Option<&'static str>)]) -> Told {
-            Told {
-                answers: answers.to_vec(),
-                ..Told::default()
-            }
+        fn new(phones: &[(&str, &str)]) -> Told {
+            let told = Told::default();
+            told.lists(phones);
+            told
         }
 
+        /// The phones of [`home`].
+        fn home() -> Told {
+            let (a, b, _) = keys();
+            Told::new(&[(&a, "ana's app"), (&b, "bo's app")])
+        }
+
+        fn lists(&self, phones: &[(&str, &str)]) {
+            let phones = phones.iter().map(|(k, w)| (k.to_string(), w.to_string()));
+            self.phones.lock().unwrap().push(phones.collect());
+        }
+
+        fn answering(mut self, start: &str, answer: Option<&str>) -> Told {
+            self.answers.push((start.into(), answer.map(str::to_owned)));
+            self
+        }
+
+        /// What it was told, without what it was only asked.
         fn lines(&self) -> Vec<String> {
-            self.lines.lock().unwrap().clone()
+            let lines = self.lines.lock().unwrap();
+            let told = lines.iter().filter(|l| *l != "status");
+            told.cloned().collect()
+        }
+
+        fn status(&self) -> String {
+            let mut lists = self.phones.lock().unwrap();
+            let phones = match lists.len() {
+                0 => Vec::new(),
+                1 => lists[0].clone(),
+                _ => lists.remove(0),
+            };
+            let mut status = format!("gateway g\napps (0):\nphones ({}):\n", phones.len());
+            for (key, what) in phones {
+                status += &format!("  {key} {what}, may use nothing\n");
+            }
+            status + "back ends (0):\n"
         }
     }
 
     impl Control for Told {
         async fn ask(&self, line: &str) -> Result<String, ControlError> {
             self.lines.lock().unwrap().push(line.to_owned());
-            let answer = (self.answers.iter()).find(|(start, _)| line.starts_with(*start));
-            match answer.map_or(Some("ok"), |(_, answer)| *answer) {
-                None => Err(ControlError::Unreachable(io::ErrorKind::BrokenPipe.into())),
-                Some(answer) => match answer.strip_prefix("error: ") {
+            let answer = (self.answers.iter()).find(|(start, _)| line.starts_with(start));
+            match answer {
+                None if line == "status" => Ok(self.status()),
+                None => Ok("ok\n".into()),
+                Some((_, None)) => Err(ControlError::Unreachable(io::ErrorKind::BrokenPipe.into())),
+                Some((_, Some(answer))) => match answer.strip_prefix("error: ") {
                     Some(why) => Err(ControlError::Refused(why.to_owned())),
                     None => Ok(format!("{answer}\n")),
                 },
@@ -331,6 +589,14 @@ mod tests {
         BTreeMap::from([("drive".into(), vec![served])])
     }
 
+    fn phone(person: &str) -> Device {
+        Device {
+            person: person.into(),
+            role: Role::App,
+            agent: None,
+        }
+    }
+
     /// Ana, an owner, with a phone; bo, given the drive, with a phone and a
     /// ticket; and cy, who is gone.
     fn home() -> Home {
@@ -339,93 +605,100 @@ mod tests {
             owner,
             given: given.iter().map(|s| s.to_string()).collect(),
         };
-        let phone = |person: &str| Device {
-            person: person.into(),
-            role: Role::App,
-        };
+        let (a, b, _) = keys();
         Home {
             persons: BTreeMap::from([
                 ("ana".into(), resident(true, &[])),
                 ("bo".into(), resident(false, &["drive"])),
             ]),
             removed: ["cy".to_owned()].into(),
-            devices: BTreeMap::from([("a1".into(), phone("ana")), ("b1".into(), phone("bo"))]),
-            tickets: ["t1".to_owned()].into(),
+            devices: BTreeMap::from([(a, phone("ana")), (b, phone("bo"))]),
+            tickets: BTreeMap::from([(
+                "t1".into(),
+                Issued {
+                    pairs: phone("bo"),
+                    expires: 600,
+                },
+            )]),
+            services: ["drive".to_owned()].into(),
         }
     }
 
     async fn bring(at: &mut AtGateway, told: &Told, home: &Home) -> Result<Vec<String>, String> {
         at.bring(told, 7, home, &services(), &Forgets::default())
             .await
+            .map(|astray| astray.into_iter().collect())
             .map_err(|e| e.to_string())
+    }
+
+    /// The words by which bo's phone is told what they have.
+    fn has_the_drive(key: &str) -> String {
+        format!("scope {key} --app dot/{}", access::DRIVE[0].name)
     }
 
     #[tokio::test]
     async fn devices_are_narrowed_before_the_household_is_said() {
+        let (a, b, _) = keys();
         let mut at = AtGateway::default();
         at.take(&home());
         let mut after = home();
         after.persons.get_mut("bo").unwrap().given.clear();
-        after.devices.remove("a1");
+        after.devices.remove(&a);
         after.tickets.clear();
         at.take(&after);
-        let told = Told::default();
+        let told = Told::home();
         assert_eq!(bring(&mut at, &told, &after).await, Ok(vec![]));
         assert_eq!(
             told.lines(),
             [
-                "withdraw t1",
-                "unpair a1",
-                "scope b1 --nothing",
-                "household set 7 ana=owner bo=minor cy=removed",
+                "withdraw t1".to_owned(),
+                format!("unpair {a}"),
+                format!("scope {b} --nothing"),
+                "household set 7 ana=owner bo=minor cy=removed".to_owned(),
             ]
         );
         assert_eq!(at.number(), 7);
         // Said again, it lets go of nothing twice.
-        let told = Told::default();
+        let told = Told::home();
         bring(&mut at, &told, &after).await.unwrap();
         assert_eq!(told.lines().len(), 2);
     }
 
     #[tokio::test]
     async fn a_device_gets_what_its_person_has() {
+        let (_, b, _) = keys();
         let mut at = AtGateway::default();
         at.take(&home());
-        let told = Told::default();
+        let told = Told::home();
         bring(&mut at, &told, &home()).await.unwrap();
-        let method = access::DRIVE[0].name;
-        assert_eq!(told.lines()[1], format!("scope b1 --app dot/{method}"));
+        assert!(told.lines().contains(&has_the_drive(&b)));
         // Kept from the drive until it has forgotten them.
         let mut forgets = Forgets::default();
         let running = ["drive".to_owned()].into();
-        let bo = |given: &[&str]| {
-            let given = given.iter().map(|s| s.to_string()).collect();
-            let holder = Holder {
-                given,
-                ..Holder::default()
-            };
-            BTreeMap::from([("bo".to_owned(), holder)])
-        };
         for (number, given) in [(1, &["drive"][..]), (2, &[]), (3, &["drive"])] {
-            forgets.take(number, &bo(given), &running).unwrap();
+            let mut home = home();
+            home.persons.get_mut("bo").unwrap().given =
+                given.iter().map(|s| s.to_string()).collect();
+            forgets.take(number, &home.holders(), &running).unwrap();
         }
-        let told = Told::default();
+        let told = Told::home();
         at.bring(&told, 8, &home(), &services(), &forgets)
             .await
             .unwrap();
-        assert_eq!(told.lines()[1], "scope b1 --nothing");
+        assert!(told.lines().contains(&format!("scope {b} --nothing")));
     }
 
     /// What was not answered is said again; what was, is not.
     #[tokio::test]
     async fn what_the_gateway_did_not_answer_is_still_to_do() {
+        let (_, b, _) = keys();
         let mut at = AtGateway::default();
         at.take(&home());
         at.take(&Home::default());
-        for stop in ["unpair b1", "household"] {
-            let told = Told::answering(&[(stop, None)]);
+        for stop in [format!("unpair {b}"), "household".to_owned()] {
+            let told = Told::home().answering(&stop, None);
             bring(&mut at, &told, &Home::default()).await.unwrap_err();
-            assert!(told.lines().last().unwrap().starts_with(stop));
+            assert!(told.lines().last().unwrap().starts_with(&stop));
             assert_eq!(at.number(), 0);
         }
         let told = Told::default();
@@ -435,27 +708,31 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_gone_already_stops_nothing() {
+        let (a, b, _) = keys();
         let mut at = AtGateway::default();
         at.take(&home());
         let mut after = home();
-        after.devices.remove("a1");
+        after.devices.remove(&a);
         after.tickets.clear();
         at.take(&after);
-        let told = Told::answering(&[
-            (
-                "withdraw",
-                Some("error: no ticket named t1 can still be redeemed"),
-            ),
-            ("ticket", Some("gone")),
-            (
-                "unpair",
-                Some("error: no phone or back end is paired with the key a1"),
-            ),
-            ("scope", Some("error: no phone is paired with the key b1")),
-        ]);
-        assert_eq!(bring(&mut at, &told, &after).await, Ok(vec!["b1".into()]));
+        let gone = || {
+            Told::home()
+                .answering(
+                    "withdraw",
+                    Some("error: no ticket named t1 can still be redeemed"),
+                )
+                .answering("ticket", Some("gone"))
+                .answering(
+                    "unpair",
+                    Some("error: no phone or back end is paired with the key"),
+                )
+        };
+        let told = gone().answering("scope", Some("error: no phone is paired with the key"));
+        assert_eq!(bring(&mut at, &told, &after).await, Ok(vec![b]));
         // Any other refusal does.
-        let told = Told::answering(&[("scope", Some("error: the disk is full"))]);
+        let mut at = AtGateway::default();
+        at.take(&after);
+        let told = gone().answering("scope", Some("error: the disk is full"));
         bring(&mut at, &told, &after).await.unwrap_err();
         assert!(!told.lines().iter().any(|l| l.starts_with("household")));
     }
@@ -464,22 +741,30 @@ mod tests {
     /// hold: it is unpaired. One the household holds stays.
     #[tokio::test]
     async fn a_ticket_redeemed_before_it_was_withdrawn_leaves_no_device() {
-        let spent = "error: no ticket named t1 can still be redeemed";
-        for (key, unpaired) in [("redeemed x9", true), ("redeemed a1", false)] {
+        let (a, _, x) = keys();
+        let spent = Some("error: no ticket named t1 can still be redeemed");
+        for (by, unpaired) in [(&x, true), (&a, false)] {
             let mut at = AtGateway::default();
             at.take(&home());
             let mut after = home();
             after.tickets.clear();
             at.take(&after);
-            let told = Told::answering(&[("withdraw", Some(spent)), ("ticket", Some(key))]);
+            let told = Told::home()
+                .answering("withdraw", spent)
+                .answering("ticket", Some(&format!("redeemed {by}")));
             bring(&mut at, &told, &after).await.unwrap();
-            assert_eq!(told.lines().contains(&"unpair x9".into()), unpaired);
-            assert!(!told.lines().contains(&"unpair a1".into()));
+            assert_eq!(told.lines().contains(&format!("unpair {x}")), unpaired);
+            assert!(!told.lines().contains(&format!("unpair {a}")));
         }
         let mut at = AtGateway::default();
         at.take(&home());
         at.take(&Home::default());
-        let told = Told::answering(&[("withdraw", Some(spent)), ("ticket", Some("redeeming"))]);
+        let told = Told::home()
+            .answering("withdraw", spent)
+            .answering("ticket", Some("redeeming"));
+        bring(&mut at, &told, &Home::default()).await.unwrap_err();
+        // Not withdrawn for another reason is not withdrawn.
+        let told = Told::home().answering("withdraw", Some("error: the disk is full"));
         bring(&mut at, &told, &Home::default()).await.unwrap_err();
     }
 
@@ -490,5 +775,215 @@ mod tests {
         at.take(&Home::default());
         at.take(&home());
         assert!(at.unpair.is_empty());
+    }
+
+    /// Bo's phone redeemed a ticket of cy's, or was paired as something else:
+    /// what bo has is not for them.
+    #[tokio::test]
+    async fn a_device_that_became_someone_elses_gets_nothing() {
+        let (a, b, _) = keys();
+        for else_ in ["cy's app", "bo's page at https://pub.example", "bob's app"] {
+            let told = Told::new(&[(&a, "ana's app"), (&b, else_)]);
+            let astray = bring(&mut AtGateway::default(), &told, &home()).await;
+            assert_eq!(astray, Ok(vec![b.clone()]), "{else_}");
+            assert!(told.lines().contains(&format!("scope {b} --nothing")));
+            assert!(!told.lines().contains(&has_the_drive(&b)), "{else_}");
+        }
+        // One of a person the gateway knows was removed it narrows no more.
+        let told = Told::new(&[(&a, "ana's app"), (&b, "cy's app")])
+            .answering(&format!("scope {b}"), Some("error: cy was removed"));
+        bring(&mut AtGateway::default(), &told, &home())
+            .await
+            .unwrap();
+        assert!(told.lines().contains(&format!("unpair {b}")));
+        // One not paired at all is told nothing.
+        let told = Told::new(&[(&a, "ana's app")]);
+        let astray = bring(&mut AtGateway::default(), &told, &home()).await;
+        assert_eq!(astray, Ok(vec![b.clone()]));
+        assert!(!told.lines().iter().any(|l| l.contains(&b)));
+    }
+
+    /// The ticket was redeemed after the gateway was asked and before the
+    /// device was given what bo has.
+    #[tokio::test]
+    async fn a_device_that_becomes_someone_elses_meanwhile_gets_nothing() {
+        let (a, b, _) = keys();
+        let told = Told::home();
+        told.lists(&[(&a, "ana's app"), (&b, "cy's app")]);
+        let astray = bring(&mut AtGateway::default(), &told, &home()).await;
+        assert_eq!(astray, Ok(vec![b.clone()]));
+        let lines = told.lines();
+        let of_bo: Vec<&String> = lines.iter().filter(|l| l.contains(&b)).collect();
+        assert_eq!(
+            of_bo,
+            [&has_the_drive(&b), &format!("scope {b} --nothing")],
+            "{lines:?}"
+        );
+        assert!(lines.last().unwrap().starts_with("household set"));
+    }
+
+    /// A phone passed on is taken from one person and given to another in
+    /// two changes. Between them it is kept paired, with nothing.
+    #[tokio::test]
+    async fn a_device_about_to_be_paired_anew_is_not_unpaired() {
+        let (a, b, _) = keys();
+        let mut at = AtGateway::default();
+        at.take(&home());
+        let mut between = home();
+        between.devices.remove(&a);
+        at.take(&between);
+        let told = Told::new(&[(&a, "bo's app"), (&b, "bo's app")])
+            .answering("ticket t1", Some(&format!("redeemed {a}")));
+        bring(&mut at, &told, &between).await.unwrap();
+        assert!(told.lines().contains(&format!("scope {a} --nothing")));
+        assert!(!told.lines().contains(&format!("unpair {a}")));
+        // The ticket withdrawn instead, it goes.
+        between.tickets.clear();
+        at.take(&between);
+        let told = Told::new(&[(&a, "bo's app"), (&b, "bo's app")]);
+        bring(&mut at, &told, &between).await.unwrap();
+        assert!(told.lines().contains(&format!("unpair {a}")));
+    }
+
+    /// Given back what they had to wait for, they have it once the gateway
+    /// has been told, and not before.
+    #[tokio::test]
+    async fn what_is_to_be_said_again_is_not_settled() {
+        let mut at = AtGateway::default();
+        at.take(&home());
+        bring(&mut at, &Told::home(), &home()).await.unwrap();
+        assert!(at.stands_at(7) && at.settled() == 7);
+        at.say_again(4);
+        at.say_again(5);
+        assert!(!at.stands_at(7));
+        assert_eq!((at.number(), at.settled()), (7, 3));
+        let cut = Told::home().answering("household", None);
+        bring(&mut at, &cut, &home()).await.unwrap_err();
+        assert_eq!(at.settled(), 3);
+        bring(&mut at, &Told::home(), &home()).await.unwrap();
+        assert!(at.stands_at(7) && at.settled() == 7);
+    }
+
+    #[tokio::test]
+    async fn the_gateway_says_where_it_stands() {
+        for (line, stand) in [
+            ("household by hand (0):", Some(Stands::ByHand)),
+            ("household from setup at 12 (3):", Some(Stands::At(12))),
+            (
+                "household from setup at 12, held until setup gives it again (3):",
+                Some(Stands::Held(12)),
+            ),
+            ("household from setup at 12 and waiting (3):", None),
+            ("household from setup at (3):", None),
+            ("households", None),
+        ] {
+            let told = Told::default().answering("household", Some(line));
+            assert_eq!(stands(&told).await.ok(), stand, "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ticket_is_asked_for_nothing() {
+        let told = Told::default().answering("pair", Some("not a ticket"));
+        let mut asked = Vec::new();
+        for (role, agent) in [
+            (Role::App, None),
+            (Role::Setup, None),
+            (Role::Page, None),
+            (Role::Preview, None),
+            (Role::Agent, Some("helper".to_owned())),
+        ] {
+            let person = "ana".into();
+            let device = Device {
+                person,
+                role,
+                agent,
+            };
+            let error = issue(&told, &device, "https://setup.example").await;
+            assert!(matches!(error, Err(ControlError::Unreadable(_))));
+            asked = told.lines();
+        }
+        let at = "--origin https://setup.example --person ana --nothing";
+        assert_eq!(
+            asked,
+            [
+                "pair phone --role app --person ana --nothing".to_owned(),
+                format!("pair browser --role setup {at}"),
+                format!("pair browser --role page {at}"),
+                format!("pair browser --role preview {at}"),
+                "pair agent helper --person ana --nothing".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_is_asked_for_in_single_words() {
+        let told = Told::default();
+        let more = "ana --all-apps";
+        for (person, agent, origin) in [
+            (more, None, ""),
+            ("ana", Some(more), ""),
+            ("ana", None, "https://setup.example --all-apps"),
+        ] {
+            let mut device = phone(person);
+            if let Some(name) = agent {
+                (device.role, device.agent) = (Role::Agent, Some(name.to_owned()));
+            }
+            let asked = issue(&told, &device, origin).await;
+            assert!(matches!(asked, Err(ControlError::Refused(_))));
+        }
+        assert!(told.lines().is_empty(), "{:?}", told.lines());
+    }
+
+    #[test]
+    fn what_is_paired_is_read_whole_or_not_at_all() {
+        let (a, b, x) = keys();
+        let status = format!(
+            "gateway g\n  address 127.0.0.1:1\napps (1):\n  dot served by d\n\
+             household from setup at 3 (2):\n  ana, an owner\n  bo, a minor\n\
+             phones (3):\n  {a} ana's setup at https://setup.example, may use only dot\n  \
+             {b} bo's agent helper, may use nothing\n  {x} the service setup, may use all apps\n\
+             back ends (1):\n  d\n"
+        );
+        let phones = Phones::read(&status).unwrap();
+        let mut ana = phone("ana");
+        ana.role = Role::Setup;
+        assert!(phones.hold(&a, &ana) && !phones.hold(&a, &phone("ana")));
+        let mut bo = phone("bo");
+        assert!(!phones.hold(&b, &bo));
+        (bo.role, bo.agent) = (Role::Agent, Some("helper".into()));
+        assert!(phones.hold(&b, &bo) && !phones.hold(&x, &bo));
+        bo.agent = Some("help".into());
+        assert!(!phones.hold(&b, &bo));
+        for (from, to) in [
+            ("phones (3)", "phones (4)"),
+            ("phones (3)", "devices (3)"),
+            (", may use nothing", ""),
+        ] {
+            assert_eq!(Phones::read(&status.replace(from, to)), None, "{from}");
+        }
+        // Cut off after the second.
+        let cut = status.find(&format!("  {x}")).unwrap();
+        assert_eq!(Phones::read(&status[..cut]), None);
+    }
+
+    /// An answer that stops within a line was cut off, and says nothing.
+    #[tokio::test]
+    async fn an_answer_cut_short_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::UnixListener::bind(dir.path().join("control")).unwrap();
+        let gateway = Socket::of(dir.path());
+        for (says, answers) in [("ok\n", true), ("household from setup at 1", false)] {
+            let answer = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut asked = String::new();
+                stream.read_to_string(&mut asked).await.unwrap();
+                stream.write_all(says.as_bytes()).await.unwrap();
+                asked
+            };
+            let (answer, asked) = tokio::join!(gateway.ask("household"), answer);
+            assert_eq!(asked, "household\n");
+            assert_eq!(answer.is_ok(), answers, "{answer:?}");
+        }
     }
 }

@@ -10,8 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kuri_link::{Role, Scope};
+use kuri_link::Scope;
 use kuri_pub::access::{Method, MethodKind};
+
+use crate::household::Role;
 
 /// An app a service answers, and its methods.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +75,9 @@ pub fn service(name: &str, services: &Services) -> Scope {
 /// `kind` of a service its person has.
 fn may(role: Role, owner: bool, kind: MethodKind) -> bool {
     match (role, kind) {
+        // An agent does what is kept for agents, and nothing its person
+        // could do; and what a person was not given, their agent has not.
+        (Role::Agent, kind) => kind == MethodKind::Agent,
         (_, MethodKind::Service | MethodKind::Agent) => false,
         (Role::App, MethodKind::Read | MethodKind::Member) => true,
         (Role::App, MethodKind::Owner) => owner,
@@ -139,7 +144,13 @@ mod tests {
         }
     }
 
-    const ROLES: [Role; 4] = [Role::App, Role::Setup, Role::Page, Role::Preview];
+    const ROLES: [Role; 5] = [
+        Role::App,
+        Role::Setup,
+        Role::Page,
+        Role::Preview,
+        Role::Agent,
+    ];
 
     /// The design's table, one line for each role: a read, a member's and an
     /// owner's method, for an owner and for someone given the service.
@@ -163,6 +174,31 @@ mod tests {
         assert_eq!(asks(Role::Page, &bo), [true, true, false]);
         assert_eq!(asks(Role::Preview, &ana), [true, false, false]);
         assert_eq!(asks(Role::Preview, &bo), [true, false, false]);
+    }
+
+    /// An agent has the builder's methods, for someone who has the builder,
+    /// and none of what its person may do; no device has the builder's.
+    #[test]
+    fn an_agent_has_what_is_kept_for_agents() {
+        let services = home();
+        let app = "pub-build:app:kuri-pub";
+        for who in [holder(true, &[]), holder(false, &["builder", "drive"])] {
+            let agent = device(Role::Agent, Some(&who), &services);
+            assert_eq!(
+                agent.rules().collect::<Vec<_>>(),
+                [
+                    format!("{app}/base"),
+                    format!("{app}/make"),
+                    format!("{app}/source")
+                ]
+            );
+            for role in ROLES.into_iter().filter(|r| *r != Role::Agent) {
+                let scope = device(role, Some(&who), &services);
+                assert!(!scope.allows(app, "make"), "{role}");
+            }
+        }
+        let without = device(Role::Agent, Some(&holder(false, &["drive"])), &services);
+        assert!(without.is_none(), "their person was not given the builder");
     }
 
     #[test]
