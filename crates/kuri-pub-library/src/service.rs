@@ -24,8 +24,9 @@
 //! are decided before the stream is accepted, so a refusal reaches the
 //! caller as a fault, and the stream then carries only the image.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Person, Service, Value};
 use kuri_pub::args::Args;
@@ -43,6 +44,7 @@ use tokio::sync::Mutex;
 use crate::cache::Cache;
 use crate::config::Persons;
 use crate::disk::Disk;
+use crate::home::FIRST_LOOK;
 use crate::kavita::{self, Kavita, Session};
 use crate::pdf::{self, Image};
 use crate::people::{self, People};
@@ -64,8 +66,13 @@ pub struct Bridge {
     fetching: FetchLocks,
     /// The books share, mounted read-only, if it is.
     pub(crate) disk: Option<Arc<Disk>>,
-    /// Held while what an owner said is done, one after another.
+    /// Held while what an owner or setup said is done, one after another.
     pub(crate) deciding: Mutex<()>,
+    /// How long Kavita is left to look through a new library before it is
+    /// asked to again.
+    pub(crate) first_look: Duration,
+    /// The libraries it is being asked to look through.
+    pub(crate) looking: Arc<std::sync::Mutex<BTreeSet<i64>>>,
 }
 
 impl Bridge {
@@ -93,11 +100,23 @@ impl Bridge {
             fetching: FetchLocks::default(),
             disk: None,
             deciding: Mutex::default(),
+            first_look: FIRST_LOOK,
+            looking: Arc::default(),
         }
     }
 
+    /// As [`Bridge::of`] has it, but asking Kavita again after `wait`: for
+    /// tests, which have less time.
+    #[doc(hidden)]
+    pub fn looking_after(mut self, wait: Duration) -> Bridge {
+        self.first_look = wait;
+        self
+    }
+
     /// Lets the bridge read a PDF's pages from `disk`, the books share mounted
-    /// read-only, where Kavita gives a person the file's path.
+    /// read-only, where Kavita gives a person the file's path; and make
+    /// libraries of the folders in it, where `disk` says whose paths setup
+    /// gives ([`Disk::shared_as`]).
     pub fn reading_disk(mut self, disk: Disk) -> Bridge {
         self.disk = Some(Arc::new(disk));
         self
@@ -1001,6 +1020,11 @@ impl Service for Bridge {
                     let Empty {} = args(value)?;
                     reply(self.check().await)
                 }
+                library::FOLDERS => {
+                    let Empty {} = args(value)?;
+                    reply(self.folders().await)
+                }
+                library::ADD_LIBRARY => reply(self.add_library(args(value)?).await),
                 _ => Err(AppError::NoSuchMethod(method)),
             }
         })

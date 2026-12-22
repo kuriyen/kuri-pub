@@ -6,6 +6,7 @@
 mod admin;
 mod kavita;
 mod owners;
+mod setting_up;
 
 use std::sync::Arc;
 use std::time::Duration;

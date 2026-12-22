@@ -73,7 +73,10 @@ async fn run() -> Result<(), String> {
     let mut bridge = Bridge::open(kavita, files, cache, config.page_width)?;
     if let Some(at) = &config.disk {
         // Mounted so that the bridge can write nothing there, or not used.
-        let disk = Disk::open(&at.mount, &at.kavita)?;
+        let mut disk = Disk::open(&at.mount, &at.kavita)?;
+        if let Some(share) = &at.share {
+            disk = disk.shared_as(share.clone());
+        }
         eprintln!(
             "kuri-pub-library: reading PDFs from {}, read-only",
             at.mount.display()

@@ -18,6 +18,7 @@ use kuri_pub::Code;
 use kuri_pub::library::{self, Library, Readers};
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config::{self, Persons};
+use kuri_pub_library::disk::Disk;
 use kuri_pub_library::kavita::{ApiKey, Kavita};
 use kuri_pub_library::rules::Rules;
 use kuri_pub_library::service::Bridge;
@@ -104,6 +105,12 @@ pub struct Fake {
     pub admin: Option<Admin>,
     pub libraries: Vec<Shelf>,
     pub series: Vec<Series>,
+    /// The directories there are where it runs.
+    pub folders: Vec<String>,
+    /// The body of each library it made.
+    pub made_libraries: Vec<serde_json::Value>,
+    /// Whether it looks through a new library by itself.
+    pub busy_scanning: bool,
     /// Whether it takes an age rating and does not keep it.
     pub drop_rating: bool,
     /// The next request at this path is held back.
@@ -373,6 +380,48 @@ fn answer(
             { "value": 2, "title": "Early Childhood" },
             { "value": 14, "title": "X18+" },
         ])),
+        ("POST", "/api/Library/create") if who == "admin" => {
+            let name = json["name"].as_str().unwrap_or("").to_owned();
+            if fake.libraries.iter().any(|l| l.name == name) {
+                return bad;
+            }
+            fake.made_libraries.push(json.clone());
+            // Never one that another had.
+            let had = fake.libraries.iter().map(|l| l.id);
+            let last = had.chain(fake.gone.iter().copied()).max();
+            let shelf = Shelf {
+                id: last.unwrap_or(0) + 1,
+                name,
+                folders: strings(&json["folders"]),
+                scanned: !fake.busy_scanning,
+            };
+            fake.libraries.push(shelf.clone());
+            ok(shelf_said(&shelf))
+        }
+        ("POST", "/api/Library/scan") if who == "admin" => {
+            let id = q.get("libraryId").and_then(|id| id.parse().ok());
+            if !fake.busy_scanning
+                && let Some(shelf) = fake.libraries.iter_mut().find(|l| Some(l.id) == id)
+            {
+                shelf.scanned = true;
+            }
+            ("200 OK", Vec::new())
+        }
+        ("GET", "/api/Library/list") if who == "admin" => {
+            // Of a directory that is not there it lists what is beside it.
+            let mut at = q.get("path").cloned().unwrap_or_default();
+            while !fake.folders.contains(&at) && !at.is_empty() {
+                at = at
+                    .rsplit_once('/')
+                    .map(|(up, _)| up.to_owned())
+                    .unwrap_or_default();
+            }
+            let inside = fake.folders.iter().filter_map(|folder| {
+                let (up, name) = folder.rsplit_once('/')?;
+                (up == at).then(|| serde_json::json!({ "name": name, "fullPath": folder }))
+            });
+            ok(inside.collect())
+        }
         ("POST", "/api/Series/all-v2") if who == "admin" => {
             // The one filter an owner's page asks for: their age rating is
             // one of these.
@@ -817,6 +866,25 @@ impl Setup {
             config::add_person(&files.persons, person, key).unwrap();
         }
         state::write(&files.rules, rules).unwrap();
+    }
+
+    /// The books share, with these folders in it, and where each has it:
+    /// Kavita at `/books`, the bridge at a directory of the test's, and the
+    /// machine that stores the files at `/volume1/books`.
+    pub fn share(&self, folders: &[&str]) -> Disk {
+        let mount = self.dir.path().join("books");
+        std::fs::create_dir_all(&mount).unwrap();
+        let mut fake = self.fake.lock().unwrap();
+        fake.folders.push("/books".into());
+        for folder in folders {
+            std::fs::create_dir_all(mount.join(folder)).unwrap();
+            for (end, _) in folder.match_indices('/').chain([(folder.len(), "")]) {
+                fake.folders.push(format!("/books/{}", &folder[..end]));
+            }
+        }
+        Disk::open_writable(&mount, "/books".as_ref())
+            .unwrap()
+            .shared_as("/volume1/books".into())
     }
 
     /// Holds back the answer to the next request at `path`.

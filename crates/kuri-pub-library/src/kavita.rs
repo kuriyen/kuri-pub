@@ -202,6 +202,12 @@ pub enum GiveError {
 /// The role of a Kavita admin.
 const ADMIN_ROLE: &str = "Admin";
 
+/// Kavita's kind of library for books.
+const BOOKS: i32 = 2;
+/// Who would say more of the books in one, if the library allowed it to be
+/// asked: one Kavita takes with that kind.
+const BOOKS_PROVIDER: i32 = 2;
+
 /// The age ratings Kavita gives a series that no one has rated: none, and
 /// "Rating Pending", which a file may say of itself. Kavita counts the second
 /// as the lowest rating there is, so a minor is shown it whatever their limit.
@@ -235,6 +241,19 @@ pub struct Shelf {
     pub id: i64,
     /// Its name.
     pub name: String,
+    /// The folders it is made of, where Kavita runs.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// When Kavita last looked through them; the year 1 if it never did.
+    #[serde(default)]
+    last_scanned: String,
+}
+
+impl Shelf {
+    /// Whether Kavita has looked through its folders yet.
+    pub fn scanned(&self) -> bool {
+        !self.last_scanned.is_empty() && !self.last_scanned.starts_with("0001-")
+    }
 }
 
 /// An age rating Kavita knows.
@@ -524,6 +543,77 @@ impl Kavita {
     /// Every library, as `admin` (an admin's session) sees them.
     pub async fn shelves(&self, admin: &Session) -> Result<Vec<Shelf>, Error> {
         self.get(admin, "Library/libraries", &[]).await
+    }
+
+    /// Makes a library of `folder`, a directory where Kavita runs; its id.
+    ///
+    /// Kavita 0.9.1.4 takes any path and looks for nothing at it, and a
+    /// second library of the same folder: what is not to be is for the
+    /// caller to see first. It is one of books, the kind that names a file by
+    /// its own name where that says no volume or chapter; comics are read in
+    /// it all the same. What the files say of themselves is read
+    /// (`enableMetadata`), an age rating among it; matching them with what is
+    /// known outside the home is left off.
+    pub async fn make_shelf(
+        &self,
+        admin: &Session,
+        name: &str,
+        folder: &str,
+    ) -> Result<i64, Error> {
+        let library = serde_json::json!({
+            "name": name,
+            "type": BOOKS,
+            "folders": [folder],
+            // Archives, EPUBs, PDFs and images.
+            "fileGroupTypes": [1, 2, 3, 4],
+            "excludePatterns": [],
+            "enableMetadata": true,
+            "metadataProvider": BOOKS_PROVIDER,
+            "allowMetadataMatching": false,
+            "allowScrobbling": false,
+            "folderWatching": true,
+            "includeInDashboard": true,
+            "includeInSearch": true,
+            "manageCollections": true,
+            "manageReadingLists": true,
+        });
+        let made: LibraryId = self
+            .post(admin, "Library/create", &[], &library)
+            .await?
+            .json()
+            .await
+            .map_err(|e| Error::Unexpected(clean(e)))?;
+        Ok(made.id)
+    }
+
+    /// Whether Kavita, where it runs, has a directory at `folder`.
+    pub async fn has_folder(&self, admin: &Session, folder: &str) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Folder {
+            full_path: String,
+        }
+        // Of a path that is not there it lists what is beside it, so it is
+        // asked for what is in the directory above.
+        let above = match folder.rsplit_once('/') {
+            Some((_, "")) | None => return Ok(folder == "/"),
+            Some(("", _)) => "/",
+            Some((above, _)) => above,
+        };
+        let beside: Vec<Folder> = self
+            .get(admin, "Library/list", &[("path", above.to_owned())])
+            .await?;
+        Ok(beside.iter().any(|f| f.full_path == folder))
+    }
+
+    /// Asks Kavita to look through the folders of library `id`. While it
+    /// looks through another's, it puts this off by three hours.
+    pub async fn scan(&self, admin: &Session, id: i64) -> Result<(), Error> {
+        let query = [("libraryId", id.to_string()), ("force", "false".into())];
+        let nothing = serde_json::json!({});
+        self.post(admin, "Library/scan", &query, &nothing)
+            .await
+            .map(drop)
     }
 
     /// The age ratings a series can be given, from the lowest: not the two

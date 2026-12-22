@@ -37,6 +37,8 @@ use crate::range::{Got, Source, Want};
 pub struct Disk {
     root: OwnedFd,
     kavita: PathBuf,
+    /// Where the machine that stores the files has it, if that was said.
+    share: Option<PathBuf>,
     /// Whether every file must be on a read-only mount: always, but in
     /// tests.
     read_only: bool,
@@ -59,7 +61,8 @@ impl std::fmt::Debug for Hook {
     }
 }
 
-/// Why a file was not read from disk. The caller reads through Kavita.
+/// Why a file was not read from disk, or a folder not taken. The caller reads
+/// a file through Kavita.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Skipped {
     /// The path is not under Kavita's root, or is not plain names.
@@ -118,7 +121,8 @@ impl Disk {
         .map_err(|e| format!("{}: {e}", mount.display()))?;
         Ok(Disk {
             root,
-            kavita: kavita.to_path_buf(),
+            kavita: kavita.components().collect(),
+            share: None,
             read_only: false,
             before_still: Hook::default(),
         })
@@ -134,26 +138,66 @@ impl Disk {
         }
     }
 
-    /// The names under the mount's root of the file Kavita has at `path`,
-    /// read from the text as Kavita gave it: every name between slashes is
-    /// a plain one, none empty, `.` or `..`, so nothing is made normal by
-    /// leaving something out.
-    fn names<'p>(&self, path: &'p str) -> Result<Vec<&'p OsStr>, Skipped> {
-        let rest = path.strip_prefix('/').ok_or(Skipped::Outside)?;
-        let mut parts = rest.split('/').map(OsStr::new);
-        for root in self.kavita.components() {
-            if let Component::Normal(name) = root
-                && parts.next() != Some(name)
-            {
-                return Err(Skipped::Outside);
-            }
+    /// Says that the machine that stores the files has the same share at
+    /// `share`, so that setup can speak of the folders in it.
+    pub fn shared_as(self, share: PathBuf) -> Disk {
+        Disk {
+            share: Some(share.components().collect()),
+            ..self
         }
-        let names: Vec<&OsStr> = parts.collect();
-        let plain = |n: &&OsStr| !n.is_empty() && *n != "." && *n != "..";
-        if names.is_empty() || !names.iter().all(plain) {
+    }
+
+    /// Whether it was said where the machine that stores the files has it.
+    pub fn is_shared(&self) -> bool {
+        self.share.is_some()
+    }
+
+    /// Where Kavita has the folder that is at `path` on the machine that
+    /// stores the files: one of the share, or the share itself, which is
+    /// there, with no symbolic link on the way.
+    pub fn folder(&self, path: &str) -> Result<String, Skipped> {
+        let share = self.share.as_deref().ok_or(Skipped::Outside)?;
+        let names = under(share, path)?;
+        self.dir(&names)?;
+        joined(&self.kavita, &names).ok_or(Skipped::Outside)
+    }
+
+    /// Where the machine that stores the files has the folder Kavita has at
+    /// `path`, if it is of the share: [`Disk::folder`] the other way round.
+    pub fn on_share(&self, path: &str) -> Option<String> {
+        // As someone may have typed it in Kavita.
+        let path = match path.trim_end_matches('/') {
+            "" => "/",
+            path => path,
+        };
+        joined(self.share.as_deref()?, &under(&self.kavita, path).ok()?)
+    }
+
+    /// The names under the mount's root of the file Kavita has at `path`.
+    fn names<'p>(&self, path: &'p str) -> Result<Vec<&'p OsStr>, Skipped> {
+        let names = under(&self.kavita, path)?;
+        if names.is_empty() {
             return Err(Skipped::Outside);
         }
         Ok(names)
+    }
+
+    /// The directory that `names` lead to from the mount's root, one name at a
+    /// time, following no symbolic link; `None` for the root itself.
+    fn dir(&self, names: &[&OsStr]) -> Result<Option<OwnedFd>, Skipped> {
+        let mut dir: Option<OwnedFd> = None;
+        for name in names {
+            let at = dir.as_ref().unwrap_or(&self.root);
+            let next = rustix::fs::openat(
+                at,
+                *name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(not_opened)?;
+            dir = Some(next);
+        }
+        Ok(dir)
     }
 
     /// Whether the file Kavita has at `path` is still `file`, as it was
@@ -170,19 +214,7 @@ impl Disk {
     pub fn file(&self, path: &str) -> Result<OnDisk, Skipped> {
         let names = self.names(path)?;
         let (last, dirs) = names.split_last().expect("names are not empty");
-        let opened = |e: rustix::io::Errno| Skipped::NotOpened(e.to_string());
-        let mut dir: Option<OwnedFd> = None;
-        for name in dirs {
-            let at = dir.as_ref().unwrap_or(&self.root);
-            let next = rustix::fs::openat(
-                at,
-                *name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(opened)?;
-            dir = Some(next);
-        }
+        let dir = self.dir(dirs)?;
         let at = dir.as_ref().unwrap_or(&self.root);
         // Non-blocking, so that a pipe left where a file was does not hold
         // the open; it is then refused as not a regular file.
@@ -192,7 +224,7 @@ impl Disk {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )
-        .map_err(opened)?;
+        .map_err(not_opened)?;
         let file = File::from(fd);
         let meta = file
             .metadata()
@@ -212,6 +244,44 @@ impl Disk {
             file: Arc::new(file),
         })
     }
+}
+
+fn not_opened(e: rustix::io::Errno) -> Skipped {
+    Skipped::NotOpened(e.to_string())
+}
+
+/// Whether `path` is a whole path of plain names: every name between slashes
+/// is one, none empty, `.` or `..`.
+pub fn is_plain(path: &str) -> bool {
+    under(Path::new("/"), path).is_ok()
+}
+
+/// The names of `path` under `root`, read from the text as it was given:
+/// every name between slashes is a plain one, none empty, `.` or `..`, so
+/// nothing is made normal by leaving something out. None for the root itself.
+fn under<'p>(root: &Path, path: &'p str) -> Result<Vec<&'p OsStr>, Skipped> {
+    let rest = path.strip_prefix('/').ok_or(Skipped::Outside)?;
+    let mut parts = rest.split('/').filter(|_| !rest.is_empty()).map(OsStr::new);
+    for part in root.components() {
+        if let Component::Normal(name) = part
+            && parts.next() != Some(name)
+        {
+            return Err(Skipped::Outside);
+        }
+    }
+    let names: Vec<&OsStr> = parts.collect();
+    let plain = |n: &&OsStr| !n.is_empty() && *n != "." && *n != "..";
+    if !names.iter().all(plain) {
+        return Err(Skipped::Outside);
+    }
+    Ok(names)
+}
+
+/// The path of `names` under `root`, as text.
+fn joined(root: &Path, names: &[&OsStr]) -> Option<String> {
+    let mut path = root.to_path_buf();
+    path.extend(names);
+    path.into_os_string().into_string().ok()
 }
 
 /// Whether `fd` is on a mount that is read-only.

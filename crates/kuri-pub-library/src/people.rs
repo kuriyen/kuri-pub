@@ -204,6 +204,20 @@ impl People {
         places.values().for_each(|place| place.changed());
     }
 
+    /// Forgets what anyone was given while it named the library `name`, which
+    /// is not there any more: another is about to be made under that name, and
+    /// whoever was given the old one was not given that. What each was given
+    /// is known by name, so without this it would seem to be the same.
+    pub(crate) async fn is_gone(&self, name: &str) -> Result<(), Fault> {
+        let _turn = self.turn.lock().await;
+        let given = given(&locked(&self.users));
+        let had = |access: &Access| access.libraries.iter().any(|had| had == name);
+        for (person, _) in given.iter().filter(|(_, access)| had(access)) {
+            self.unsure(person)?;
+        }
+        Ok(())
+    }
+
     /// Who asks, noted before anything is done for them.
     pub(crate) fn asked(&self, caller: &Caller) -> Result<Asked, Fault> {
         let asker = Asker::of(caller)?;
@@ -424,7 +438,7 @@ impl Asked {
 
 /// What `mutex` holds. None of it is ever half-changed, so a panic elsewhere
 /// that poisoned it left it as good as before.
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

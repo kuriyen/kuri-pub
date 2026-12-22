@@ -5,22 +5,31 @@
 //! None of it is asked as a person. The bridge does it as the admin of
 //! Kavita it knows, and makes itself one first if Kavita has none.
 
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kuri_link::{AppError, Caller};
 use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::library::{
-    AgeRating, Checked, LibraryRule, Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage,
-    SetRulesArgs,
+    AddLibraryArgs, AgeRating, Checked, LibraryFolders, LibraryRule, MAX_FOLDER, MAX_LIBRARY_NAME,
+    Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage, SetRulesArgs,
 };
 use kuri_pub::{Code, Fault};
 
 use crate::admin::{NoAdmin, REFUSED, UNKNOWN};
-use crate::kavita::{self, Session, Shelf};
+use crate::disk::{Skipped, is_plain};
+use crate::kavita::{self, Kavita, Session, Shelf};
+use crate::people::locked;
 use crate::service::{Bridge, Statement, failed, storage};
 
 /// How long [`Bridge::check`] waits for Kavita: whoever asks waits as well.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long Kavita is left to look through a new library before it is asked
+/// again, the first time; twice as long after each. After three hours it
+/// looks by itself.
+pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(15);
+const LAST_LOOK: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// What a reader is told of a library that is not set up.
 const NOT_READY: &str = "the library is not set up yet: an owner does that on the setup page";
@@ -220,6 +229,149 @@ impl Bridge {
             })
     }
 
+    /// Every library there is, with its folders.
+    pub async fn folders(&self) -> Result<Vec<LibraryFolders>, Fault> {
+        let admin = self.people.admin.session().await?;
+        let shelves = self.kavita.shelves(&admin).await.map_err(as_admin)?;
+        Ok(shelves.iter().map(|shelf| self.folders_of(shelf)).collect())
+    }
+
+    /// A library's folders, each where setup knows it if it is in the share.
+    fn folders_of(&self, shelf: &Shelf) -> LibraryFolders {
+        let mut of = LibraryFolders {
+            id: shelf.id,
+            name: shelf.name.clone(),
+            folders: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        for folder in &shelf.folders {
+            match self.disk.as_ref().and_then(|disk| disk.on_share(folder)) {
+                Some(at) => of.folders.push(at),
+                None => of.elsewhere.push(folder.clone()),
+            }
+        }
+        of
+    }
+
+    /// Makes a library of a folder in the books share, for adults to read.
+    pub async fn add_library(&self, args: AddLibraryArgs) -> Result<LibraryFolders, Fault> {
+        let AddLibraryArgs { name, folder } = args;
+        let length = name.chars().count();
+        let odd = name.trim() != name || name.chars().any(char::is_control);
+        if odd || !(1..=MAX_LIBRARY_NAME).contains(&length) {
+            return Err(Fault::new(
+                Code::BadName,
+                format!(
+                    "a library's name is 1 to {MAX_LIBRARY_NAME} characters, with no space \
+                     around it"
+                ),
+            ));
+        }
+        if folder.len() > MAX_FOLDER || !is_plain(&folder) {
+            return Err(Fault::new(
+                Code::BadName,
+                "a folder is a whole path of plain names, on the machine that stores the files",
+            ));
+        }
+        let at = self.in_the_share(folder.clone()).await?;
+
+        let _deciding = self.deciding.lock().await;
+        let admin = self.people.admin.session().await?;
+        let shelves = self.kavita.shelves(&admin).await.map_err(as_admin)?;
+        let is_there = |shelf: &Shelf| shelf.folders.iter().any(|f| Path::new(f) == Path::new(&at));
+        if let Some(shelf) = shelves.iter().find(|shelf| shelf.name == name) {
+            if !is_there(shelf) {
+                return Err(Fault::new(
+                    Code::Conflict,
+                    format!("there is a library named {name:?} already, of another folder"),
+                ));
+            }
+            // Asked before, and perhaps not answered.
+            self.first_readers(&name)?;
+            if !shelf.scanned() {
+                self.has_it_scanned(admin, shelf.id);
+            }
+            return Ok(self.folders_of(shelf));
+        }
+        // Kavita makes a second library of the same files without a word, and
+        // whoever may read one of the two reads them.
+        if let Some(met) = shelves.iter().find(|shelf| meets(shelf, &at)) {
+            return Err(Fault::new(
+                Code::NotApart,
+                format!(
+                    "{folder:?} is, holds or is inside a folder of the library {:?}",
+                    met.name
+                ),
+            ));
+        }
+        if !(self.kavita.has_folder(&admin, &at).await).map_err(as_admin)? {
+            return Err(storage(format!(
+                "the library's server does not see {folder:?}, which is in the books share"
+            )));
+        }
+        // What was said of another library that had this name is not said of
+        // this one, and who was given that one was not given this.
+        self.people.is_gone(&name).await?;
+        self.decide(|rules| {
+            rules.libraries.remove(&name);
+        })?;
+        let id = (self.kavita.make_shelf(&admin, &name, &at).await).map_err(as_admin)?;
+        eprintln!("kuri-pub-library: made the library {name:?}");
+        self.first_readers(&name)?;
+        self.has_it_scanned(admin, id);
+        Ok(LibraryFolders {
+            id,
+            name,
+            folders: vec![folder],
+            elsewhere: Vec::new(),
+        })
+    }
+
+    /// Sees to it that Kavita looks through library `id`, however long that
+    /// takes, and whether or not anyone waits for it: once at a time, however
+    /// often the library is asked for.
+    fn has_it_scanned(&self, admin: Arc<Session>, id: i64) {
+        if !locked(&self.looking).insert(id) {
+            return;
+        }
+        let (kavita, first) = (self.kavita.clone(), self.first_look);
+        let looking = self.looking.clone();
+        tokio::spawn(async move {
+            until_scanned(kavita, admin, id, first).await;
+            locked(&looking).remove(&id);
+        });
+    }
+
+    /// Gives the library `name` to adults, if no one said yet who reads it.
+    fn first_readers(&self, name: &str) -> Result<(), Fault> {
+        self.decide(|rules| {
+            let readers = rules.libraries.entry(name.to_owned());
+            readers.or_insert(Readers::Adults);
+        })
+    }
+
+    /// Where Kavita has `folder`, a folder that is there and in the books
+    /// share.
+    async fn in_the_share(&self, folder: String) -> Result<String, Fault> {
+        let Some(disk) = self.disk.clone().filter(|disk| disk.is_shared()) else {
+            return Err(Fault::new(
+                Code::NotReady,
+                "the library was not given the books share",
+            ));
+        };
+        let looked = folder.clone();
+        // The mount may stall: off the runtime.
+        let found = tokio::task::spawn_blocking(move || disk.folder(&looked)).await;
+        let found = found.map_err(|e| storage(format!("looking for a folder: {e}")))?;
+        found.map_err(|e| {
+            let why = match e {
+                Skipped::Outside => "is not in the books share".to_owned(),
+                e => format!("is not a folder of the books share: {e}"),
+            };
+            Fault::new(Code::NotFound, format!("{folder:?} {why}"))
+        })
+    }
+
     /// Finds the admin to act as, and makes them if Kavita has none, however
     /// long Kavita takes to answer; logs which it was.
     pub fn finding_admin(&self) -> impl Future<Output = ()> + Send + 'static {
@@ -274,6 +426,38 @@ impl Bridge {
             .map(|library| library.name)
             .collect())
     }
+}
+
+/// Asks Kavita to look through library `id` until it has. Kavita looks
+/// through a new library by itself, unless it is at another at that moment:
+/// then it puts it off by three hours, and says nothing.
+async fn until_scanned(kavita: Kavita, admin: Arc<Session>, id: i64, first: Duration) {
+    let mut wait = first;
+    while wait < LAST_LOOK {
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+        let Ok(shelves) = kavita.shelves(&admin).await else {
+            continue;
+        };
+        match shelves.iter().find(|shelf| shelf.id == id) {
+            Some(shelf) if !shelf.scanned() => {
+                if let Err(e) = kavita.scan(&admin, id).await {
+                    eprintln!("kuri-pub-library: having a new library looked through: {e}");
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
+/// Whether a folder of `shelf`'s is `at`, holds it or is inside it, all of
+/// them where Kavita runs.
+fn meets(shelf: &Shelf, at: &str) -> bool {
+    let at = Path::new(at);
+    let folders = shelf.folders.iter().map(Path::new);
+    folders
+        .into_iter()
+        .any(|f| f.starts_with(at) || at.starts_with(f))
 }
 
 fn need(what: Needed, detail: &str) -> Need {

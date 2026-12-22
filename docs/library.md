@@ -250,8 +250,8 @@ rules say now, not what they said when the user was made:
   What an admin changes for them in Kavita meanwhile stands, until what the
   household or the rules give them is something else; then they are given
   that, and only that. To give everyone what the rules say again, as after
-  putting back a backup of Kavita, stop the bridge, delete `given` and start
-  it.
+  putting back a backup of Kavita, or after making a library there again by
+  hand, stop the bridge, delete `given` and start it.
 - To say yourself what one of these users may read, whatever the household
   says, give them another email in Kavita: the bridge then takes them as
   made by hand.
@@ -458,6 +458,33 @@ matches nothing. Still, when Kavita's database is replaced, clear the
 bridge's `cache` too; and when a Kavita that has no one in it takes its place,
 `admin`, `persons` and `given` as well, whose keys it does not know.
 
+## Libraries and their folders
+
+Setup makes them, with `add_library`, after it has asked the drive about the
+folder (setup.md, "The library"). The bridge sees to its own part:
+
+- The folder is in the books share, by its path on the machine that stores
+  the files. The bridge looks for it on its own mount of the share, one name
+  at a time and following no symbolic link, and asks Kavita whether it is
+  there where Kavita runs. Kavita 0.9.1.4 itself takes any path, also one
+  where there is nothing.
+- It is no other library's folder, holds none and is inside none, and no
+  other library has the name. Kavita takes a second library of the same files
+  without a word, and then whoever may read one of the two reads them.
+- A new library is adults' to read, whatever was said of an earlier one of
+  its name: an adult who read that one reads this one, and a minor does not.
+  An owner opens it to everyone, or closes it.
+- It is a library of Kavita's kind for books, in which comics, scans, PDFs and
+  EPUBs are read alike. What the files say of themselves is read, their age
+  rating too. Kavita asks no one outside the home about them.
+- Kavita looks through a new library at once. If it is looking through another
+  at that moment it puts the new one off by three hours, so the bridge asks it
+  again until it has looked. An empty folder is looked at again by Kavita's
+  own timetable, once there is something in it.
+
+No method takes a library away: until one does, `set_rules` closes it to
+everyone, and an admin deletes it in Kavita.
+
 ## Running it
 
 ```text
@@ -475,9 +502,12 @@ page_width = 1600                  # optional, default 1600
 [disk]                             # optional: the books share, read-only
 kavita = "/media"                  # where Kavita has it
 mount = "/library"                 # where the bridge has it
+share = "/volume1/books"           # where the machine that stores it has it
 ```
 
-Without `[disk]` every PDF is read through Kavita.
+Without `[disk]` every PDF is read through Kavita. Without its `share` the
+bridge cannot tell which folder setup means, and `add_library` is refused with
+`not_ready`.
 
 What the bridge keeps is in `state`, which it makes if it is not there and
 closes to everyone else:

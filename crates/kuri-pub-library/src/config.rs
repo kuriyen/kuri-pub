@@ -14,12 +14,15 @@
 //! page_width = 1600
 //!
 //! # The books share, mounted read-only on the bridge's host: for reading a
-//! # PDF's pages without Kavita copying the file whole first.
+//! # PDF's pages without Kavita copying the file whole first, and for setup
+//! # to make libraries of its folders. Without it, neither.
 //! [disk]
 //! # Where Kavita has the share, as its paths start.
 //! kavita = "/media"
 //! # Where the bridge has the same share mounted, read-only.
 //! mount = "/library"
+//! # Where the machine that stores the files has it. Only setup needs it.
+//! share = "/volume1/books"
 //! ```
 //!
 //! Who reads what is not said here: an owner says it in the app, and the
@@ -93,7 +96,8 @@ pub struct Config {
     pub disk: Option<DiskConfig>,
 }
 
-/// Where the books share is: for the bridge, and for Kavita.
+/// Where the books share is: for the bridge, for Kavita, and where the files
+/// are stored.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskConfig {
@@ -101,6 +105,10 @@ pub struct DiskConfig {
     pub kavita: PathBuf,
     /// Where the bridge has the same share mounted, read-only.
     pub mount: PathBuf,
+    /// Where the machine that stores the files has it: the start of the paths
+    /// setup gives.
+    #[serde(default)]
+    pub share: Option<PathBuf>,
 }
 
 /// The highest age rating Kavita knows (X18+).
@@ -196,7 +204,9 @@ impl Config {
             readers.check()?;
         }
         if let Some(disk) = &config.disk {
-            for (name, path) in [("kavita", &disk.kavita), ("mount", &disk.mount)] {
+            let given = [("kavita", &disk.kavita), ("mount", &disk.mount)];
+            let share = disk.share.iter().map(|share| ("share", share));
+            for (name, path) in given.into_iter().chain(share) {
                 let plain = path.components().all(|c| {
                     matches!(
                         c,
@@ -570,6 +580,15 @@ mod tests {
         .unwrap();
         assert_eq!(disk.kavita, Path::new("/media"));
         assert_eq!(disk.mount, Path::new("/library"));
+        assert_eq!(disk.share, None);
+        let both = "kavita = \"/media\"\nmount = \"/library\"\n";
+        let shared = Config::parse(&format!("{base}{both}share = \"/volume1/books\"\n"));
+        let share = shared.unwrap().disk.unwrap().share.unwrap();
+        assert_eq!(share, Path::new("/volume1/books"));
+        for share in ["books", "/volume1/../etc"] {
+            let text = format!("{base}{both}share = \"{share}\"\n");
+            assert!(Config::parse(&text).unwrap_err().contains("disk.share"));
+        }
         for bad in [
             "kavita = \"media\"\nmount = \"/library\"\n",
             "kavita = \"/media\"\nmount = \"/library/../etc\"\n",

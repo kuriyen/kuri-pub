@@ -5,7 +5,9 @@
 //! and `KURI_PUB_REAL_KAVITA_ADMIN` a file holding one of its admins' keys;
 //! otherwise each test passes without asking anything. Never point it at a
 //! Kavita people read from: it makes and deletes users there. It needs two
-//! libraries there, named `One` and `Two`. With a series in `One`, it also looks that a reader's own lists
+//! libraries there, named `One` and `Two`, of folders side by side, and
+//! beside them a folder `New` that is in no library: the first run makes one
+//! of it. With a series in `One`, it also looks that a reader's own lists
 //! outlive a change of what they may read, and rates it.
 //!
 //! `KURI_PUB_REAL_KAVITA_FRESH` names another, that has just been put up and
@@ -16,11 +18,13 @@ use std::path::Path;
 use kuri_link::{Caller, NodeKey, Origin, Value};
 use kuri_pub::Code;
 use kuri_pub::library::{
-    Needed, Paging, RateArgs, Readers, SeriesArgs, SetReaders, SetRulesArgs, WantArgs, WantedArgs,
+    AddLibraryArgs, Needed, Paging, RateArgs, Readers, SeriesArgs, SetReaders, SetRulesArgs,
+    WantArgs, WantedArgs,
 };
 use kuri_pub_library::cache::Cache;
 use kuri_pub_library::config;
-use kuri_pub_library::kavita::{self, Access, ApiKey, Kavita, Session};
+use kuri_pub_library::disk::Disk;
+use kuri_pub_library::kavita::{self, Access, ApiKey, Kavita, Session, Shelf};
 use kuri_pub_library::rules::Rules;
 use kuri_pub_library::service::Bridge;
 use kuri_pub_library::state::{self, Files};
@@ -114,6 +118,13 @@ fn start(at: &str, dir: &Path, files: &Files) -> Bridge {
     Bridge::open(Kavita::new(at).unwrap(), files.clone(), cache, 64).unwrap()
 }
 
+/// Kavita's libraries.
+async fn shelves(r: &Real) -> Vec<Shelf> {
+    let admin = Session::new(ApiKey::new(r.admin.clone()));
+    let kavita = Kavita::new(&r.at).unwrap();
+    kavita.shelves(&admin).await.unwrap()
+}
+
 /// The user `name`, as Kavita tells an admin of them.
 async fn user(r: &Real, name: &str) -> serde_json::Value {
     let kavita = Kavita::new(&r.at).unwrap();
@@ -156,6 +167,7 @@ async fn a_real_kavita() {
     an_adult_and_a_minor_are_given_what_the_rules_say(&r).await;
     a_reader_follows_the_household_and_the_rules(&r).await;
     a_series_is_rated_for_good(&r).await;
+    a_folder_is_made_a_library(&r).await;
 }
 
 async fn an_adult_and_a_minor_are_given_what_the_rules_say(r: &Real) {
@@ -363,6 +375,71 @@ fn in_library(id: i64) -> SeriesArgs {
         page: None,
         per_page: None,
     }
+}
+
+async fn a_folder_is_made_a_library(r: &Real) {
+    let dir = tempfile::tempdir().unwrap();
+    let all = shelves(r).await;
+    let one = all.iter().find(|shelf| shelf.name == "One").unwrap();
+    let share = Path::new(&one.folders[0]).parent().unwrap().to_owned();
+    // The same folders as in Kavita's, as far as the bridge looks.
+    let mount = dir.path().join("books");
+    for folder in ["New", "Nowhere"] {
+        std::fs::create_dir_all(mount.join(folder)).unwrap();
+    }
+    let disk = Disk::open_writable(&mount, &share).unwrap();
+    let b = start(&r.at, dir.path(), &files(r, dir.path()))
+        .reading_disk(disk.shared_as("/volume1/books".into()));
+    let add = async |name: &str, folder: &str| {
+        let (name, folder) = (name.to_owned(), folder.to_owned());
+        b.add_library(AddLibraryArgs { name, folder }).await
+    };
+    let new = "/volume1/books/New";
+    let made = add("New", new).await.unwrap();
+    assert_eq!(
+        (made.name.as_str(), made.folders),
+        ("New", vec![new.into()])
+    );
+    assert_eq!(add("New", new).await.unwrap().id, made.id, "made once");
+    assert_eq!(b.folders().await.unwrap().len(), shelves(r).await.len());
+    for (name, folder, code) in [
+        ("Another", new, Code::NotApart),
+        ("One", new, Code::Conflict),
+        // Not where Kavita runs.
+        ("Another", "/volume1/books/Nowhere", Code::Storage),
+        ("Another", "/volume1/books", Code::NotApart),
+    ] {
+        let e = add(name, folder).await.unwrap_err();
+        assert_eq!(e.code, code, "{name}, {folder}: {e}");
+    }
+    // Adults read it, and no minor.
+    let (adult, minor) = (fresh("hal"), fresh("ida"));
+    let reads = async |who: &Caller| {
+        let seen = b.libraries(who).await.unwrap();
+        seen.iter().any(|l| l.id == made.id)
+    };
+    assert!(reads(&device(&adult, true)).await);
+    assert!(!reads(&caller(&minor)).await);
+    // Deleted there and made again, it is another library, and whoever had the
+    // one before has this one.
+    delete_library(r, made.id).await;
+    let again = add("New", new).await.unwrap();
+    assert_ne!(again.id, made.id);
+    let seen = b.libraries(&device(&adult, true)).await.unwrap();
+    assert!(seen.iter().any(|l| l.id == again.id), "{seen:?}");
+}
+
+/// Deletes the library `id`, as an admin might by hand.
+async fn delete_library(r: &Real, id: i64) {
+    let http = reqwest::Client::new();
+    let api = |path| format!("{}/api/{path}", r.at.trim_end_matches('/'));
+    let key = [("apiKey", r.admin.as_str()), ("pluginName", "test")];
+    let known = http.post(api("Plugin/authenticate")).query(&key).send();
+    let known: serde_json::Value = known.await.unwrap().json().await.unwrap();
+    let delete = http.delete(api("Library/delete"));
+    let delete = delete.query(&[("libraryId", id)]);
+    let delete = delete.bearer_auth(known["token"].as_str().unwrap()).send();
+    assert!(delete.await.unwrap().status().is_success());
 }
 
 /// The bridge makes itself an admin, and goes on with the same one wherever
