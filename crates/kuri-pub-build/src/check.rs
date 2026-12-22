@@ -33,7 +33,9 @@ pub trait Check: Send + Sync + 'static {
 
 /// A program that does it: `PROGRAM PERSON PATH...`. It exits 0 when there is
 /// nothing, 1 when it found something, naming each find on a line of its own,
-/// and any other way when it could not look.
+/// and any other way when it could not look. It has the builder's own
+/// environment, which is where it is told what else it must know, such as
+/// where the agent keeps its keys.
 #[derive(Debug, Clone)]
 pub struct Program {
     /// The program.
@@ -100,6 +102,11 @@ mod tests {
             Ok(vec!["bo 2".to_owned(), "page".to_owned()])
         );
         assert_eq!(holds("exit 1").unwrap().len(), 1);
+        // Whoever starts the builder tells the program the rest.
+        assert_eq!(
+            holds(r#"echo "$CARGO_MANIFEST_DIR"; exit 1"#),
+            Ok(vec![env!("CARGO_MANIFEST_DIR").to_owned()])
+        );
         for broken in ["echo sk-secret; exit 2", "kill -9 $$"] {
             let e = holds(broken).unwrap_err();
             assert!(!e.contains("sk-secret"), "{e}");
