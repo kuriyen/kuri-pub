@@ -1,13 +1,14 @@
 //! The Kuri Link app `pub-library` ([`kuri_pub::library`]), answered from
 //! Kavita as the caller's person.
 //!
-//! **Who.** The caller's person is what the gateway says in the claims
-//! (a gateway pairs a device for a person), and nothing else: never a
-//! request's arguments. A device
-//! paired for no one is refused with [`Code::NoPerson`]. A person with no
-//! key here is made a Kavita user first, when the bridge has an admin's key
-//! ([`Bridge::making_persons`]); without one, or when Kavita already has a
-//! user by that name, they are refused with [`Code::NoPerson`] too.
+//! **Who.** The caller's person, and whether they are an adult, is what the
+//! gateway says in the claims (a gateway pairs a device for a person), and
+//! nothing else ([`Asker`]): never a request's arguments. A device paired for
+//! no one, or for someone who is not of the household, is refused with
+//! [`Code::NoPerson`]. A person with no key here is made a Kavita user first,
+//! when the bridge has an admin's key ([`Bridge::making_persons`]); without
+//! one, or when Kavita already has a user by that name, they are refused with
+//! [`Code::NoPerson`] too.
 //!
 //! **What they may read** is Kavita's to say, for every request: each is
 //! made to Kavita as the person. A page is no exception, though its file may
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::asker::Asker;
 use crate::cache::Cache;
 use crate::config::{self, Persons, Readers};
 use crate::disk::Disk;
@@ -45,19 +47,20 @@ use crate::kavita::{self, ApiKey, Kavita, MakeError, Session};
 use crate::pdf::{self, Image};
 use crate::range::{self, Got, Want};
 
-/// Makes `person` a Kavita user, keeps their key and adds their session;
-/// one person at a time, so two first requests make one user.
+/// Makes `asker`'s person a Kavita user, keeps their key and adds their
+/// session; one person at a time, so two first requests make one user.
 async fn make(
     kavita: Kavita,
     maker: Arc<Maker>,
     sessions: Arc<RwLock<BTreeMap<Person, Arc<Session>>>>,
-    person: Person,
+    asker: Asker,
 ) -> Result<Arc<Session>, MakeError> {
+    let person = asker.person().clone();
     let _one = maker.one_at_a_time.lock().await;
     if let Some(s) = sessions.read().await.get(&person) {
         return Ok(s.clone());
     }
-    let access = maker.readers.access(&person);
+    let access = maker.readers.access(asker.adult());
     let key = kavita
         .make_user(&maker.admin, person.as_str(), &access, |key| {
             config::add_person(&maker.persons, &person, key)
@@ -163,13 +166,9 @@ impl Bridge {
     /// The session of the caller's person: made for them first, if they
     /// have none and the bridge may make one.
     async fn session(&self, caller: &Caller) -> Result<Arc<Session>, Fault> {
-        let person = caller.person().ok_or_else(|| {
-            Fault::new(
-                Code::NoPerson,
-                "this device is no one's: pair it for a person to read the library",
-            )
-        })?;
-        if let Some(s) = self.sessions.read().await.get(&person) {
+        let asker = Asker::of(caller)?;
+        let person = asker.person();
+        if let Some(s) = self.sessions.read().await.get(person) {
             return Ok(s.clone());
         }
         let no_place = || {
@@ -185,7 +184,7 @@ impl Bridge {
             self.kavita.clone(),
             maker,
             self.sessions.clone(),
-            person.clone(),
+            asker.clone(),
         ))
         .await
         .map_err(|e| storage(format!("making {person} a place in the library: {e}")))?;

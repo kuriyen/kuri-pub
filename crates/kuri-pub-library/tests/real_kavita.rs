@@ -25,14 +25,22 @@ fn real() -> Option<Real> {
     Some(Real { at, admin })
 }
 
-fn caller(person: &str) -> Caller {
+/// `person`'s device, of the household, an adult's or a minor's.
+fn device(person: &str, adult: bool) -> Caller {
+    let text = |s: &str| Value::Text(s.into());
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
-        claims: Value::Map(vec![(
-            Value::Text("person".into()),
-            Value::Text(person.into()),
-        )]),
+        claims: Value::Map(vec![
+            (text("person"), text(person)),
+            (text("household"), Value::Bool(true)),
+            (text("minor"), Value::Bool(!adult)),
+        ]),
     }
+}
+
+/// A minor's device.
+fn caller(person: &str) -> Caller {
+    device(person, false)
 }
 
 /// A name no earlier run used.
@@ -69,18 +77,17 @@ async fn users(r: &Real) -> Vec<(String, String)> {
 
 /// Adults read `One` and `Two`; anyone else `One` only, at most Early
 /// Childhood, unrated series shown.
-fn readers(adults: &[&str]) -> Readers {
+fn readers() -> Readers {
     Readers {
         adult_libraries: vec!["One".into(), "Two".into()],
         minor_libraries: vec!["One".into()],
-        adults: adults.iter().map(|a| a.to_string()).collect(),
         minor_age_rating: 2,
         minor_include_unknowns: true,
     }
 }
 
 fn bridge(r: &Real, dir: &std::path::Path, persons_at: std::path::PathBuf) -> Bridge {
-    bridge_with(r, dir, persons_at, readers(&[]))
+    bridge_with(r, dir, persons_at, readers())
 }
 
 fn bridge_with(
@@ -141,8 +148,8 @@ async fn an_adult_and_a_minor_are_given_what_the_config_says(r: &Real) {
     let persons = dir.path().join("persons");
     let adult = fresh("ad");
     let minor = fresh("mi");
-    let made = bridge_with(r, dir.path(), persons, readers(&[&adult]));
-    let adult_sees = made.libraries(&caller(&adult)).await.unwrap();
+    let made = bridge(r, dir.path(), persons);
+    let adult_sees = made.libraries(&device(&adult, true)).await.unwrap();
     let minor_sees = made.libraries(&caller(&minor)).await.unwrap();
     assert_eq!(adult_sees.len(), 2, "{adult_sees:?}");
     assert_eq!(minor_sees.len(), 1, "{minor_sees:?}");
@@ -156,7 +163,7 @@ async fn an_adult_and_a_minor_are_given_what_the_config_says(r: &Real) {
 
 async fn a_library_kavita_has_not_is_found_at_the_start(r: &Real) {
     let dir = tempfile::tempdir().unwrap();
-    let mut wrong = readers(&[]);
+    let mut wrong = readers();
     wrong.minor_libraries.push("Nowhere".into());
     let b = bridge_with(r, dir.path(), dir.path().join("persons"), wrong);
     assert_eq!(b.check_readers().await.unwrap(), Err("Nowhere".to_owned()));

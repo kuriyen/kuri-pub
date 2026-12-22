@@ -20,8 +20,6 @@
 //! adult_libraries = ["Comics", "Books", "Children"]
 //! # The libraries a minor's user may read: each one an adult's too.
 //! minor_libraries = ["Children"]
-//! # The persons made as adults. Everyone else is made a minor.
-//! adults = ["ana"]
 //! # The highest age rating a minor's user may read, as Kavita numbers
 //! # them (2 is Early Childhood, 8 Teen, 12 R18+), and whether series with
 //! # no rating are shown to them.
@@ -53,10 +51,12 @@
 //!
 //! A person made is given what `[readers]` says at that moment: an adult the
 //! adult libraries with no age limit, anyone else the minor libraries and
-//! the minors' age limit. Anyone not named an adult is made a minor, and
-//! every minor library must be an adult one too, so a name left out gets
-//! less, never more. The bridge never changes a user's
-//! libraries or limit afterwards: what an admin changes in Kavita stands.
+//! the minors' age limit. Who is an adult the gateway says on each request
+//! ([`Asker`](crate::asker::Asker)); there is no list of them here. Anyone
+//! it does not say is an adult is made a minor, and every minor library must
+//! be an adult one too, so a person of whom nothing is said gets less, never
+//! more. The bridge never changes a user's libraries or limit afterwards:
+//! what an admin changes in Kavita stands.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,13 @@ pub struct DiskConfig {
 /// The highest age rating Kavita knows (X18+).
 pub const MAX_AGE_RATING: i32 = 14;
 
+/// What a config that still lists the adults is told. It is refused, not
+/// passed over: whoever wrote the list would take it to be in force.
+const ADULTS_MOVED: &str = "readers.adults is no longer read here: who is an adult is said once, \
+    for the whole home, to its gateway. Say it there for each person this lists \
+    (`kuri-link-gateway pair phone --nothing --person NAME --adult`), then take the line out \
+    (docs/library.md, \"Who reads\")";
+
 /// Who sees what when the bridge makes a person a Kavita user.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,9 +123,6 @@ pub struct Readers {
     pub adult_libraries: Vec<String>,
     /// The libraries, by name, a minor's user may read.
     pub minor_libraries: Vec<String>,
-    /// The persons made as adults.
-    #[serde(default)]
-    pub adults: Vec<String>,
     /// The highest age rating a minor's user may read, as Kavita numbers it.
     pub minor_age_rating: i32,
     /// Whether a minor's user is shown series with no age rating.
@@ -126,10 +130,9 @@ pub struct Readers {
 }
 
 impl Readers {
-    /// What `person` is given when made: an adult's if they are named one,
-    /// a minor's otherwise.
-    pub fn access(&self, person: &Person) -> Access {
-        if self.adults.iter().any(|a| a == person.as_str()) {
+    /// What a person is given when made: an adult's, or a minor's.
+    pub fn access(&self, adult: bool) -> Access {
+        if adult {
             Access {
                 libraries: self.adult_libraries.clone(),
                 age_rating: None,
@@ -177,9 +180,9 @@ impl Readers {
                 }
             }
         }
-        // A library only minors were given would go to anyone left out of
-        // `adults`, and to no adult: refused, so that leaving a name out
-        // only ever gives less.
+        // A library only minors were given would go to anyone the gateway
+        // does not say is an adult, and to no adult: refused, so that what
+        // is not said only ever gives less.
         if let Some(name) = self
             .minor_libraries
             .iter()
@@ -189,14 +192,6 @@ impl Readers {
                 "readers.minor_libraries names {name:?}, which adult_libraries does not: \
                  give adults every library minors are given"
             ));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for name in &self.adults {
-            Person::new(name.as_str())
-                .map_err(|e| format!("readers.adults: {name:?} is not a name: {e}"))?;
-            if !seen.insert(name) {
-                return Err(format!("readers.adults names {name:?} twice"));
-            }
         }
         Ok(())
     }
@@ -219,6 +214,13 @@ impl Config {
 
     /// Reads and checks a config's text.
     pub fn parse(text: &str) -> Result<Config, String> {
+        let written: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        if written
+            .get("readers")
+            .is_some_and(|readers| readers.get("adults").is_some())
+        {
+            return Err(ADULTS_MOVED.into());
+        }
         let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
         if config.cache_mib == 0 {
             return Err("cache_mib must be at least 1".into());
@@ -479,20 +481,19 @@ mod tests {
     const READERS: &str = "kavita = \"k\"\nstate = \"/s\"\n[readers]\n\
         adult_libraries = [\"Comics\", \"Books\", \"Children\"]\n\
         minor_libraries = [\"Children\"]\n\
-        adults = [\"ana\"]\n\
         minor_age_rating = 2\n\
         minor_include_unknowns = true\n";
 
     #[test]
     fn an_adult_is_given_the_adult_libraries_and_anyone_else_a_minors() {
         let readers = Config::parse(READERS).unwrap().readers.unwrap();
-        let ana = readers.access(&Person::new("ana").unwrap());
-        assert_eq!(ana.libraries, ["Comics", "Books", "Children"]);
-        assert_eq!(ana.age_rating, None);
-        let bo = readers.access(&Person::new("bo").unwrap());
-        assert_eq!(bo.libraries, ["Children"]);
-        assert_eq!(bo.age_rating, Some(2));
-        assert!(bo.include_unknowns);
+        let adult = readers.access(true);
+        assert_eq!(adult.libraries, ["Comics", "Books", "Children"]);
+        assert_eq!(adult.age_rating, None);
+        let minor = readers.access(false);
+        assert_eq!(minor.libraries, ["Children"]);
+        assert_eq!(minor.age_rating, Some(2));
+        assert!(minor.include_unknowns);
         assert_eq!(readers.libraries(), ["Books", "Children", "Comics"]);
         assert_eq!(
             Config::parse("kavita = \"k\"\nstate = \"/s\"\n")
@@ -523,13 +524,21 @@ mod tests {
         }
     }
 
+    /// A list from before says nothing now, so a config that has one is not
+    /// taken: its writer is told where to say it.
+    #[test]
+    fn a_config_with_a_list_of_adults_of_its_own_is_refused() {
+        for list in ["[\"ana\"]", "[]", "\"ana\""] {
+            let e = Config::parse(&format!("{READERS}adults = {list}\n")).unwrap_err();
+            assert!(e.contains("said once") && e.contains("--adult"), "{e}");
+        }
+    }
+
     #[test]
     fn a_readers_table_that_cannot_be_meant_is_refused() {
         for (from, to) in [
             ("minor_age_rating = 2", "minor_age_rating = 15"),
             ("minor_age_rating = 2", "minor_age_rating = -1"),
-            ("adults = [\"ana\"]", "adults = [\"ana\", \"ana\"]"),
-            ("adults = [\"ana\"]", "adults = [\"Ana\"]"),
             ("[\"Children\"]", "[\"Children\", \"Children\"]"),
             ("[\"Children\"]", "[\" \"]"),
             // A library only minors are given.
@@ -538,7 +547,7 @@ mod tests {
                 "minor_libraries = [\"Attic\"]",
             ),
             ("minor_include_unknowns = true\n", ""),
-            ("adults", "grownups"),
+            ("minor_age_rating", "minor_age"),
         ] {
             let text = READERS.replace(from, to);
             assert_ne!(text, READERS);

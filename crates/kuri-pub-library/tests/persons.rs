@@ -301,26 +301,46 @@ fn answer(
     }
 }
 
-/// `cy` is made an adult, with both of the test Kavita's libraries; anyone
-/// else a minor, with `Scans` only and Kavita's Early Childhood limit.
+/// An adult is given both of the test Kavita's libraries; anyone else
+/// `Scans` only and Kavita's Early Childhood limit.
 fn readers() -> Readers {
     Readers {
         adult_libraries: vec!["Scans".into(), "Comics".into()],
         minor_libraries: vec!["Scans".into()],
-        adults: vec!["cy".into()],
         minor_age_rating: 2,
         minor_include_unknowns: true,
     }
 }
 
-fn caller(person: &str) -> Caller {
+/// A caller of whom the gateway says `claims`.
+fn claiming(claims: &[(&str, Value)]) -> Caller {
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
-        claims: Value::Map(vec![(
-            Value::Text("person".into()),
-            Value::Text(person.into()),
-        )]),
+        claims: Value::Map(
+            claims
+                .iter()
+                .map(|(k, v)| (Value::Text((*k).into()), v.clone()))
+                .collect(),
+        ),
     }
+}
+
+/// `person`'s device, as the gateway says it: whether they are of the
+/// household, and whether they are under age.
+fn device(person: &str, household: bool, minor: bool) -> Caller {
+    claiming(&[
+        ("person", Value::Text(person.into())),
+        ("role", Value::Text("app".into())),
+        ("household", Value::Bool(household)),
+        ("minor", Value::Bool(minor)),
+        ("owner", Value::Bool(false)),
+    ])
+}
+
+/// `person`'s device, in a household where cy is the adult and everyone
+/// else is under age.
+fn caller(person: &str) -> Caller {
+    device(person, true, person != "cy")
 }
 
 struct Setup {
@@ -418,8 +438,8 @@ async fn a_person_with_no_key_is_made_once_kept_and_served() {
     assert_eq!(again.libraries(&caller("cy")).await.unwrap().len(), 1);
     assert_eq!(s.invites().len(), 1);
 
-    // A second new person is added beside the first: not named an adult,
-    // so made a minor, with the minors' library and age limit.
+    // A second new person is added beside the first: under age, so made a
+    // minor, with the minors' library and age limit.
     bridge.libraries(&caller("di")).await.unwrap();
     assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 2);
     let invites = s.invites();
@@ -427,6 +447,46 @@ async fn a_person_with_no_key_is_made_once_kept_and_served() {
     assert_eq!(invites[1]["libraries"], serde_json::json!([1]));
     assert_eq!(invites[1]["ageRestriction"]["ageRating"], 2);
     assert_eq!(invites[1]["ageRestriction"]["includeUnknowns"], true);
+}
+
+#[tokio::test]
+async fn a_person_whose_age_is_not_said_is_made_a_minor() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    // An older gateway, or one that was told nothing of them.
+    let unsaid = claiming(&[
+        ("person", Value::Text("cy".into())),
+        ("household", Value::Bool(true)),
+    ]);
+    bridge.libraries(&unsaid).await.unwrap();
+    let invites = s.invites();
+    assert_eq!(invites[0]["libraries"], serde_json::json!([1]));
+    assert_eq!(invites[0]["ageRestriction"]["ageRating"], 2);
+}
+
+/// A key in `persons` is no way in by itself: what counts is that the
+/// household has the person still.
+#[tokio::test]
+async fn a_person_not_of_the_household_is_neither_made_nor_served() {
+    let s = Setup::new().await;
+    let bridge = s.making(Persons::new());
+    bridge.libraries(&caller("cy")).await.unwrap();
+    let asked = s.fake.lock().unwrap().seen.len();
+    // Cy was removed; eve never was of it.
+    for who in ["cy", "eve"] {
+        let e = bridge
+            .libraries(&device(who, false, false))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, Code::NoPerson, "{who}: {e}");
+    }
+    // Nor served by a gateway that says nothing of the household.
+    let old = claiming(&[("person", Value::Text("cy".into()))]);
+    let e = bridge.libraries(&old).await.unwrap_err();
+    assert_eq!(e.code, Code::NoPerson, "{e}");
+    assert_eq!(s.fake.lock().unwrap().seen.len(), asked, "Kavita not asked");
+    assert_eq!(s.users(), ["cy", "kim"]);
+    assert_eq!(config::read_persons(&s.persons()).unwrap().len(), 1);
 }
 
 #[tokio::test]

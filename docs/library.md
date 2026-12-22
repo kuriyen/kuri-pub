@@ -58,8 +58,8 @@ and `Chapter` is `{id, title, pages, format}`, whose `title` may be empty.
 
 Faults are kuri-pub's (`code: detail`, contract.md §4):
 
-- `no_person`: the calling device is paired for no one, or for someone the
-  bridge has no Kavita key for.
+- `no_person`: the calling device is paired for no one, for someone who is
+  not of the household, or for someone the bridge has no Kavita key for.
 - `not_found`: no such book, or not the person's to read. The two are not told
   apart, as Kavita does not tell them apart.
 - `bad_range`: a page past a chapter's last, a page of a chapter that is read
@@ -74,8 +74,7 @@ Link's own fault `bad_request`.
 > **Changing:** [setup.md](setup.md#the-library). Every step is an owner
 > method of the bridge, in the app, not a file written by hand:
 > - Kavita's admin, `[readers]`, the books' mount and series ratings.
-> - Who is under age comes from the household in the gateway's claims. A
->   Kavita user is made only for a household person the library was given
+> - A Kavita user is made only for a household person the library was given
 >   to.
 > - The bridge keeps each user in step with the household and the rules,
 >   rather than setting them once.
@@ -87,6 +86,18 @@ pair phone --role app --app pub-library --person NAME`, Kuri Link 0.7.0 or
 later; `--app` once more for each other app the device may use). The gateway
 tells the bridge whose device is calling, in each request's claims, and the bridge
 believes nothing else: never a name in a request's arguments.
+
+Who lives in the home, and who among them is an adult, is one list, the
+household, kept at the gateway and said on every request: `household`, and
+`minor`. The bridge has no list of its own. What a request does not say is
+read as the narrowest: not of the household, and under age. Someone who is
+not of the household is refused with `no_person`, even with a key in
+`persons`, so a person removed loses the library with their next request.
+
+By hand, a pairing says it: `kuri-link-gateway pair phone --person NAME`,
+with `--adult` or `--owner`; with neither, a new NAME is a minor. With
+`--nothing` in place of the apps it only says it, for a person whose devices
+are paired already. `kuri-link-gateway household` shows the list.
 
 Each person is also a Kavita user, with the role `Login`. The bridge calls
 Kavita with that user's API key, so what a person may read is what Kavita
@@ -109,8 +120,6 @@ starts with an admin key only if it is:
 adult_libraries = ["Comics", "Books", "Children"]
 # The libraries a minor's user may read: each one an adult's too.
 minor_libraries = ["Children"]
-# The persons made as adults. Everyone else is made a minor.
-adults = ["ana"]
 # The highest age rating a minor's user may read, as Kavita numbers them
 # (2 Early Childhood, 3 Everyone, 5 Everyone 10+, 8 Teen, 12 R18+), and
 # whether series with no rating are shown to them.
@@ -118,10 +127,13 @@ minor_age_rating = 2
 minor_include_unknowns = true
 ```
 
-- Anyone not named in `adults` is made a minor, and the bridge starts
-  only if every minor library is an adult one too, so a name left out
-  gets less, never more: a library only minors were given would go to
-  anyone left out, and to no adult.
+- Anyone the household does not say is an adult is made a minor, and the
+  bridge starts only if every minor library is an adult one too, so what is
+  not said gives less, never more: a library only minors were given would go
+  to anyone nothing is said of, and to no adult.
+- A config from before that lists the `adults` itself is refused at start.
+  Say each of them to the gateway, look at `household`, then take the line
+  out.
 - Another way to split: give minors the same libraries as adults, hide
   unrated series from them (`minor_include_unknowns = false`), and in
   Kavita rate each series meant for children at or under

@@ -561,10 +561,10 @@ fn caller(person: Option<&str>) -> Caller {
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
         claims: match person {
-            Some(name) => Value::Map(vec![(
-                Value::Text("person".into()),
-                Value::Text(name.into()),
-            )]),
+            Some(name) => Value::Map(vec![
+                (Value::Text("person".into()), Value::Text(name.into())),
+                (Value::Text("household".into()), Value::Bool(true)),
+            ]),
             None => Value::Null,
         },
     }
