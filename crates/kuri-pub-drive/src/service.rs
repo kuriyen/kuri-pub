@@ -14,12 +14,14 @@ use std::io::SeekFrom;
 use std::sync::{Arc, Mutex};
 
 use kuri_link::{AppError, BoxFuture, Caller, Duplex, OpenHandler, Service, Value};
+use kuri_pub::args::Args;
 use kuri_pub::drive::{
     self, Entry, EntryPage, GetArgs, ListArgs, MoveArgs, PathArgs, Place as PlaceInfo, PutArgs,
     PutResult, RemoveArgs, Removed, RestoreArgs, TrashArgs, TrashPage,
 };
+use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
@@ -400,8 +402,8 @@ fn failed(f: Fault) -> AppError {
     AppError::Failed(f.to_string())
 }
 
-fn args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, AppError> {
-    kuri_link::from_value(value)
+fn args<T: Args>(value: Value) -> Result<T, AppError> {
+    kuri_pub::args::read(value).map_err(|e| AppError::BadArgs(e.to_string()))
 }
 
 fn reply<T: Serialize>(value: Result<T, Fault>) -> Result<Value, AppError> {
@@ -417,7 +419,10 @@ impl Service for Drive {
     ) -> BoxFuture<'static, Result<Value, AppError>> {
         Box::pin(async move {
             match method.as_str() {
-                drive::PLACES => reply(self.places(&caller)),
+                drive::PLACES => {
+                    let Empty {} = args(value)?;
+                    reply(self.places(&caller))
+                }
                 drive::LIST => reply(self.list(&caller, args(value)?).await),
                 drive::STAT => reply(self.stat(&caller, args(value)?).await),
                 drive::MKDIR => reply(self.mkdir(&caller, args(value)?).await),

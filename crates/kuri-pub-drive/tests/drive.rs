@@ -222,6 +222,31 @@ async fn each_person_sees_the_places_they_may_read() {
     assert_eq!(code(&e), "not_found");
 }
 
+/// A guard the drive has never heard of is not dropped without a word, by any
+/// method.
+#[tokio::test]
+async fn a_field_the_drive_does_not_know_is_refused() {
+    let s = setup();
+    let ana = || caller(Some("ana"));
+    for method in drive::CALLS.into_iter().chain(drive::OPENS) {
+        let more = Value::Map(vec![("only_if_older".into(), 7.into())]);
+        let drive = s.drive.clone();
+        let refused = if drive::OPENS.contains(&method) {
+            drive.accept_open(ana(), method.into(), more).await.err()
+        } else {
+            drive.call(ana(), method.into(), more).await.err()
+        };
+        let e = refused.unwrap_or_else(|| panic!("{method} took it"));
+        assert!(matches!(e, AppError::BadArgs(_)), "{method}: {e}");
+        assert!(e.to_string().contains("only_if_older"), "{method}: {e}");
+    }
+    // Having none to give is no fault: an empty map, or null.
+    for none in [Value::Map(Vec::new()), Value::Null] {
+        let places = s.drive.clone().call(ana(), drive::PLACES.into(), none);
+        places.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_place_one_reads_and_may_not_change_refuses_every_change() {
     let s = setup();
