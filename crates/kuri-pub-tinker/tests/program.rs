@@ -101,25 +101,34 @@ async fn one_ticket_pairs_it_and_an_owners_phone_reaches_it() {
     // It calls nothing, so it has no key to call with.
     assert!(!state.join("client.key").exists() && !state.join("home").exists());
 
-    let phone = async |person: &str| {
-        let phone = PairedAs::device(Role::App, Some(Person::new(person).unwrap()));
+    let paired = async |who: PairedAs| {
         let scope = Scope::only([APP]).unwrap();
-        let ticket = phones.issue_as(node.bound_addr(), MINUTE, scope, phone);
+        let ticket = phones.issue_as(node.bound_addr(), MINUTE, scope, who);
         let own = Node::builder().relays(Relays::None).bind_addr(loopback);
         let own = own.bind().await.unwrap();
         let at = own.pair(&ticket).await.unwrap();
         let client = own.connect(at, APP).await.unwrap();
         (own, client)
     };
-    let (_ana, ana) = phone("ana").await;
-    let (_bo, bo) = phone("bo").await;
+    let person = |name: &str| Person::new(name).unwrap();
+    let phone = |name: &str| PairedAs::device(Role::App, Some(person(name)));
+    let (_ana, ana) = paired(phone("ana")).await;
+    let (_bo, bo) = paired(phone("bo")).await;
+    // The assistant's own pairing, should it ever be given this app.
+    let agent = PairedAs::Agent {
+        name: "tinker".parse().unwrap(),
+        acts_for: person("ana"),
+    };
+    let (_tinker, tinker) = paired(agent).await;
     let words = SayArgs { text: "hi".into() };
-    // Ana's assistant does not run, and Bo is no owner: by the gateway's
-    // own claims.
+    // By the gateway's own claims: Ana's assistant does not run, Bo is no
+    // owner, and the assistant does not give itself orders in Ana's name.
     let said = ana.call_typed::<_, Said>(SAY, &words).await.unwrap_err();
     assert!(said.to_string().contains(Code::NoConversation.as_str()));
     let said = bo.call_typed::<_, Said>(SAY, &words).await.unwrap_err();
     assert!(said.to_string().contains(Code::ReadOnly.as_str()));
+    let said = tinker.call_typed::<_, Said>(SAY, &words).await.unwrap_err();
+    assert!(said.to_string().contains(Code::NoPerson.as_str()));
 
     drop(first);
     start(&config).says("registered with the gateway");
