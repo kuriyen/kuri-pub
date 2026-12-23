@@ -30,8 +30,9 @@ folders.
 
 Know these too before you rely on it:
 
-- pub's front has no screen for the drive yet. What is here is the server and
-  its contract, for a program to call.
+- The page in this repository, `app/`, has no screen for the drive. Its
+  screens are in pub's app, which has a repository of its own. What is here
+  is the server and its contract, for a program to call.
 - It is no backup. The trash is on the same disk as the files.
 - The trash is emptied by hand ([The trash](#the-trash)). Until then what
   was removed or replaced takes up its room.
@@ -293,6 +294,18 @@ When a person leaves the home, or the drive is taken from them, their next
 request is refused, and setup has the drive take them out of every place's
 list. Their own folder and all files stay where they are.
 
+**A name used again gets the folder that was left.** A person's own folder is
+found by their name alone, so whoever has that name next has all that is in
+it, its trash too. Setup gives no name a second time ([setup.md](setup.md),
+"The household"). Where people are paired by hand, and someone new is to have
+the name of one who left, an owner first has the old folder moved out of the
+place, on this machine, and the drive started again: until then it goes on
+serving the folder it has open. Only then is the new person paired.
+
+```text
+mv /srv/home/ana /srv/ana-before
+```
+
 One drive at a time changes a folder: a second, given a folder of the
 first's, is refused.
 
@@ -361,7 +374,10 @@ the household, and under age.
 
 - A device paired for no one, or for someone who is not of the household,
   is `no_person`, whatever place names them. A person removed loses the
-  drive at once; their folder and its files stay where they are.
+  drive from their next request on; their folder and its files stay where
+  they are. A file on its way in or out just then goes by what the gateway
+  said as it began, so it comes to its end. It is ended there only if the
+  place let them in by name, once setup has the drive `forget` them.
 - Someone of the household no place names is someone all the same: `places`
   answers them with an empty list, and a place they name is `not_found`.
 - `everyone` is every person of the household. `adults` are the owners, and
@@ -589,9 +605,9 @@ where `group` is `nobody`, `owners`, `adults` or `everyone`.
   told, so it needs telling again only when they change.
 - **`forget`** takes the person out of every place's `persons`, so that a
   person given the drive again starts from nothing but what everyone has.
-  Their own folder and every file stay. `number` is the change that took the
-  drive from them: asked again with the same or an earlier one, it answers
-  and does nothing.
+  Their own folder and every file stay, for whoever has that name next
+  ([Places](#places)). `number` is the change that took the drive from them:
+  asked again with the same or an earlier one, it answers and does nothing.
 - **A change takes effect for the next request**, and is on the disk before
   it is answered. What was under way under the old rules is finished first,
   but for a `get` or a `put`, which may go on for hours: one whose person may
