@@ -1042,6 +1042,29 @@ mod tests {
         }
     }
 
+    /// Two called the same could be taken for each other, in chat and at the
+    /// gateway, so a name is one person's or one agent's while they are here.
+    #[test]
+    fn no_person_is_called_as_an_agent_nor_the_other_way() {
+        let mut home = home();
+        home.take(&add_agent("helper", "ana")).unwrap();
+        let person = |name| Change::AddPerson {
+            person: s(name),
+            minor: false,
+            owner: false,
+        };
+        let before = home.clone();
+        for change in [
+            person("helper"),
+            person("bo"),
+            add_agent("bo", "ana"),
+            add_agent("helper", "ana"),
+        ] {
+            assert!(home.take(&change).is_err(), "{change:?}");
+            assert_eq!(home, before, "{change:?}");
+        }
+    }
+
     /// An agent goes with its person, and no one is ever called as it was.
     #[test]
     fn an_agent_goes_with_its_person_and_its_name_stays_used() {
@@ -1143,9 +1166,22 @@ mod tests {
         let own = scope(&home, "helper", "ana");
         assert!(talks(&own) && makes(&own));
         assert!(!own.allows("chat", "chat.forget") && !own.allows("pub-setup", "apps"));
+        assert!(!own.allows("pub-drive", "put"), "what ana may, it may not");
         let program = scope(&home, "tinker", "ana");
         assert!(!talks(&program) && makes(&program));
         assert!(scope(&home, "helper", "bo").is_none(), "it is ana's");
+        // Nor does it talk for an adult who has all that ana has.
+        home.take(&Change::SetMinor {
+            person: s("bo"),
+            minor: false,
+        })
+        .unwrap();
+        for service in ["chat", "builder"] {
+            let (person, service) = (s("bo"), s(service));
+            home.take(&Change::Grant { person, service }).unwrap();
+        }
+        let of_bos = scope(&home, "helper", "bo");
+        assert!(!talks(&of_bos) && makes(&of_bos), "it is ana's");
         // Someone who has no chat has no agent that talks there.
         home.take(&Change::SetOwner {
             person: s("ana"),
