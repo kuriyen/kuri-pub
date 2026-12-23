@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, TryLockError};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,13 +113,12 @@ impl Keeper {
             .mode(mode)
             .create(&state)
             .map_err(|e| said(&state, &e))?;
-        let is = std::fs::metadata(&state).map_err(|e| said(&state, &e))?;
-        if is.permissions().mode() & 0o077 & !mode != 0 {
-            let why = format!("others may look into it: make it {mode:o}");
-            return Err(said(&state, &why));
-        }
+        folder::only_ours(&state, mode).map_err(|e| said(&state, &e))?;
+        // Whoever could open this could pass for this program, or have it do
+        // what is asked for in there.
         let own = state.join(OWN);
         folder::make(&own, 0o700, None).map_err(|e| said(&own, &e))?;
+        folder::only_ours(&own, 0o700).map_err(|e| said(&own, &e))?;
         let lock = own.join("lock");
         let held = File::options()
             .write(true)
@@ -489,7 +488,7 @@ impl It {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use super::*;
     use crate::config::User;

@@ -69,7 +69,7 @@ roots = ["/srv", "/mnt/usb"]
 user = "pub-drive"
 ```
 
-- `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that others can look into.
+- `state` has the program's own key in `own/`, and each service's in a folder of its name, open to that service alone. The program makes it, and refuses one that is another user's or that others can look into, and an `own/` like that too: whoever could change what is in there could have this program do what they like.
 - `store` is the depot's, `share` where it delivers versions to (contract.md §3). Without a `share` nothing is delivered. The user in `user` has to be able to write both; the program does not change whose a folder is that was there before it.
 - The state, the store and the share are to be apart: none is, holds or is inside another. The whole home reads the share, so a key in it would be no key, and a store in it would show everyone the candidates made for one person.
 - `roots` are the folders the home's owners may share from. The drive shares nothing for being given one: an owner picks folders in them, in the app, and says who reads and who changes each (drive.md, "Places"). So write here all that may ever be shared, though the home adds the drive later, or adding it would take a hand on this machine. The user in `user` has to be able to read those folders, and to change those that are changed through the drive, mostly by a group.

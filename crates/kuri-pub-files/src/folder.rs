@@ -5,6 +5,9 @@
 //! something of their own at the name at any moment, a link to another file
 //! say. So nothing is given away by its path. What is given is what was just
 //! made here, held open while it is looked at.
+//!
+//! What this program keeps for itself is the other way round: nobody else may
+//! have had a hand in it ([`only_ours`]).
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -73,12 +76,32 @@ fn just_made(dir: impl AsFd, name: &Path, own: u32) -> io::Result<OwnedFd> {
     Ok(made)
 }
 
+/// Whether `uid` is this program's user, or root, who may do anything anyway.
+/// Whoever has `/` is root, by whatever number a container shows it.
+fn trusted() -> io::Result<impl Fn(u32) -> bool> {
+    let (own, root) = (geteuid().as_raw(), Path::new("/").metadata()?.uid());
+    Ok(move |uid| uid == own || uid == root)
+}
+
+/// Refuses the folder `dir` of this program's unless it is its own, and shows
+/// others no more than `mode` does.
+pub(crate) fn only_ours(dir: &Path, mode: u32) -> io::Result<()> {
+    let is = dir.metadata()?;
+    let why = if !trusted()?(is.uid()) {
+        let whose = is.uid();
+        format!("it belongs to another user, {whose}, who could change what is in it")
+    } else if is.mode() & 0o077 & !mode != 0 {
+        format!("others may look into it: make it {mode:o}")
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::other(why))
+}
+
 /// Refuses a way to `dir` that others can turn elsewhere: a folder would be
 /// made, and given away, in one that nobody meant.
 fn leads_there(dir: &Path) -> io::Result<()> {
-    // Whoever has `/` can turn any way there is, and is root, by whatever
-    // number a container shows it.
-    let (own, root) = (geteuid().as_raw(), Path::new("/").metadata()?.uid());
+    let ours = trusted()?;
     // As it is written, and as its links lead.
     for way in [dir.to_owned(), dir.canonicalize()?] {
         for step in way.ancestors() {
@@ -86,7 +109,6 @@ fn leads_there(dir: &Path) -> io::Result<()> {
                 continue;
             };
             let (is, step) = (above.metadata()?, step.symlink_metadata()?);
-            let ours = |uid| uid == root || uid == own;
             let writable = is.mode() & 0o002 != 0 || is.mode() & 0o020 != 0 && is.gid() != 0;
             // In a folder like /tmp each can move only what is their own.
             let kept = is.mode() & 0o1000 != 0 && ours(step.uid());
@@ -142,6 +164,30 @@ mod tests {
         symlink(&elsewhere, &link).unwrap();
         make(&link, 0o700, user).unwrap();
         assert!(link.is_symlink() && !elsewhere.exists());
+    }
+
+    #[test]
+    fn a_folder_of_ones_own_is_nobody_elses() {
+        let home = tempdir().unwrap();
+        let of = |is: u32, may: u32| {
+            fs::set_permissions(home.path(), Permissions::from_mode(is)).unwrap();
+            only_ours(home.path(), may).map_err(|e| e.to_string())
+        };
+        assert_eq!(of(0o700, 0o700), Ok(()));
+        assert_eq!(of(0o711, 0o711), Ok(()));
+        for (is, may) in [(0o711, 0o700), (0o755, 0o711), (0o720, 0o700)] {
+            let said = of(is, may).unwrap_err();
+            assert!(said.contains(&format!("make it {may:o}")), "{said}");
+        }
+        // Of whoever has a process that is not this one's.
+        let trusted = trusted().unwrap();
+        let own = geteuid().as_raw();
+        assert!(trusted(own) && !trusted(own + 1));
+        if geteuid().is_root() {
+            std::os::unix::fs::chown(home.path(), Some(7101), None).unwrap();
+            let said = of(0o700, 0o700).unwrap_err();
+            assert!(said.contains("another user, 7101"), "{said}");
+        }
     }
 
     #[test]

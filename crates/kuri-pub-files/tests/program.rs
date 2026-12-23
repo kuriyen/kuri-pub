@@ -279,8 +279,18 @@ fn a_mark_tells_which_folder_a_share_is() {
 async fn a_state_others_can_look_into_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let home = Home::new().await;
-    std::fs::create_dir(home.at("state")).unwrap();
-    let open = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(home.at("state"), open).unwrap();
-    home.run().says("others may look into it: make it 700");
+    let is = |of: &str, mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.at(of), mode).unwrap();
+    };
+    std::fs::create_dir_all(home.at("state/own")).unwrap();
+    is("state", 0o755);
+    is("state/own", 0o700);
+    home.run()
+        .says("state: others may look into it: make it 700");
+    // Nor its own folder, which one made by hand often is.
+    is("state", 0o700);
+    is("state/own", 0o755);
+    home.run()
+        .says("state/own: others may look into it: make it 700");
 }
