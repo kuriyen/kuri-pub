@@ -30,6 +30,12 @@ import os, signal, subprocess, sys, pathlib
 # limit of its own and fail.
 LIMIT = 900
 
+# Everything is built in a directory of its own. Cargo builds a crate's
+# programs to run its tests, so the last program built here lacks a guard: in
+# the usual directory it would lie, under its usual name, where people take
+# the depot they run from.
+ENV = {**os.environ, "CARGO_TARGET_DIR": str(pathlib.Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "guards")}
+
 # A supervisor's SIGTERM (or `timeout`) must still put the mutated file
 # back: by default Python dies without running `finally`.
 def _terminated(signum, frame):
@@ -40,7 +46,7 @@ signal.signal(signal.SIGTERM, _terminated)
 def run_tests(command, cwd="."):
     """Runs `command` in `cwd`, in a process group of its own, which is
     killed whole after LIMIT seconds. Returns (exit status or None, output)."""
-    child = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE,
+    child = subprocess.Popen(command, cwd=cwd, env=ENV, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
         out, _ = child.communicate(timeout=LIMIT)
