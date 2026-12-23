@@ -66,6 +66,15 @@ answered. One that cannot start is refused with `not_started` and what it said,
 and is not added. If the machine it is to run on does not answer, it is added
 and waits.
 
+`needs` is what the library needs before anyone can read, as it said last, for an
+owner to see to: `what`, and `detail` in words to show. `library`: none was made
+yet, or none is given to anyone, so offer `add_library`, or the library's own
+rules. `server`: its reading server does not answer, perhaps because it is
+starting. `admin`: that server has an admin of its own, and `detail` says what to
+do. Show `detail` for any other. It is asked again within a minute at most, and at
+once after `add_library`. A library that does not answer setup is added and not
+`runs`, with `why`, and nothing in `waiting`.
+
 **A library** of a folder with books is made with `add_library`: what it is
 called, and the folder as its path on the machine with the files. It is
 answered with what the library made: its `id` there, its `name`, its `folders`,
@@ -93,6 +102,7 @@ from going on.
 | `household.reply.cbor` | a device of each role, two tickets that are out, a service that is not added, one that does not run though it is, and one that has yet to forget someone |
 | `household.reply.first.cbor` | before the first owner. `preview` has no address: this home has no preview page |
 | `household.reply.trouble.cbor` | setup cannot go on, and says why |
+| `household.reply.needs.cbor` | the library runs and has nothing to read yet |
 | `add_person.args.owner.cbor` | an owner is an adult. Left out, `minor` is true and `owner` false |
 | `pair.args.page.cbor`, `pair.reply.page.cbor` | for a page: `origin` is one of its addresses in `pages`, the first of them if it is left out, and the answer has the `link` |
 | `set_display.args.none.cbor` | called by their name again: `display` is left out |

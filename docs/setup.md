@@ -672,7 +672,7 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 |---|---|---|
 | `apps` | none | which apps the calling device may use; a read method |
 | `look_ticket` | none | a ticket for a preview of the caller's own, and the link that opens the page with it; a member method |
-| `household` | none | everyone, with their devices, their agents, their tickets and what they were given; the services, which the home has, which run and which can be given; the pages' addresses; how far the changes are done, and what each other one waits for |
+| `household` | none | everyone, with their devices, their agents, their tickets and what they were given; the services, which the home has, which run, which can be given, and what the library needs before it is of use; the pages' addresses; how far the changes are done, and what each other one waits for |
 | `add_person` | `{person, minor?, owner?}` | adds someone: under age and no owner, unless it says otherwise |
 | `remove_person` | `{person}` | removes them, and all that was theirs |
 | `set_minor` | `{person, minor}` | says whether they are under age |
@@ -891,7 +891,10 @@ Choosing one asks only what that service must know, then setup:
 4. **Widens the owners' devices to it**, by role.
 5. **Calls it**, as setup, through `check`, the service method each
    service has for being checked, and shows the service as running only
-   once it answers.
+   once it answers. The library alone has it so far: `household` says what it
+   needs, in its own words, and setup asks it again every minute, and at once
+   when it was made a library. Who may use the library is the same whatever it
+   answers.
 
 A service starts with no setup of its own done. Until its own setup step
 has been through, it answers only its owner and service methods, and says

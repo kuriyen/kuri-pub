@@ -11,7 +11,7 @@ use std::time::Duration;
 use kuri_link::{NodeKey, Pairing, PeerAddr, PeerSet};
 use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
-use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{AddLibraryArgs, Checked, LibraryFolders, Need, Needed};
 use kuri_pub::{Code, Fault};
 use kuri_pub_setup::household::{Device, Role};
 use tokio::time::Instant;
@@ -511,6 +511,19 @@ impl Shelves {
             folders: vec![folder.to_owned()],
             // Where its own server runs, which is nowhere to the drive.
             elsewhere: vec!["/media/other".to_owned()],
+        }
+    }
+
+    pub fn check(&self) -> Checked {
+        let without = self.fresh || self.libraries.is_empty();
+        let needs = without.then(|| Need {
+            what: Needed::Library,
+            detail: "pick a folder for the first".to_owned(),
+        });
+        Checked {
+            ready: !without,
+            server: Some("1.0".to_owned()),
+            needs,
         }
     }
 

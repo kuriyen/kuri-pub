@@ -48,9 +48,11 @@ use crate::household::{Change, Device, Home, Role};
 use crate::log::{Entry, Log, LogError, MOVED};
 use crate::state::{Disk, Kept, NotTaken, ReadError, Store};
 
+mod checks;
 mod folders;
 mod there;
 
+use checks::Checking;
 use folders::Telling;
 pub use there::Stood;
 use there::There;
@@ -394,6 +396,7 @@ pub struct Runner<L, G, S, D> {
     looks: BTreeMap<String, Look>,
     there: There,
     telling: Telling,
+    checking: Checking,
     troubles: Troubles,
     requests: mpsc::Receiver<Asked>,
     view: watch::Sender<Arc<View>>,
@@ -448,6 +451,7 @@ where
             looks: BTreeMap::new(),
             there: There::new(),
             telling: Telling::new(),
+            checking: Checking::new(),
             troubles: Troubles::default(),
             requests,
             view,
@@ -472,6 +476,7 @@ where
                 }
                 Some(came) = self.there.heard() => self.heard_there(came).await,
                 Some(came) = self.telling.heard() => self.came(came).await,
+                Some(found) = self.checking.heard() => self.checked(found),
                 asked = self.requests.recv() => match asked {
                     Some(Asked::Request(request)) => self.serve(request).await,
                     Some(Asked::Library(wanted)) => self.telling.wants(wanted),
@@ -507,6 +512,7 @@ where
         self.ask();
         self.ask_there();
         self.tell().await;
+        self.check_library();
         self.show();
         self.answer_those_who_added();
     }
@@ -520,7 +526,9 @@ where
         }
         let there = self.there.wake(self.can_ask_there());
         let telling = self.telling.wake(self.tells());
-        there.into_iter().chain(telling).fold(wake, Instant::min)
+        let checking = self.checking.wake(self.checks());
+        let more = there.into_iter().chain(telling).chain(checking);
+        more.fold(wake, Instant::min)
     }
 
     /// Takes in what the log has after the last change taken in, and says
@@ -584,6 +592,9 @@ where
             }
             if [DRIVE, LIBRARY].contains(&service.as_str()) {
                 self.telling.changed();
+            }
+            if service == LIBRARY {
+                self.checking.changed();
             }
         }
         Ok(())

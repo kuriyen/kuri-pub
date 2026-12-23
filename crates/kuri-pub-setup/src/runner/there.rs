@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use kuri_pub::files::Standing;
+use kuri_pub::library::Need;
 use kuri_pub::{Code, Fault};
 use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinSet};
@@ -50,7 +51,8 @@ enum Heard {
 }
 
 /// How a service stands that runs where the files are, or that no device may
-/// use before the drive was told the library's folders.
+/// use before the drive was told the library's folders; or the library, if
+/// something is in its way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stood {
     /// Whether it ran, when that was last asked.
@@ -60,6 +62,8 @@ pub struct Stood {
     pub why: Option<String>,
     /// The change that waits for it to start, or to stop.
     pub owed: Option<u64>,
+    /// What it needs before it is of use, as it said last.
+    pub needs: Option<Need>,
 }
 
 /// An owner who added a service and has yet to hear what came of it.
@@ -124,7 +128,12 @@ impl There {
 
     fn stands(&mut self, service: &str, runs: bool, why: Option<String>) {
         let owed = None;
-        let stood = Stood { runs, why, owed };
+        let stood = Stood {
+            runs,
+            why,
+            owed,
+            needs: None,
+        };
         self.stood.insert(service.to_owned(), stood);
     }
 
@@ -373,6 +382,7 @@ where
             }
             let stood = self.there.stood.get(service).cloned();
             let stood = Stood {
+                needs: None,
                 owed,
                 ..stood.unwrap_or_default()
             };
@@ -380,6 +390,7 @@ where
         });
         let mut stood: BTreeMap<String, Stood> = services.collect();
         self.held_back(&mut stood);
+        self.library_stands(&mut stood);
         stood
     }
 }

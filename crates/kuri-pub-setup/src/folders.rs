@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use kuri_pub::drive::PlaceMet;
-use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{AddLibraryArgs, Checked, LibraryFolders};
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +45,11 @@ use crate::catalog::{DRIVE, LIBRARY};
 use crate::files::Missed;
 use crate::household::{Change, Home};
 
-/// The library and the drive, as setup asks them about folders.
+/// The library and the drive, as setup asks them about folders, and the library
+/// how it stands.
 pub trait Folders: Send + Sync + 'static {
+    /// Whether the library is set up, and what it needs. This changes nothing.
+    fn check(&self) -> impl Future<Output = Result<Checked, Missed>> + Send;
     /// The libraries there are.
     fn libraries(&self) -> impl Future<Output = Result<Vec<LibraryFolders>, Missed>> + Send;
     /// Has the library make one of a folder.

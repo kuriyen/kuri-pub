@@ -20,7 +20,7 @@ use kuri_link::{
 use kuri_pub::drive::{LibraryFoldersArgs, MeetsPlaceArgs, PlaceMet};
 use kuri_pub::files::{SERVICES, START, STOP, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::ForgetArgs;
-use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{AddLibraryArgs, Checked, LibraryFolders};
 use kuri_pub::methods::Empty;
 use kuri_pub::{Code, Fault, access, drive, files, library, setup};
 use serde::Serialize;
@@ -294,6 +294,11 @@ impl Files for Services {
 }
 
 impl Folders for Services {
+    async fn check(&self) -> Result<Checked, MissedThere> {
+        let asked = self.call(library::APP, library::CHECK, &Empty {}, FOLDERS_WAIT);
+        Ok(asked.await?)
+    }
+
     async fn libraries(&self) -> Result<Vec<LibraryFolders>, MissedThere> {
         let asked = self.call(library::APP, library::FOLDERS, &Empty {}, FOLDERS_WAIT);
         Ok(asked.await?)

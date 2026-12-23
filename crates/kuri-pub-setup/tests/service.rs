@@ -14,7 +14,7 @@ use std::{process, thread};
 use kuri_link::{AppError, Caller, NodeKey, Origin, Service, Ticket, Value, from_value, to_value};
 use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
-use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{AddLibraryArgs, Checked, LibraryFolders, Needed};
 use kuri_pub::setup::{self, Household, Issued, Made, Pages, ServiceItem, To};
 use kuri_pub::{Fault, access};
 use kuri_pub_setup::catalog::Catalog;
@@ -118,8 +118,11 @@ struct Inner {
     mute: bool,
     /// Whether it is off as soon as it has answered about one.
     leaves: bool,
-    /// Whether that service has no method yet by which it makes a library.
+    /// Whether that service has no method yet by which it makes a library, nor
+    /// one to be checked by.
     older: bool,
+    /// How long it takes to say how it stands.
+    thinks: Duration,
 }
 
 impl World {
@@ -231,6 +234,19 @@ impl Inner {
 
 /// What these two were asked is there as well, for the same reason.
 impl Folders for World {
+    async fn check(&self) -> Result<Checked, Missed> {
+        let (answer, slow) = {
+            let mut world = self.on(|world| world.library_off)?;
+            world.asked.push("check".into());
+            if world.older {
+                return Err(Missed::Refused(Fault::parse("no_such_method: check")));
+            }
+            (world.shelves.check(), world.thinks)
+        };
+        tokio::time::sleep(slow).await;
+        Ok(answer)
+    }
+
     async fn libraries(&self) -> Result<Vec<LibraryFolders>, Missed> {
         let world = self.on(|world| world.library_off)?;
         world.shelves.libraries().map_err(Missed::Refused)
@@ -2646,6 +2662,74 @@ async fn a_drive_is_told_again_and_again() {
     let told = home.asked("library_folders ");
     assert_eq!(told, ["library_folders /books/novels"]);
     assert!(home.may_use(&phone, "pub-drive"));
+}
+
+/// An owner reads what the library needs, with or without a drive, until it
+/// needs nothing. One that does not answer does not run, as far as setup knows,
+/// and whoever uses it goes on.
+#[tokio::test(start_paused = true)]
+async fn an_owner_reads_what_the_library_needs() {
+    let home = Home::new().await;
+    let phone = home.paired("ana", "app", 1).await;
+    assert_eq!(home.service("library").await.needs, None);
+    assert!(home.add("library").await.done);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let library = home.service("library").await;
+    assert_eq!(library.needs.unwrap().what, Needed::Library);
+    assert!(library.runs && library.why.is_none());
+    assert!(home.service("chat").await.needs.is_none());
+
+    // It is asked again as soon as it has made one, and not a minute later.
+    home.library("Novels", "/books/novels").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let library = home.service("library").await;
+    assert!(library.runs && library.needs.is_none() && library.why.is_none());
+
+    home.world.lock().library_off = true;
+    home.a_while().await;
+    let library = home.service("library").await;
+    assert!(!library.runs && library.needs.is_none());
+    assert!(library.why.unwrap().starts_with("no answer"));
+    assert!(home.may_use(&phone, "pub-library"));
+    assert!(home.household().await.waiting.is_empty());
+
+    // One the home does not have is not asked, and what it said is of the one
+    // the home had, and not of the next.
+    home.remove("library").await;
+    let library = home.service("library").await;
+    assert!(!library.added && library.why.is_none());
+    {
+        let mut world = home.world.lock();
+        (world.library_off, world.thinks) = (false, Duration::from_secs(5));
+        world.asked.clear();
+    }
+    home.a_while().await;
+    assert!(home.asked("check").is_empty());
+    home.add("library").await;
+    let library = home.service("library").await;
+    assert!(library.runs && library.why.is_none());
+
+    // Nor is what it was asked before it was removed.
+    home.world.lock().shelves.libraries.clear();
+    home.a_while().await;
+    assert!(home.service("library").await.needs.is_some());
+    home.world.lock().asked.clear();
+    while home.asked("check").is_empty() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    home.remove("library").await;
+    let novels = ("Novels".to_owned(), "/books/novels".to_owned());
+    home.world.lock().shelves.libraries.extend([novels]);
+    home.add("library").await;
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    assert_eq!(home.service("library").await.needs, None);
+    home.world.lock().thinks = Duration::ZERO;
+
+    // One of before setup asked says nothing, and is no worse for it.
+    home.world.lock().older = true;
+    home.a_while().await;
+    let library = home.service("library").await;
+    assert!(library.runs && library.why.is_none() && library.needs.is_none());
 }
 
 /// Why no one may use the drive yet is said, whichever of the two it waits

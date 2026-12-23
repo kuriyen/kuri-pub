@@ -5,10 +5,10 @@ use kuri_link::{NodeKey, Ticket};
 use kuri_pub::setup::{
     self, ADD_AGENT, ADD_LIBRARY, ADD_PERSON, ADD_SERVICE, APPS, AddAgentArgs, AddLibraryArgs,
     AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs, DeviceItem, GIVE, GiveArgs, HOUSEHOLD,
-    Household, Issued, LOOK_TICKET, LibraryFolders, Made, PAIR, Pages, PairArgs, PersonArgs,
-    PersonItem, REMOVE_AGENT, REMOVE_PERSON, REMOVE_SERVICE, Role, SET_DISPLAY, SET_MINOR,
-    SET_OWNER, ServiceArgs, ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK,
-    TicketArgs, TicketItem, To, UNPAIR, WITHDRAW, WaitingItem,
+    Household, Issued, LOOK_TICKET, LibraryFolders, Made, Need, Needed, PAIR, Pages, PairArgs,
+    PersonArgs, PersonItem, REMOVE_AGENT, REMOVE_PERSON, REMOVE_SERVICE, Role, SET_DISPLAY,
+    SET_MINOR, SET_OWNER, ServiceArgs, ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs,
+    TAKE_BACK, TicketArgs, TicketItem, To, UNPAIR, WITHDRAW, WaitingItem,
 };
 use kuri_pub::{Code, access, methods};
 
@@ -140,6 +140,7 @@ fn services(added: &[&str]) -> Vec<ServiceItem> {
         runs: added.contains(&service),
         given: service != "tinker",
         why: None,
+        needs: None,
     };
     all.map(item).to_vec()
 }
@@ -218,6 +219,19 @@ fn make(f: &mut Folder) {
     stuck.waiting[0].why = None;
     stuck.trouble = Some("the household's log did not answer: nothing in 10 seconds".into());
     f.reply(HOUSEHOLD, "trouble", &stuck);
+    let mut needs = home();
+    needs.waiting.clear();
+    needs.done = needs.number;
+    for item in needs.services.iter_mut().filter(|item| item.added) {
+        (item.runs, item.why) = (true, None);
+        item.needs = (item.service == "library").then(|| Need {
+            what: Needed::Library,
+            detail: "no library is given to anyone yet: pick a folder of the books share for one, \
+                     or say who reads those there are"
+                .into(),
+        });
+    }
+    f.reply(HOUSEHOLD, "needs", &needs);
     let read = f.later("household.reply.role", &home(), |v| {
         let persons = folder::at(v, "persons");
         let devices = folder::at(persons, "devices");

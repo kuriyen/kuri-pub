@@ -44,7 +44,7 @@ use kuri_pub::Fault;
 use kuri_pub::access::{Method, MethodKind};
 use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
-use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{AddLibraryArgs, Checked, LibraryFolders};
 use kuri_pub_setup::catalog::{Catalog, DRIVE, IN_TURN, LIBRARY, PUB};
 use kuri_pub_setup::files::{self, Missed};
 use kuri_pub_setup::folders::Folders;
@@ -971,6 +971,11 @@ impl files::Files for Reach {
 /// last, and has no way to say that something is of before. Told again within a
 /// minute, it has the newest.
 impl Folders for Reach {
+    /// No step: it changes nothing, and only an owner's page goes by it.
+    async fn check(&self) -> Result<Checked, Missed> {
+        Ok(Shelves::default().check())
+    }
+
     async fn libraries(&self) -> Result<Vec<LibraryFolders>, Missed> {
         let what = "which libraries there are".to_owned();
         let answer = self.wait(Of::Log, what, |w| w.shelves.libraries()).await;

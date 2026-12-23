@@ -16,7 +16,7 @@ use kuri_pub::Code;
 use kuri_pub::drive::{self, LibraryFoldersArgs, MeetsPlaceArgs, PlaceMet};
 use kuri_pub::files::{self, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::{FORGET, ForgetArgs};
-use kuri_pub::library::{self, AddLibraryArgs, LibraryFolders};
+use kuri_pub::library::{self, AddLibraryArgs, Checked, LibraryFolders, Need, Needed};
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::files::{Files, Missed};
 use kuri_pub_setup::folders::Folders;
@@ -450,6 +450,14 @@ impl Service for Shelves {
             let told = self.0.lock().unwrap().replace(args);
             match method.as_str() {
                 library::FOLDERS => to_value(&vec![novels]),
+                library::CHECK => to_value(&Checked {
+                    ready: false,
+                    server: None,
+                    needs: Some(Need {
+                        what: Needed::Server,
+                        detail: "it may be starting".into(),
+                    }),
+                }),
                 library::ADD_LIBRARY => to_value(&novels),
                 drive::MEETS_PLACE if told.is_none() => {
                     Err(AppError::Failed("not_ready: it was told none".into()))
@@ -479,6 +487,8 @@ async fn the_drive_and_the_library_are_asked_about_folders() {
 
         let libraries = setup.libraries().await.unwrap();
         assert_eq!(libraries[0].folders, ["/books/novels"]);
+        let needs = setup.check().await.unwrap().needs.unwrap();
+        assert_eq!(needs.what, Needed::Server);
         let new = AddLibraryArgs {
             name: "Novels".into(),
             folder: "/books/novels".into(),

@@ -33,7 +33,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::library::{AddLibraryArgs, LibraryFolders};
+pub use crate::library::{AddLibraryArgs, LibraryFolders, Need, Needed};
 
 /// The Kuri Link app setup serves.
 pub const APP: &str = "pub-setup";
@@ -423,8 +423,9 @@ pub struct ServiceItem {
     /// Whether the home has it: it was added, and not removed since.
     pub added: bool,
     /// Whether it runs, as far as setup knows. Setup starts and stops what runs
-    /// where the files are, and asks how it stands. Of any other it knows
-    /// that it was added. The drive and the library do not run for anyone
+    /// where the files are, and asks how it stands. The library runs unless it
+    /// did not answer when setup last asked it. Of any other setup knows that
+    /// it was added. The drive and the library do not run for anyone
     /// until the drive was told which folders are the library's.
     pub runs: bool,
     /// Whether it can be given to someone. Not what owners alone use, which
@@ -435,6 +436,11 @@ pub struct ServiceItem {
     /// told since that the library has other folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What it needs before it is of use, as it said last, for an owner to see
+    /// to. Only the library says so. It may need something again after it was
+    /// of use, as when its reading server stops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Need>,
 }
 
 /// The addresses of a home's pages, each page's first the one a link opens

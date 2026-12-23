@@ -273,6 +273,7 @@ where
                 unsure = true;
             } else {
                 self.kept.folders.over(&new, made.as_ref().ok());
+                self.checking.soon();
                 self.saved = false;
             }
             if let Some(wanted) = wanted.take_if(|wanted| wanted.new == new) {

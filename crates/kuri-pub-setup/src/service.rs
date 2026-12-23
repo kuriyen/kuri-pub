@@ -383,6 +383,7 @@ impl Setup {
                         runs: added && there.is_none_or(|stood| stood.runs),
                         given: self.catalog.is_given(&service),
                         why: there.and_then(|stood| stood.why.clone()),
+                        needs: there.and_then(|stood| stood.needs.clone()),
                         service,
                     }
                 })
