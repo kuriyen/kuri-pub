@@ -789,6 +789,8 @@ M = [
  ("update: the one before is not gone meanwhile", "keeper.rs", "for name in [UPDATING, LOCK] {", "for name in [LOCK] {", 9),
  ("boot: one that could not be stopped is kept", "boot.rs", "    [ -z \"$was\" ] || echo \"$was\" >\"$turn\"\n", "", 9),
  ("boot: stopped, it stays away", "boot.rs", "    rm -f \"$turn\"\n", "", 9),
+ ("folder: a service's link is not followed", "folder.rs", "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK", "OFlags::RDONLY | OFlags::NONBLOCK", 9),
+ ("folder: a service's pipe is no file", "folder.rs", "        return Err(io::Error::other(\"it is not a file\"));\n", "", 9),
  ("drive look: what is kept out is not named", "look.rs", "            if around.hides(&found) {\n                continue;\n            }\n", "", 10),
  ("drive look: all that is wrong is said", "look.rs", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong.push(why);\n", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong = vec![why];\n", 10),
  ("drive look: a root of no use", "look.rs", "        if !may[SHUT].is_empty() {\n", "        if false {\n", 10),

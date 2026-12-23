@@ -9,7 +9,8 @@
 //! What this program keeps for itself is the other way round: nobody else may
 //! have had a hand in it ([`only_ours`]).
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, fchown};
 use std::path::Path;
@@ -76,6 +77,23 @@ fn just_made(dir: impl AsFd, name: &Path, own: u32) -> io::Result<OwnedFd> {
     Ok(made)
 }
 
+/// The bytes of the file `at`, if it is one of at most `most`. Its folder is a
+/// service's, whose user may have put anything there: a link is not followed,
+/// a pipe is not waited for, and nothing is made.
+pub(crate) fn read_theirs(at: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(openat(CWD, at, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("it is not a file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(io::Error::other(format!("it is over {most} bytes")));
+    }
+    Ok(bytes)
+}
+
 /// Whether `uid` is this program's user, or root, who may do anything anyway.
 /// Whoever has `/` is root, by whatever number a container shows it.
 fn trusted() -> io::Result<impl Fn(u32) -> bool> {
@@ -126,7 +144,7 @@ fn leads_there(dir: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File, Permissions};
+    use std::fs::{self, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use tempfile::{TempDir, tempdir};
@@ -188,6 +206,24 @@ mod tests {
             let said = of(0o700, 0o700).unwrap_err();
             assert!(said.contains("another user, 7101"), "{said}");
         }
+    }
+
+    #[test]
+    fn what_a_service_has_in_its_folder_is_read_as_it_is_there() {
+        let home = tempdir().unwrap();
+        let at = |name: &str| home.path().join(name);
+        fs::write(at("key"), [7; 32]).unwrap();
+        assert_eq!(read_theirs(&at("key"), 32).unwrap(), [7; 32]);
+        assert!(read_theirs(&at("key"), 31).is_err());
+
+        symlink(at("key"), at("link")).unwrap();
+        read_theirs(&at("link"), 32).unwrap_err();
+        read_theirs(home.path(), 32).unwrap_err();
+        let pipe = rustix::fs::FileType::Fifo;
+        rustix::fs::mknodat(CWD, at("pipe"), pipe, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        read_theirs(&at("pipe"), 32).unwrap_err();
+        read_theirs(&at("none"), 32).unwrap_err();
+        assert!(!at("none").exists());
     }
 
     #[test]

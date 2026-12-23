@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use kuri_link::NodeKey;
 use kuri_pub::files::Standing;
 use kuri_pub::{Code, Fault};
 use serde::{Deserialize, Serialize};
@@ -431,10 +432,9 @@ impl It {
 
     /// The key the gateway knows it by.
     fn key(&self) -> Option<String> {
-        let at = self.at.join(KEY);
-        // One that is not there is not to be made here.
-        let key = at.exists().then(|| kuri_link::load_or_create_key(&at));
-        Some(key?.ok()?.public().to_string())
+        let key = folder::read_theirs(&self.at.join(KEY), 32).ok()?;
+        let key = NodeKey::from_bytes(key.as_slice().try_into().ok()?);
+        Some(key.public().to_string())
     }
 
     fn standing(&self) -> Standing {
