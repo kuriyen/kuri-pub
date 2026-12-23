@@ -78,6 +78,8 @@ pub fn signal(which: &str, pid: u32) {
 /// A home's gateway, and the machine that has its files.
 pub struct Home {
     pub dir: tempfile::TempDir,
+    /// The program it runs.
+    pub program: PathBuf,
     pub node: Node,
     pub gateway: Gateway,
     peers: Pairing,
@@ -115,8 +117,15 @@ impl Home {
         let more = more.replace("{at}", &at.to_string());
         std::fs::create_dir(dir.path().join("etc")).unwrap();
         std::fs::write(dir.path().join("etc/files.toml"), text + &more).unwrap();
+        // One that serves the home's folders is where they are, as when it is
+        // installed ([`installed`]).
+        let program = match more.is_empty() {
+            true => PROGRAM.into(),
+            false => installed(dir.path()),
+        };
         Home {
             dir,
+            program,
             node,
             gateway,
             peers: pairing,
@@ -152,7 +161,7 @@ impl Home {
     }
 
     pub fn run(&self) -> Running {
-        start(Path::new(PROGRAM), &self.config())
+        start(&self.program, &self.config())
     }
 
     /// The program, paired.
@@ -197,6 +206,21 @@ impl Home {
 }
 
 pub const PROGRAM: &str = env!("CARGO_BIN_EXE_kuri-pub-files");
+
+/// Puts the program in the home's folders at `at`. The drive has to tell its
+/// folder from those it shares, and where one of the two is on a union of
+/// disks and the other is not, as in a container that builds on a volume and
+/// has its `/tmp` for itself, it cannot.
+pub fn installed(at: &Path) -> PathBuf {
+    let program = at.join("bin/kuri-pub-files");
+    std::fs::create_dir(at.join("bin")).unwrap();
+    // Not written by this process: another test that starts something just
+    // then would hold it open, and it could not be run.
+    let mut copy = Command::new("cp");
+    copy.args([Path::new(PROGRAM), &program]);
+    assert!(copy.status().unwrap().success());
+    program
+}
 
 pub fn start(program: &Path, config: &Path) -> Running {
     let mut child = Command::new(program)
@@ -316,7 +340,12 @@ pub fn until(what: &str, is_so: impl Fn() -> bool) {
 /// Runs one of the installer's commands to its end: whether it did well, and
 /// what it said on both.
 pub fn command(args: &[&str]) -> (bool, String, String) {
-    let done = Command::new(PROGRAM)
+    command_of(Path::new(PROGRAM), args)
+}
+
+/// [`command`] of the program at `program`.
+pub fn command_of(program: &Path, args: &[&str]) -> (bool, String, String) {
+    let done = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .output()

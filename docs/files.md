@@ -81,6 +81,8 @@ user = "pub-drive"
 
 **What the drive keeps out is not written**, since whoever writes the file would have to know it. The program tells the drive to keep out the state, with every service's folder in it, the depot's store, the share, and the folders that this file and the program itself are in. Whoever could change a file there could pass for a service, or have the program run what they like. They may be in a root: no place may meet them, and no owner is shown them. A root inside one of them is refused, since no place could ever be made in it. While one of them is not there, as when its disk is not mounted, every place of the drive's is closed (drive.md, "How folders are told apart").
 
+All of these are best on the machine's own disks, the program too. In a container the program mostly comes with the image, which is on a union of disks, and the home's folders are on volumes. The drive then cannot tell the two apart, and `prepare` says so and fails. Put the program, its file and the state on a volume as well.
+
 Then, in this order:
 
 ```sh

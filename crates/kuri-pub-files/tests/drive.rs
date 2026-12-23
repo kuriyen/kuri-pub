@@ -66,7 +66,8 @@ async fn setup_starts_the_drive_and_its_owner_shares_a_folder() {
     std::fs::write(home.at("family/letter.txt"), "dear all").unwrap();
     // The installer sees what the drive could do, and has nothing to tell it.
     let config = home.config();
-    let (well, _, said) = command(&["prepare", config.to_str().unwrap()]);
+    let args = ["prepare", config.to_str().unwrap()];
+    let (well, _, said) = command_of(&home.program, &args);
     let can = format!(
         "drive: the root {}: it can read and change family\n",
         home.dir.path().display()
@@ -135,8 +136,9 @@ async fn setup_starts_the_drive_and_its_owner_shares_a_folder() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_depot_and_the_drive_run_side_by_side() {
     let home = Home::with(DRIVE).await;
-    let config = home.config();
-    let status = || command(&["status", config.to_str().unwrap()]);
+    let (installed, config) = (home.program.clone(), home.config());
+    let run = |what| command_of(&installed, &[what, config.to_str().unwrap()]);
+    let status = || run("status");
     assert!(!status().0, "nothing runs");
     let program = home.paired();
     let (_setup, files) = home.as_(setup(), APP).await;
@@ -184,15 +186,15 @@ async fn the_depot_and_the_drive_run_side_by_side() {
         status().1.matches("not connected to the gateway").count() == 3
     });
     assert_eq!(children_of(program.child.id()), both);
-    let end = command(&["end", config.to_str().unwrap()]);
+    let end = run("end");
     assert!(end.0, "{}", end.2);
     assert!(both.iter().all(|pid| !is_there(*pid)));
     assert!(!status().0);
-    assert!(command(&["end", config.to_str().unwrap()]).0, "and again");
+    assert!(run("end").0, "and again");
     // One that has begun and does not listen yet has not ended.
     let lock = std::fs::File::open(own.join("lock")).unwrap();
     lock.lock().unwrap();
-    let (well, _, said) = command(&["end", config.to_str().unwrap()]);
+    let (well, _, said) = run("end");
     assert!(!well && said.contains("ask again in a minute"), "{said}");
 }
 
@@ -203,11 +205,12 @@ fn a_root_that_is_of_no_use_is_said_before_a_home_is_there() {
     std::fs::create_dir_all(at.join("etc")).unwrap();
     std::fs::create_dir_all(at.join("films/old")).unwrap();
     let config = at.join("etc/files.toml");
+    let program = installed(at);
     let prepare = |roots: &str| {
         let at = at.display();
         let text = format!("state = '{at}/state'\n[drive]\nroots = [{roots}]\n");
         std::fs::write(&config, text).unwrap();
-        command(&["prepare", config.to_str().unwrap()])
+        command_of(&program, &["prepare", config.to_str().unwrap()])
     };
     let root = |name: &str| format!("'{}'", at.join(name).display());
     // As where a disk is not mounted, or a name is mistyped.

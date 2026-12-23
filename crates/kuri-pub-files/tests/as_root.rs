@@ -74,7 +74,7 @@ async fn each_service_runs_as_its_user_and_in_that_users_groups() {
     }
     let config = home.config();
     let config = config.to_str().unwrap();
-    let (well, _, said) = command(&["prepare", config]);
+    let (well, _, said) = command_of(&home.program, &["prepare", config]);
     let can = "it can read and change family; not open roots";
     assert!(well && said.contains(can), "{said}");
     for (dir, uid, mode) in [
@@ -139,10 +139,7 @@ async fn each_service_runs_as_its_user_and_in_that_users_groups() {
     fs::write(&newer, [fs::read(PROGRAM).unwrap(), vec![0]].concat()).unwrap();
     fs::set_permissions(&newer, fs::Permissions::from_mode(0o755)).unwrap();
     drop(program);
-    fs::create_dir(home.at("opt")).unwrap();
-    let installed = home.at("opt/kuri-pub-files");
-    fs::copy(PROGRAM, &installed).unwrap();
-    let program = start(&installed, &home.config());
+    let program = home.run();
     program.says("drive: registered with the gateway");
     // Nobody else on this machine is let in to ask it anything, and least of
     // all to run something in its place. The users of its services are not.
