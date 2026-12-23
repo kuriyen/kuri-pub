@@ -625,7 +625,7 @@ again without doing anything.
 ### Starting what runs where the files are
 
 CONFIG's `files` names the services that the file-side program runs in this
-home, `pub` for the depot. Setup starts and stops those through it
+home: `pub` for the depot, and `drive`. Setup starts and stops those through it
 (`files.md`), and pairs them. Every other service is started by hand, and in
 a home without that program all are.
 

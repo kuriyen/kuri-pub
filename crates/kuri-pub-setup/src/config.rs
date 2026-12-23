@@ -4,7 +4,7 @@
 //! state = "/var/lib/kuri-pub-setup"       # its keys, and what it knows
 //! gateway = "/var/lib/kuri-link-gateway"  # where the home's gateway keeps its state
 //! apps = ["app/kuri-pub"]                 # what the builder may change; none without one
-//! files = ["pub"]                         # what `kuri-pub-files` runs where the files are; none without it
+//! files = ["pub", "drive"]                # what `kuri-pub-files` runs where the files are; none without it
 //!
 //! [pages]                                 # where browsers open each page
 //! setup = ["https://setup.example"]
@@ -24,9 +24,9 @@
 //! have a name under `localhost`, such as `http://setup.localhost:8093`.
 //!
 //! `files` names the services that setup has the program where the files are
-//! start and stop (`docs/files.md`): `pub`, whose program there is the depot.
-//! Every other service, and `pub` where it is not named, is started by hand.
-//! That includes a home without that program, which names none.
+//! start and stop (`docs/files.md`): `pub`, whose program there is the depot,
+//! and `drive`. Every other service, and each of the two that is not named, is
+//! started by hand. A home without that program names none.
 //!
 //! Who lives in the home and what each may use is not here. The owner says
 //! that, and it is in the household's log.
