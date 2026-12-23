@@ -1,16 +1,18 @@
 //! What setup keeps on disk: what it knows of the household, which services
-//! have yet to forget whom, and where the gateway stands.
+//! have yet to forget whom, where the gateway stands, and what is owed of
+//! services beside.
 //!
-//! It is one file, `household.json`, written whole each time, so the three
-//! never disagree. A new one is written beside the old, brought to the disk,
-//! and only then takes the old one's name; that the name was taken is
-//! brought to the disk as well. A crash at any point leaves the old file or
+//! It is one file, `household.json`, written whole each time, so none of it
+//! disagrees with the rest. A new one is written beside the old, brought to
+//! the disk, and only then takes the old one's name; that the name was taken
+//! is brought to the disk as well. A crash at any point leaves the old file or
 //! the new one, and [`Store::write`] returns only once it is the new one.
 //!
 //! All of it follows from the household's log, the gateway and what services
 //! answer again when they are asked again, so a file that is lost costs time
-//! and nothing else: setup reads the log from its start. Keeping the file is
-//! what lets setup say after a restart that a change is done, without asking
+//! and nothing else: setup reads the log from its start. Only a library that
+//! was being made then has to be asked for again. Keeping the file is what
+//! lets setup say after a restart that a change is done, without asking
 //! everyone again.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::apart::Apart;
 use crate::catalog::Catalog;
 use crate::files;
+use crate::folders;
 use crate::forgets::{Forget, Forgets, OutOfOrder};
 use crate::gateway::{AtGateway, Control, ControlError};
 use crate::grants::{self, Services};
@@ -38,7 +41,7 @@ pub const NEXT: &str = "household.json.next";
 pub const ASIDE: &str = "household.json.unreadable";
 
 /// How the file is laid out. Raised when it changes; setup reads no other.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 /// What setup knows, and what it still owes: all taken in up to one change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +55,8 @@ pub struct Kept {
     pub gateway: AtGateway,
     /// What is owed of the services that run where the files are.
     pub files: files::Account,
+    /// What the drive is to be told of the library's folders.
+    pub folders: folders::Account,
 }
 
 /// Why a change of the log could not be taken in.
@@ -91,6 +96,7 @@ impl Kept {
             .take(number, &next.home.holders(), &next.home.services)
             .map_err(NotTaken::OutOfOrder)?;
         next.gateway.take(&next.home);
+        next.folders.take(number, change, &next.home);
         *self = next;
         Ok(())
     }
@@ -140,8 +146,9 @@ impl Kept {
     pub fn done(&self) -> u64 {
         let forgotten = self.forgets.done(self.gateway.number());
         let done = forgotten.min(self.gateway.settled());
-        let first = self.files.first().map(|first| first.saturating_sub(1));
-        first.map_or(done, |before| done.min(before))
+        let owed = [self.files.first(), self.folders.first()];
+        let first = owed.into_iter().flatten().min();
+        first.map_or(done, |first| done.min(first.saturating_sub(1)))
     }
 
     /// Brings the gateway to the household as it is here, and says which of
@@ -395,8 +402,8 @@ mod tests {
         for bad in [
             String::new(),
             whole[..whole.len() - 1].to_owned(),
-            whole.replace("\"format\":4", "\"format\":5"),
-            whole.replace("\"format\":4", "\"format\":4,\"more\":0"),
+            whole.replace("\"format\":5", "\"format\":6"),
+            whole.replace("\"format\":5", "\"format\":5,\"more\":0"),
         ] {
             fs::write(&path, &bad).unwrap();
             let e = store.read().unwrap_err();

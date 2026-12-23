@@ -1,5 +1,6 @@
 //! Models of the home's gateway, of the program that runs services where the
-//! files are, and of a disk.
+//! files are, of the library and the drive as far as folders go, and of a
+//! disk.
 
 // Each test uses a part of it.
 #![allow(dead_code)]
@@ -8,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kuri_link::{NodeKey, Pairing, PeerAddr, PeerSet};
+use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
+use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
 use kuri_pub::{Code, Fault};
 use kuri_pub_setup::household::{Device, Role};
 use tokio::time::Instant;
@@ -475,6 +478,93 @@ impl Program {
         let runs = self.named(service)?;
         runs.key = None;
         Ok(Program::standing(service, runs))
+    }
+}
+
+/// The library and the drive, as each answers setup about folders.
+#[derive(Debug, Default)]
+pub struct Shelves {
+    /// The library's libraries, each with its folder.
+    pub libraries: BTreeMap<String, String>,
+    /// Whether the library has yet to be set up.
+    pub fresh: bool,
+    /// The drive's places, each with its folder.
+    pub places: BTreeMap<String, String>,
+    /// The folders the drive was told last.
+    pub told: Option<BTreeSet<String>>,
+}
+
+/// Whether one of two folders is, holds or is inside the other.
+fn meet(one: &str, other: &str) -> bool {
+    let holds = |one: &str, other: &str| {
+        let rest = other.strip_prefix(one);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    holds(one, other) || holds(other, one)
+}
+
+impl Shelves {
+    fn library(name: &str, folder: &str) -> LibraryFolders {
+        LibraryFolders {
+            id: 1,
+            name: name.to_owned(),
+            folders: vec![folder.to_owned()],
+            // Where its own server runs, which is nowhere to the drive.
+            elsewhere: vec!["/media/other".to_owned()],
+        }
+    }
+
+    pub fn libraries(&self) -> Result<Vec<LibraryFolders>, Fault> {
+        if self.fresh {
+            return Err(Fault::new(Code::NotReady, "it is not set up"));
+        }
+        let libraries = self.libraries.iter();
+        Ok(libraries.map(|(n, f)| Shelves::library(n, f)).collect())
+    }
+
+    pub fn add_library(&mut self, new: &AddLibraryArgs) -> Result<LibraryFolders, Fault> {
+        let AddLibraryArgs { name, folder } = new;
+        match self.libraries.get(name) {
+            Some(there) if there == folder => return Ok(Shelves::library(name, folder)),
+            Some(_) => return Err(Fault::new(Code::Conflict, "another has the name")),
+            None => {}
+        }
+        if self.libraries.values().any(|there| meet(there, folder)) {
+            return Err(Fault::new(Code::NotApart, "another library has it"));
+        }
+        self.libraries.insert(name.clone(), folder.clone());
+        Ok(Shelves::library(name, folder))
+    }
+
+    pub fn meets(&self, folder: &str) -> Result<Vec<PlaceMet>, Fault> {
+        if self.told.is_none() {
+            return Err(Fault::new(Code::NotReady, "it was told no folders"));
+        }
+        let places = self.places.iter().filter(|(_, at)| meet(at, folder));
+        let met = places.map(|(name, _)| PlaceMet {
+            place: format!("id of {name}"),
+            name: name.clone(),
+        });
+        Ok(met.collect())
+    }
+
+    pub fn tell(&mut self, folders: &BTreeSet<String>) -> Result<(), Fault> {
+        for folder in folders {
+            let mut places = self.places.iter();
+            if let Some((name, _)) = places.find(|(_, at)| meet(at, folder)) {
+                let why = format!("{folder} meets the place {name}");
+                return Err(Fault::new(Code::NotApart, why));
+            }
+        }
+        self.told = Some(folders.clone());
+        Ok(())
+    }
+
+    /// Whether the drive keeps out every folder of the library's.
+    pub fn keeps_out(&self) -> bool {
+        let told = self.told.as_ref();
+        let mut folders = self.libraries.values();
+        told.is_some_and(|told| folders.all(|folder| told.contains(folder)))
     }
 }
 

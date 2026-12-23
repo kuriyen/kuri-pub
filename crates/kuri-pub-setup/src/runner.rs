@@ -31,23 +31,27 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kuri_link::TicketState;
+use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
 use kuri_pub::{Code, Fault};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::apart::Apart;
-use crate::catalog::{CHAT, Catalog};
+use crate::catalog::{CHAT, Catalog, DRIVE, LIBRARY};
 use crate::files::Files;
+use crate::folders::Folders;
 use crate::forgets::Forget;
 use crate::gateway::{self, BackEnds, Control, Phones, Stands, TICKET_LIFE};
-use crate::grants::asks_for_previews;
+use crate::grants::{Services, asks_for_previews};
 use crate::household::{Change, Device, Home, Role};
 use crate::log::{Entry, Log, LogError, MOVED};
 use crate::state::{Disk, Kept, NotTaken, ReadError, Store};
 
+mod folders;
 mod there;
 
+use folders::Telling;
 pub use there::Stood;
 use there::There;
 
@@ -140,7 +144,8 @@ pub struct View {
     /// was asked.
     pub owed: Vec<(Forget, Option<String>)>,
     /// How those services stand that run where the files are, of those the
-    /// household has and those that have yet to stop.
+    /// household has and those that have yet to stop; and any other that no
+    /// device may use yet.
     pub there: BTreeMap<String, Stood>,
     /// What keeps setup from going on.
     pub trouble: Option<String>,
@@ -168,6 +173,12 @@ enum Wanted {
 /// What came of it: a change's number, and the ticket of a pairing.
 type Answer = Result<(u64, Option<Paired>), Fault>;
 
+/// What reaches setup through a [`Handle`].
+enum Asked {
+    Request(Request),
+    Library(folders::Wanted),
+}
+
 struct Request {
     /// The owner who asks, whom the household must still hold as one when
     /// their turn comes; none for whoever runs setup's machine, and for what
@@ -180,7 +191,7 @@ struct Request {
 /// Where owners' requests go in and what they are shown comes out.
 #[derive(Clone)]
 pub struct Handle {
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<Asked>,
     view: watch::Receiver<Arc<View>>,
 }
 
@@ -225,6 +236,21 @@ impl Handle {
         paired.ok_or_else(stopping)
     }
 
+    /// Has the library make one of a folder, for the owner `by`, or for
+    /// whoever runs this machine, once the drive was told to keep the folder
+    /// out. What the library says it made.
+    pub async fn add_library(
+        &self,
+        by: Option<&str>,
+        new: AddLibraryArgs,
+    ) -> Result<LibraryFolders, Fault> {
+        let (answer, answered) = oneshot::channel();
+        let by = by.map(str::to_owned);
+        let wanted = Asked::Library(folders::Wanted { by, new, answer });
+        self.requests.send(wanted).await.map_err(|_| stopping())?;
+        answered.await.map_err(|_| stopping())?
+    }
+
     async fn ask(&self, by: Option<&str>, wanted: Wanted) -> Answer {
         let (answer, answered) = oneshot::channel();
         let request = Request {
@@ -232,6 +258,7 @@ impl Handle {
             wanted,
             answer,
         };
+        let request = Asked::Request(request);
         self.requests.send(request).await.map_err(|_| stopping())?;
         answered.await.map_err(|_| stopping())?
     }
@@ -309,7 +336,7 @@ impl Again {
 }
 
 /// A service that owes a `forget`.
-struct Asked {
+struct Owing {
     busy: bool,
     again: Again,
     /// Whom it was asked about last, so that one it cannot forget keeps it
@@ -360,14 +387,15 @@ pub struct Runner<L, G, S, D> {
     follow: Again,
     look: Instant,
     look_for_devices: Instant,
-    asked: BTreeMap<String, Asked>,
+    asked: BTreeMap<String, Owing>,
     asking: JoinSet<Forgot>,
     /// By device that asked for one, the ticket to look that it was given
     /// last. A ticket is a secret, and is kept nowhere else.
     looks: BTreeMap<String, Look>,
     there: There,
+    telling: Telling,
     troubles: Troubles,
-    requests: mpsc::Receiver<Request>,
+    requests: mpsc::Receiver<Asked>,
     view: watch::Sender<Arc<View>>,
     done: u64,
 }
@@ -376,7 +404,7 @@ impl<L, G, S, D> Runner<L, G, S, D>
 where
     L: Log + Send + Sync,
     G: Control + Send + Sync,
-    S: Forgetful + Files,
+    S: Forgetful + Files + Folders,
     D: Disk + Send + Sync + 'static,
 {
     /// Setup as `store` has it, for a home whose services are `catalog`'s.
@@ -419,6 +447,7 @@ where
             asking: JoinSet::new(),
             looks: BTreeMap::new(),
             there: There::new(),
+            telling: Telling::new(),
             troubles: Troubles::default(),
             requests,
             view,
@@ -442,8 +471,10 @@ where
                     self.heard(answer);
                 }
                 Some(came) = self.there.heard() => self.heard_there(came).await,
-                request = self.requests.recv() => match request {
-                    Some(request) => self.serve(request).await,
+                Some(came) = self.telling.heard() => self.came(came).await,
+                asked = self.requests.recv() => match asked {
+                    Some(Asked::Request(request)) => self.serve(request).await,
+                    Some(Asked::Library(wanted)) => self.telling.wants(wanted),
                     None => return,
                 },
                 () = tokio::time::sleep_until(wake) => {}
@@ -475,6 +506,7 @@ where
         self.save().await;
         self.ask();
         self.ask_there();
+        self.tell().await;
         self.show();
         self.answer_those_who_added();
     }
@@ -487,7 +519,8 @@ where
             wake = resting.map(|asked| asked.again.at).fold(wake, Instant::min);
         }
         let there = self.there.wake(self.can_ask_there());
-        there.map_or(wake, |there| wake.min(there))
+        let telling = self.telling.wake(self.tells());
+        there.into_iter().chain(telling).fold(wake, Instant::min)
     }
 
     /// Takes in what the log has after the last change taken in, and says
@@ -544,11 +577,14 @@ where
     fn take(&mut self, number: u64, change: &Change) -> Result<(), NotTaken> {
         self.kept.take(number, change)?;
         self.saved = false;
-        if let Change::AddService { service } | Change::RemoveService { service } = change
-            && self.catalog.is_there(service)
-        {
-            self.kept.files.changed(service, number);
-            self.there.changed(service);
+        if let Change::AddService { service } | Change::RemoveService { service } = change {
+            if self.catalog.is_there(service) {
+                self.kept.files.changed(service, number);
+                self.there.changed(service);
+            }
+            if [DRIVE, LIBRARY].contains(&service.as_str()) {
+                self.telling.changed();
+            }
         }
         Ok(())
     }
@@ -602,6 +638,14 @@ where
         true
     }
 
+    /// What devices may use now, by service: the drive not before it was told
+    /// which folders to keep out.
+    fn serving(&self) -> Services {
+        let mut running = self.kept.home.services.clone();
+        running.retain(|service| !self.kept.folders.holds_back(service));
+        self.catalog.serving(&running)
+    }
+
     /// Brings the gateway to the newest change, unless it is there. As long as
     /// kuri-dot is not known to have the same devices, no one is given
     /// anything by that.
@@ -612,7 +656,7 @@ where
         if !self.compare().await {
             return;
         }
-        let serving = self.catalog.serving(&self.kept.home.services);
+        let serving = self.serving();
         let before = self.kept.gateway.clone();
         let apart = self.apart.as_ref().map(|(_, apart)| apart);
         let brought = self.kept.bring(&self.gateway, &serving, apart).await;
@@ -730,7 +774,7 @@ where
         }
         let services: BTreeSet<&String> = due.iter().map(|f| &f.service).collect();
         for service in services {
-            let asked = self.asked.entry(service.clone()).or_insert_with(|| Asked {
+            let asked = self.asked.entry(service.clone()).or_insert_with(|| Owing {
                 busy: false,
                 again: Again::now(SERVICE_WAIT),
                 last: None,
@@ -816,7 +860,7 @@ where
             .into_iter()
             .filter_map(Option::as_deref)
             .collect();
-        let serving = self.catalog.serving(&self.kept.home.services);
+        let serving = self.serving();
         let view = View {
             apps: self.kept.apps(&serving),
             home: self.kept.home.clone(),

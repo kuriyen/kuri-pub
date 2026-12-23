@@ -70,7 +70,7 @@ arguments! {
     library::ReadingListArgs: library::READING_LIST;
     library::SetRulesArgs: library::SET_RULES;
     library::RateArgs: library::RATE;
-    library::AddLibraryArgs: library::ADD_LIBRARY;
+    library::AddLibraryArgs: library::ADD_LIBRARY, setup::ADD_LIBRARY;
 
     drive::ListArgs: drive::LIST;
     drive::PathArgs: drive::STAT, drive::MKDIR;

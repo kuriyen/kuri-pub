@@ -16,6 +16,9 @@
 //!   previewer one after another;
 //! - a service that runs where the files are, and that a change shown as done
 //!   removed, does not run, and the gateway lets it in no more;
+//! - no device can use the drive, or the library, before the drive was told
+//!   the library's folders since that was added, and no library is made of a
+//!   folder that the drive does not keep out;
 //! - what was shown as done stays done, whoever dies.
 //!
 //! At the end of each run everything asked for is done, and setup, started
@@ -39,9 +42,12 @@ use kuri_link::NodeKey;
 use kuri_link::Ticket;
 use kuri_pub::Fault;
 use kuri_pub::access::{Method, MethodKind};
+use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
-use kuri_pub_setup::catalog::{Catalog, IN_TURN, PUB};
+use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
+use kuri_pub_setup::catalog::{Catalog, DRIVE, IN_TURN, LIBRARY, PUB};
 use kuri_pub_setup::files::{self, Missed};
+use kuri_pub_setup::folders::Folders;
 use kuri_pub_setup::forgets::{Forget, Forgets};
 use kuri_pub_setup::gateway::{Command, Control, ControlError};
 use kuri_pub_setup::grants::{Served, Services};
@@ -53,7 +59,7 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use dot::Dot;
-use model::{Files, Gateway, Loss, ORIGIN, PREVIEW, Program};
+use model::{Files, Gateway, Loss, ORIGIN, PREVIEW, Program, Shelves};
 
 /// What goes wrong at a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +150,9 @@ struct World {
     there: Names,
     /// Whether the home's kuri-dot has chat.
     chat: bool,
+    shelves: Shelves,
+    /// The newest change when the drive was told last.
+    told_folders: Option<u64>,
     files: Files,
 
     plan: Plan,
@@ -412,6 +421,45 @@ impl World {
         }
     }
 
+    /// The drive is told that `folders` are the library's.
+    fn tell(&mut self, folders: &BTreeSet<String>) -> Result<(), Fault> {
+        let told = self.shelves.tell(folders);
+        if told.is_ok() {
+            self.told_folders = Some(self.dot.newest());
+        }
+        told
+    }
+
+    /// The library is asked for a new one, by now or long ago. What it makes is
+    /// never in a folder that a drive in use may share.
+    fn add_library(&mut self, new: &AddLibraryArgs) -> Result<LibraryFolders, Fault> {
+        let before = self.shelves.libraries.len();
+        let made = self.shelves.add_library(new);
+        let is_new = self.shelves.libraries.len() > before;
+        if is_new && self.may_serve(DRIVE, self.dot.newest()) && !self.shelves.keeps_out() {
+            self.wrong(format!("the drive may share {}", new.folder));
+        }
+        made
+    }
+
+    /// Whether some household from `low` on lets `service` be used, as far as
+    /// what the drive was told goes: the drive once it was told since it was
+    /// added, and a library as long as no one can use the drive, or else once
+    /// the drive was told since that was added.
+    fn may_serve(&self, service: &str, low: u64) -> bool {
+        let runs = |n: u64, service: &str| self.dot.home(n).services.contains(service);
+        let told_since_added = |n: u64, service: &str| {
+            // The change that added it is the first since it did not run.
+            let without = (0..=n).rev().find(|n| !runs(*n, service));
+            let added = without.map_or(0, |n| n + 1);
+            self.told_folders.is_some_and(|told| told >= added)
+        };
+        (low..=self.dot.newest()).any(|n| {
+            let told = !runs(n, DRIVE) || told_since_added(n, service);
+            runs(n, service) && (told || service != DRIVE && !told_since_added(n, DRIVE))
+        })
+    }
+
     /// The device `key` redeems the ticket `name`; whether it could.
     fn redeem(&mut self, name: &str, key: &str) -> bool {
         let paired = self.gateway.redeem(name, key, Instant::now());
@@ -497,6 +545,13 @@ impl World {
                 continue;
             }
             for rule in may_use {
+                let folders = of_service(rule).filter(|of| [DRIVE, LIBRARY].contains(&of.as_str()));
+                if let Some(service) = folders.filter(|service| !self.may_serve(service, low)) {
+                    return Err(format!(
+                        "{} can use {service}, and the drive was not told the folders",
+                        short(&key)
+                    ));
+                }
                 let given = (low..=newest).any(|n| {
                     let entitled = at(n).get(&key);
                     entitled.is_some_and(|(is, rules)| *is == device && rules.contains(rule))
@@ -617,6 +672,17 @@ impl World {
         }
         if !self.dot.home(newest).tickets.is_empty() {
             self.wrong("tickets that no one can redeem were left".into());
+        }
+        let services = &self.dot.home(newest).services;
+        let folders: BTreeSet<String> = match services.contains(LIBRARY) {
+            true => self.shelves.libraries.values().cloned().collect(),
+            false => BTreeSet::new(),
+        };
+        if services.contains(DRIVE) && self.shelves.told.as_ref() != Some(&folders) {
+            self.wrong(format!(
+                "the drive is to keep out {folders:?}: {:?}",
+                self.shelves
+            ));
         }
         let paired = self.gateway.devices();
         let paired = paired.iter().map(|(k, d)| (k.clone(), PairsAs::from(d)));
@@ -740,6 +806,8 @@ impl Shared {
             program: Program::of(there.iter().map(|service| (called(service), *service))),
             there,
             chat,
+            shelves: Shelves::default(),
+            told_folders: None,
             dot: Dot::default(),
             gateway,
             services: BTreeMap::new(),
@@ -896,6 +964,40 @@ impl files::Files for Reach {
         let answer = self.wait(Of::Remote, what, move |w| w.program.stop(&service));
         let answer = answer.await.ok_or_else(no_answer)?;
         answer.map_err(Missed::Refused)
+    }
+}
+
+/// What only asks or tells is no [`Of::Remote`]: the drive takes what it is told
+/// last, and has no way to say that something is of before. Told again within a
+/// minute, it has the newest.
+impl Folders for Reach {
+    async fn libraries(&self) -> Result<Vec<LibraryFolders>, Missed> {
+        let what = "which libraries there are".to_owned();
+        let answer = self.wait(Of::Log, what, |w| w.shelves.libraries()).await;
+        answer.ok_or_else(no_answer)?.map_err(Missed::Refused)
+    }
+
+    async fn add_library(&self, new: &AddLibraryArgs) -> Result<LibraryFolders, Missed> {
+        let what = format!("make the library {new:?}");
+        let new = new.clone();
+        let answer = self.wait(Of::Remote, what, move |w| w.add_library(&new));
+        let answer = answer.await.ok_or_else(no_answer)?;
+        answer.map_err(Missed::Refused)
+    }
+
+    async fn meets(&self, folder: &str) -> Result<Vec<PlaceMet>, Missed> {
+        let what = format!("which places meet {folder}");
+        let folder = folder.to_owned();
+        let answer = self.wait(Of::Log, what, move |w| w.shelves.meets(&folder));
+        let answer = answer.await.ok_or_else(no_answer)?;
+        answer.map_err(Missed::Refused)
+    }
+
+    async fn tell(&self, folders: &BTreeSet<String>) -> Result<(), Missed> {
+        let what = format!("tell the drive of {folders:?}");
+        let folders = folders.clone();
+        let answer = self.wait(Of::Log, what, move |w| w.tell(&folders)).await;
+        answer.ok_or_else(no_answer)?.map_err(Missed::Refused)
     }
 }
 
@@ -1081,6 +1183,28 @@ impl Owner {
         }
     }
 
+    /// Has the library make `name` of `folder`, for as long as it takes.
+    async fn library(&mut self, by: Option<&str>, name: &str, folder: &str) {
+        let (name, folder) = (name.to_owned(), folder.to_owned());
+        let new = AddLibraryArgs { name, folder };
+        loop {
+            let setup = self.setup().await;
+            let answer = setup.add_library(by, new.clone()).await;
+            let made = self.shared.lock().shelves.libraries.contains_key(&new.name);
+            match answer {
+                Ok(_) if made => return,
+                Ok(_) => self.shared.wrong(format!("{new:?} was not made")),
+                Err(fault) => {
+                    let unsure = ["unanswered", "storage", "gateway", "not_ready"];
+                    if !unsure.contains(&fault.code.as_str()) {
+                        self.shared.wrong(format!("{new:?}: {fault}"));
+                    }
+                }
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
     /// A ticket for `device`, for as long as it takes to get one; its name.
     async fn ticket(&mut self, by: Option<&str>, device: &Device) -> String {
         loop {
@@ -1173,9 +1297,13 @@ impl Owner {
         // Long enough for setup to notice that a gateway started again, or
         // that a service stopped, with the longest wait of its own before
         // that.
-        let notices = match self.shared.lock().there {
-            [] => 20,
-            _ => 80,
+        let notices = {
+            let world = self.shared.lock();
+            let services = &world.dot.home(world.dot.newest()).services;
+            match (world.there, services.contains(DRIVE)) {
+                ([], false) => 20,
+                _ => 80,
+            }
         };
         tokio::time::sleep(Duration::from_secs(notices)).await;
         self.shared.lock().at_rest();
@@ -1415,6 +1543,29 @@ fn a_service_comes_and_goes(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()>
     })
 }
 
+/// The library and the drive are added, and each has another library made
+/// while the other is there or is not. Either goes and comes back.
+fn books_and_files(home: &mut Owner) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+    Box::pin(async {
+        let ana = Some("ana");
+        let remove = |service: &str| {
+            let service = service.to_owned();
+            Change::RemoveService { service }
+        };
+        home.ask(None, add("ana", false, true)).await;
+        home.make(None, service(LIBRARY)).await;
+        home.pair(ana, device("ana", Role::App), &key(1)).await;
+        home.library(ana, "Novels", "/books/novels").await;
+        home.make(ana, service(DRIVE)).await;
+        home.library(ana, "Comics", "/books/comics").await;
+        home.make(ana, remove(DRIVE)).await;
+        home.library(ana, "Papers", "/papers").await;
+        home.ask(ana, service(DRIVE)).await;
+        home.make(ana, remove(LIBRARY)).await;
+        home.make(ana, service(LIBRARY)).await;
+    })
+}
+
 /// Runs `story` with what goes wrong in `plan`; whom each step of it was
 /// asked of.
 fn run(story: Story, plan: &Plan) -> Vec<Of> {
@@ -1606,6 +1757,18 @@ fn one_thing_goes_wrong_as_a_service_comes_and_goes() {
 }
 
 #[test]
+fn one_thing_goes_wrong_with_books_and_files() {
+    within(LIMIT, || one_thing_goes_wrong(by_hand(books_and_files)));
+}
+
+#[test]
+fn setup_dies_as_it_keeps_what_is_to_be_made_and_then_the_machine_does() {
+    within(LIMIT, || {
+        setup_dies_and_then_the_machine(by_hand(books_and_files));
+    });
+}
+
+#[test]
 fn setup_dies_as_it_keeps_what_it_gives_away_and_then_the_machine_does() {
     within(LIMIT, || {
         setup_dies_and_then_the_machine(with_files(a_service_comes_and_goes));
@@ -1630,6 +1793,7 @@ fn several_things_go_wrong_in_each_story() {
             by_hand(someone_looks),
             by_hand(someone_loses_pub),
             with_files(a_service_comes_and_goes),
+            by_hand(books_and_files),
         ] {
             several_things_go_wrong(story);
         }

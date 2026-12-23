@@ -18,7 +18,7 @@
 //!   calling device, and it is no one's in this home.
 //! - [`Code::Unanswered`](crate::Code::Unanswered): the household's log did not
 //!   answer, so a change may have been made or not. [`HOUSEHOLD`] says once it
-//!   is known.
+//!   is known. Or the library did not, to [`ADD_LIBRARY`].
 //! - [`Code::Gateway`](crate::Code::Gateway): the home's gateway refused, or
 //!   could not be asked. Nothing was changed.
 //! - [`Code::NotStarted`](crate::Code::NotStarted): a service could not start
@@ -28,9 +28,12 @@
 //!
 //! The rules of the household are the log's, and its refusals are passed on
 //! with their codes: `bad_name`, `not_found`, `name_used`, `conflict`,
-//! `no_change`, `last_owner`, `minor_owner`, `minor_agent`.
+//! `no_change`, `last_owner`, `minor_owner`, `minor_agent`. So are the library's
+//! and the drive's of a folder, to [`ADD_LIBRARY`].
 
 use serde::{Deserialize, Serialize};
+
+pub use crate::library::{AddLibraryArgs, LibraryFolders};
 
 /// The Kuri Link app setup serves.
 pub const APP: &str = "pub-setup";
@@ -71,6 +74,21 @@ pub const REMOVE_AGENT: &str = "remove_agent";
 pub const ADD_SERVICE: &str = "add_service";
 /// The home stops running a service: [`ServiceArgs`] → [`Made`].
 pub const REMOVE_SERVICE: &str = "remove_service";
+/// Makes a library of a folder of books: [`AddLibraryArgs`] →
+/// [`LibraryFolders`], what the library says it made. It may take a minute.
+/// Setup asks the drive first, in a home that has one, and it shares nothing
+/// that meets the folder from then on. Asked again with the same name and
+/// folder, it answers with the library there is.
+///
+/// [`Code::NotApart`](crate::Code::NotApart) for a folder that is, holds or is
+/// inside one the drive shares, or another library's;
+/// [`Code::NotFound`](crate::Code::NotFound) in a home without the library, or
+/// for a folder that is not there; [`Code::Conflict`](crate::Code::Conflict)
+/// for a name another library has; [`Code::NotReady`](crate::Code::NotReady)
+/// while the library or the drive does not answer or is not set up. Nothing
+/// was made then. [`Code::Unanswered`](crate::Code::Unanswered) if the library
+/// was asked and did not answer: setup asks it again until it does.
+pub const ADD_LIBRARY: &str = "add_library";
 /// Gives a person a service: [`GiveArgs`] → [`Made`].
 /// [`Code::NotOwner`](crate::Code::NotOwner) for one that owners alone use, who
 /// all have it.
@@ -87,7 +105,7 @@ pub const WITHDRAW: &str = "withdraw";
 pub const UNPAIR: &str = "unpair";
 
 /// The methods, all of them calls.
-pub const CALLS: [&str; 17] = [
+pub const CALLS: [&str; 18] = [
     APPS,
     LOOK_TICKET,
     HOUSEHOLD,
@@ -100,6 +118,7 @@ pub const CALLS: [&str; 17] = [
     REMOVE_AGENT,
     ADD_SERVICE,
     REMOVE_SERVICE,
+    ADD_LIBRARY,
     GIVE,
     TAKE_BACK,
     PAIR,
@@ -405,13 +424,15 @@ pub struct ServiceItem {
     pub added: bool,
     /// Whether it runs, as far as setup knows. Setup starts and stops what runs
     /// where the files are, and asks how it stands. Of any other it knows
-    /// that it was added.
+    /// that it was added. The drive and the library do not run for anyone
+    /// until the drive was told which folders are the library's.
     pub runs: bool,
     /// Whether it can be given to someone. Not what owners alone use, which
     /// they all have, nor what this setup does not know.
     pub given: bool,
     /// Why one that was added does not run, if setup knows; for people, and
-    /// perhaps several lines.
+    /// perhaps several lines. Or, of a drive that runs, why it could not be
+    /// told since that the library has other folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -434,7 +455,8 @@ pub struct Pages {
 pub enum To {
     /// Forget someone who no longer has it.
     Forget,
-    /// Start, where the files are.
+    /// Start, where the files are; or, for the drive and the library, be
+    /// ready for the first request: [`ServiceItem::runs`].
     Start,
     /// Stop there.
     Stop,

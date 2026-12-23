@@ -606,11 +606,16 @@ every start, so no one ever carries one to it.
   as answered when all have. One the home does not run is left out. Until
   then they are kept from all three, though they were given one of the
   others by name.
+- **The drive is told before it is used.** No device may use it, nor a
+  library added after it, before the drive knows the library's folders ("The
+  drive", below).
 - **Nothing is shown as done before setup has it on disk.**
 
 What setup keeps is one file: the household up to some change, which
-services have yet to forget whom, how far the gateway has been brought, and
-the tickets and keys of the services it has started.
+services have yet to forget whom, how far the gateway has been brought, the
+tickets and keys of the services it has started, the library's folders as it
+last said them, and which libraries it was asked to make and has not answered
+for.
 It is written whole beside the one before, brought to the disk, and then
 takes its name, so a crash at any point leaves one of the two. It is no
 one's only copy. If it is lost, setup reads the log from its start and asks
@@ -677,6 +682,7 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 | `remove_agent` | `{agent}` | removes it, and unpairs its programs |
 | `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it; one that runs where the files are is started or stopped |
 | `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back; one that owners alone use is not given |
+| `add_library` | `{name, folder}` | has the library make a library of a folder, which the drive keeps out from then on ("The library", below); answers with it, as the library does |
 | `pair` | `{person, role, agent?, origin?}` | a ticket for one device, and for a page the link that opens it |
 | `withdraw` | `{ticket}` | a ticket not yet redeemed can no longer be |
 | `unpair` | `{device}` | removes a device |
@@ -716,6 +722,9 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
   kuri-dot does, when this request changed nothing, because the log could
   not be read or its disk failed; and `not_started`, when a service could
   not start and was not added. Asking again is safe after any of them.
+  `add_library` answers with the library's and the drive's refusals as well,
+  and with `not_ready` when one of the two could not be asked and nothing was
+  changed.
 - **An agent** is paired with the role `agent` and a name of its own, for
   the person it acts for. What it may use follows from what that person was
   given, as a device's does. There are two kinds:
@@ -893,7 +902,8 @@ the library's folders once. Setup tells it, through that service method,
 each time it starts the drive and before it calls `check`, so a drive added
 after the library knows the library's folders before it answers anyone. The
 drive keeps what it is told, so one that starts again by itself, as after a
-power failure, keeps them out too.
+power failure, keeps them out too. When setup tells it, and what waits until
+then, is under "The drive".
 
 Removing a service narrows the devices back, unpairs it, and stops it. It
 leaves the files it served where they are.
@@ -921,7 +931,14 @@ Added from the services page, then set up on its own page.
       it, named as the owner names it.
 
    Making a Kavita library is a service method of the library, which
-   only setup may call, since only setup has checked the folder.
+   only setup may call, since only setup has checked the folder. What an
+   owner calls is setup's `add_library`.
+   - If the library does not answer, it may have made it, or be about to.
+     Setup has kept on disk that it asked, asks again until there is an
+     answer, and has the drive keep the folder out meanwhile. The owner is
+     told `unanswered`, and may ask again.
+   - In a home without the drive there is no place to meet, and only the
+     library is asked.
 3. **What minors read**, an owner method of the library:
    - for each library, whether minors may read it at all;
    - the highest age rating a minor may read;
@@ -985,6 +1002,38 @@ several paths (`drive.md`, "How folders are told apart"):
   place added while setup is adding a library folder cannot slip between
   `meets_place` and `library_folders`: `library_folders` checks again,
   and refuses a folder that a place now meets.
+
+**When setup tells it.** Setup asks the library which folders it has, by its
+`folders`, and tells the drive all of them, and that there are none if the
+home has no library or one that is not set up yet:
+- when the drive or the library is added or removed, and when setup has
+  started the drive;
+- at its own start, and every minute, since either may have been started by
+  hand since, or a library deleted in Kavita. A drive that knows them already
+  does nothing;
+- when an owner adds a library of a folder.
+
+**What waits for it.** No device may use the drive before it was told since it
+was added, and none may use a library that was added since the drive was last
+told. That holds also when either comes back to the home. A drive that was
+away still has its places, and one of them may share what is the library's by
+now. Until then the change that added it is not done, `household` says that it
+waits for the service to `start`, and `why`: the drive or the library does not
+answer, or a place is in the way.
+
+What is used already is used on. If the drive can no longer be told, it has
+what it was told before, and `household` says why beside it. If the library
+does not answer, its folders are what it said last; if it never said, the drive
+waits.
+
+**A place in the way** of a library that is added is stopped being shared, on
+the drive's page. If it is the drive that comes back with one, no one can reach
+that page: remove the library from the home, stop sharing the place, and add
+the library again. Neither loses a file or a setting by that.
+
+A folder that is only where the library's own server runs, which the library
+lists as `elsewhere`, has no path on the file server. The drive cannot be told
+of it, and it is for whoever runs that server to keep it apart.
 
 ## The relay
 

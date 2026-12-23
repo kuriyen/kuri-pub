@@ -195,6 +195,7 @@ pub const PUB_SETUP: &[Method] = &[
     method(setup::REMOVE_AGENT, Owner, &[]),
     method(setup::ADD_SERVICE, Owner, &[]),
     method(setup::REMOVE_SERVICE, Owner, &[]),
+    method(setup::ADD_LIBRARY, Owner, &[]),
     method(setup::GIVE, Owner, &[]),
     method(setup::TAKE_BACK, Owner, &[]),
     method(setup::PAIR, Owner, &[]),

@@ -11,11 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::{AppError, Caller, NodeKey, Origin, Service, Ticket, Value, from_value, to_value};
+use kuri_pub::drive::PlaceMet;
 use kuri_pub::files::Standing;
+use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
 use kuri_pub::setup::{self, Household, Issued, Made, Pages, ServiceItem, To};
 use kuri_pub::{Fault, access};
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::files::{Files, Missed};
+use kuri_pub_setup::folders::Folders;
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::{self, Command, Control, ControlError};
 use kuri_pub_setup::household::{Change, Device, Role};
@@ -29,7 +32,7 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use dot::Dot;
-use model::{Gateway, Program};
+use model::{Gateway, Program, Shelves};
 
 /// How the log answers a write.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,6 +84,14 @@ struct Inner {
     /// Whether the next service it starts is lost again, and the answer with
     /// it.
     loses: bool,
+    /// The library and the drive, and whether either is off.
+    shelves: Shelves,
+    library_off: bool,
+    drive_off: bool,
+    /// Whether the library's answers about a new library are lost.
+    mute: bool,
+    /// Whether that service has no method yet by which it makes a library.
+    older: bool,
 }
 
 impl World {
@@ -181,7 +192,62 @@ impl Files for World {
     }
 }
 
+impl Inner {
+    /// Whether the drive does not run.
+    fn no_drive(&self) -> bool {
+        let runs = self.program.services().into_iter();
+        let mut drive = runs.filter(|stands| stands.service == "drive");
+        self.drive_off || self.there.contains(&"drive") && drive.any(|stands| !stands.up)
+    }
+}
+
+/// What these two were asked is there as well, for the same reason.
+impl Folders for World {
+    async fn libraries(&self) -> Result<Vec<LibraryFolders>, Missed> {
+        let world = self.on(|world| world.library_off)?;
+        world.shelves.libraries().map_err(Missed::Refused)
+    }
+
+    async fn add_library(&self, new: &AddLibraryArgs) -> Result<LibraryFolders, Missed> {
+        let mut world = self.on(|world| world.library_off)?;
+        world.asked.push(format!("add_library {}", new.folder));
+        if world.older {
+            let none = Fault::parse("no_such_method: add_library");
+            return Err(Missed::Refused(none));
+        }
+        let made = world.shelves.add_library(new);
+        match world.mute {
+            true => Err(Missed::Unanswered("nothing".into())),
+            false => made.map_err(Missed::Refused),
+        }
+    }
+
+    async fn meets(&self, folder: &str) -> Result<Vec<PlaceMet>, Missed> {
+        let mut world = self.on(Inner::no_drive)?;
+        world.asked.push(format!("meets_place {folder}"));
+        world.shelves.meets(folder).map_err(Missed::Refused)
+    }
+
+    async fn tell(&self, folders: &BTreeSet<String>) -> Result<(), Missed> {
+        let mut world = self.on(Inner::no_drive)?;
+        let told: Vec<&str> = folders.iter().map(String::as_str).collect();
+        world
+            .asked
+            .push(format!("library_folders {}", told.join(" ")));
+        world.shelves.tell(folders).map_err(Missed::Refused)
+    }
+}
+
 impl World {
+    /// The world, unless what is asked is `off`.
+    fn on(&self, off: impl Fn(&Inner) -> bool) -> Result<MutexGuard<'_, Inner>, Missed> {
+        let world = self.lock();
+        match off(&world) {
+            true => Err(Missed::Unanswered("it is off".into())),
+            false => Ok(world),
+        }
+    }
+
     /// The world, if the machine that has the files is on.
     fn there(&self) -> Result<MutexGuard<'_, Inner>, Missed> {
         let world = self.lock();
@@ -2310,4 +2376,464 @@ async fn the_machine_asks_through_a_socket() {
     let answer = tokio::task::spawn_blocking(move || io::read_to_string(stream));
     let answer = answer.await.unwrap().unwrap();
     assert!(answer.starts_with("{\"error\":\"bad_name: "), "{answer}");
+}
+
+/// What the drive and the library were asked that begins with `start`, with
+/// what the gateway was told in between, if that gave the drive to a device.
+fn of_folders(home: &Home) -> Vec<String> {
+    let world = home.world.lock();
+    let asked = world.asked.iter().filter_map(|line| {
+        let gives = line.starts_with("scope ") && line.contains("pub-drive/");
+        let folders = ["library_folders", "meets_place", "add_library"];
+        match folders.iter().any(|asks| line.starts_with(asks)) {
+            true => Some(line.trim_end().to_owned()),
+            false => gives.then(|| "the drive is given".to_owned()),
+        }
+    });
+    asked.collect()
+}
+
+impl Home {
+    /// Whether the device `key` may use `app`.
+    fn may_use(&self, key: &str, app: &str) -> bool {
+        let world = self.world.lock();
+        let mut rules = world.gateway.may_use(key).iter();
+        rules.any(|rule| rule.split_once('/').is_some_and(|(of, _)| of == app))
+    }
+
+    /// The folders the drive keeps out for the library.
+    fn kept_out(&self) -> Option<Vec<String>> {
+        let told = self.world.lock().shelves.told.clone();
+        told.map(|told| told.into_iter().collect())
+    }
+
+    /// Long enough for setup to tell the drive again, whatever has failed.
+    async fn a_while(&self) {
+        tokio::time::sleep(Duration::from_secs(130)).await;
+    }
+
+    /// The home runs `service` no more.
+    async fn remove(&self, service: &str) {
+        let service = json!({"service": service});
+        let made: Result<Made, _> = self.ana(setup::REMOVE_SERVICE, service).await;
+        made.unwrap();
+    }
+
+    async fn add(&self, service: &str) -> Made {
+        let service = json!({"service": service});
+        self.ana(setup::ADD_SERVICE, service).await.unwrap()
+    }
+
+    /// The library is asked to make `name` of `folder`.
+    async fn library(&self, name: &str, folder: &str) -> Result<LibraryFolders, String> {
+        let new = json!({"name": name, "folder": folder});
+        let made = self.ana(setup::ADD_LIBRARY, new);
+        let made = tokio::time::timeout(Duration::from_secs(300), made).await;
+        made.expect("whoever asks is answered")
+    }
+}
+
+/// A home with no library has none of its folders, and its drive is told so.
+/// No device may use it before that, however long it takes.
+#[tokio::test(start_paused = true)]
+async fn no_one_uses_a_drive_that_was_not_told_the_librarys_folders() {
+    let home = Home::new().await;
+    let phone = home.paired("ana", "app", 1).await;
+    home.world.lock().drive_off = true;
+    let made = home.add("drive").await;
+    assert!(!made.done);
+    for wait in [0, 60 * 60] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        assert!(!home.may_use(&phone, "pub-drive"));
+        let household = home.household().await;
+        let [waits] = household.waiting.as_slice() else {
+            panic!("{household:?}");
+        };
+        assert_eq!((waits.service.as_str(), waits.to), ("drive", To::Start));
+        assert_eq!((waits.number, &waits.person), (made.number, &None));
+        assert_eq!(
+            waits.why.as_deref(),
+            Some("the drive: no answer: it is off")
+        );
+        let drive = home.service("drive").await;
+        assert!(drive.added && !drive.runs && drive.why == waits.why);
+    }
+    let apps = home.told(&phone, "ana", "app").await.unwrap();
+    assert_eq!(apps, json!({"apps": ["pub-setup"]}));
+    // Nothing else waits for that, but the library.
+    assert_eq!(home.household().await.done, made.number - 1);
+    home.add("pub").await;
+    assert!(home.may_use(&phone, "pub"));
+    home.add("library").await;
+    assert!(!home.may_use(&phone, "pub-library"));
+    home.remove("library").await;
+
+    home.world.lock().drive_off = false;
+    home.a_while().await;
+    assert!(home.may_use(&phone, "pub-drive"));
+    let first = &of_folders(&home)[..2];
+    assert_eq!(first, ["library_folders", "the drive is given"]);
+    let done = async || {
+        let household = home.household().await;
+        assert_eq!(
+            (household.done, household.waiting),
+            (household.number, vec![])
+        );
+    };
+    done().await;
+    let drive = home.service("drive").await;
+    assert!(drive.runs && drive.why.is_none());
+
+    // Whoever uses it goes on, and a library that came and went is not
+    // waited for.
+    home.world.lock().drive_off = true;
+    assert!(!home.add("library").await.done);
+    assert!(home.may_use(&phone, "pub-drive") && !home.may_use(&phone, "pub-library"));
+    home.remove("library").await;
+    done().await;
+}
+
+/// The drive may be started again by hand, having lost what it kept, and a
+/// library deleted in its own server. Setup asks and tells again by itself,
+/// and at its own start. Whoever uses the drive goes on using it.
+#[tokio::test(start_paused = true)]
+async fn a_drive_is_told_again_and_again() {
+    let mut home = Home::new().await;
+    {
+        let mut world = home.world.lock();
+        let books = [("Novels", "/books/novels"), ("Comics", "/books/comics")];
+        let books = books.map(|(name, at)| (name.to_owned(), at.to_owned()));
+        world.shelves.libraries = books.into();
+    }
+    let both = ["/books/comics", "/books/novels"].map(str::to_owned);
+    let phone = home.paired("ana", "app", 1).await;
+    assert!(home.add("library").await.done, "there is no drive to tell");
+    assert!(of_folders(&home).is_empty());
+    assert!(home.add("drive").await.done);
+    assert_eq!(home.kept_out().unwrap(), both);
+
+    home.world.lock().shelves.told = None;
+    home.a_while().await;
+    assert_eq!(home.kept_out().unwrap(), both);
+
+    // While the library does not answer, it has what it had.
+    home.world.lock().library_off = true;
+    home.world.lock().shelves.told = None;
+    home.a_while().await;
+    assert_eq!(home.kept_out().unwrap(), both);
+    home.world.lock().library_off = false;
+    home.world.lock().shelves.libraries.remove("Comics");
+    home.a_while().await;
+    assert_eq!(home.kept_out().unwrap(), both[1..]);
+
+    home.world.lock().shelves.told = None;
+    home.world.lock().asked.clear();
+    let Home { world, setup, dir } = home;
+    drop(setup);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    home = Home::start(world, dir, &["pub-build:app:kuri-pub"], Vec::new());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(home.kept_out().unwrap(), both[1..]);
+    let told = home.asked("library_folders ");
+    assert_eq!(told, ["library_folders /books/novels"]);
+    assert!(home.may_use(&phone, "pub-drive"));
+}
+
+/// Why no one may use the drive yet is said, whichever of the two it waits
+/// for. A library that is not set up has no folders. One that does not answer
+/// may have some.
+#[tokio::test(start_paused = true)]
+async fn a_drive_waits_to_hear_from_the_library() {
+    let home = Home::new().await;
+    home.world.lock().shelves.fresh = true;
+    home.add("library").await;
+    assert!(home.add("drive").await.done);
+    assert_eq!(home.kept_out(), Some(vec![]));
+
+    let home = Home::new().await;
+    home.world.lock().library_off = true;
+    home.add("library").await;
+    assert!(!home.add("drive").await.done);
+    let why = home.service("drive").await.why;
+    assert_eq!(why.as_deref(), Some("the library: no answer: it is off"));
+    assert_eq!(home.kept_out(), None);
+    // Without it there is none to wait for.
+    home.remove("library").await;
+    home.a_while().await;
+    assert_eq!(home.kept_out(), Some(vec![]));
+    assert!(home.service("drive").await.runs);
+
+    // What it said is not of the one that is added later.
+    home.world.lock().library_off = false;
+    home.add("library").await;
+    home.library("Novels", "/books/novels").await.unwrap();
+    home.remove("library").await;
+    home.world.lock().library_off = true;
+    assert!(!home.add("library").await.done);
+    let library = home.service("library").await;
+    assert_eq!((library.runs, library.why), (false, why));
+}
+
+/// A library that is removed leaves its folders free to be shared. If one is
+/// by the time it is added again, no one reads it before that place is gone.
+/// The drive goes on as it is.
+#[tokio::test(start_paused = true)]
+async fn a_library_that_comes_back_does_not_meet_a_place() {
+    let home = Home::new().await;
+    let phone = home.paired("ana", "app", 1).await;
+    home.add("library").await;
+    home.add("drive").await;
+    home.library("Novels", "/books/novels").await.unwrap();
+    assert!(home.may_use(&phone, "pub-library"));
+    home.remove("library").await;
+    home.a_while().await;
+    assert_eq!(home.kept_out(), Some(vec![]));
+
+    let books = ("Books".to_owned(), "/books".to_owned());
+    home.world.lock().shelves.places = [books].into();
+    assert!(!home.add("library").await.done);
+    home.a_while().await;
+    assert!(!home.may_use(&phone, "pub-library") && home.may_use(&phone, "pub-drive"));
+    let why = "the drive: not_apart: /books/novels meets the place Books";
+    let household = home.household().await;
+    let waits = &household.waiting;
+    assert_eq!((waits.len(), waits[0].service.as_str()), (1, "library"));
+    let library = home.service("library").await;
+    assert_eq!((library.runs, library.why.as_deref()), (false, Some(why)));
+    let drive = home.service("drive").await;
+    assert_eq!((drive.runs, drive.why.as_deref()), (true, Some(why)));
+
+    home.world.lock().shelves.places.clear();
+    home.a_while().await;
+    assert!(home.may_use(&phone, "pub-library"));
+    assert_eq!(home.kept_out(), Some(vec!["/books/novels".to_owned()]));
+    let household = home.household().await;
+    assert!(household.waiting.is_empty() && household.services.iter().all(|s| s.why.is_none()));
+}
+
+/// The drive is asked first and told before the library is, so that no place
+/// can come in between. What is refused is not kept out for long.
+#[tokio::test(start_paused = true)]
+async fn a_folder_is_the_librarys_once_the_drive_keeps_it_out() {
+    let home = Home::new().await;
+    home.add("library").await;
+    home.add("drive").await;
+    home.world.lock().asked.clear();
+    let made = home.library("Novels", "/books/novels").await.unwrap();
+    assert_eq!(
+        (made.name.as_str(), &*made.folders),
+        ("Novels", &["/books/novels".to_owned()][..])
+    );
+    assert_eq!(
+        of_folders(&home)[..4],
+        [
+            "library_folders",
+            "meets_place /books/novels",
+            "library_folders /books/novels",
+            "add_library /books/novels",
+        ]
+    );
+    // It has it from then on, though it may not say so any more.
+    home.world.lock().library_off = true;
+    home.a_while().await;
+    assert_eq!(home.kept_out(), Some(vec!["/books/novels".to_owned()]));
+    assert_eq!(home.asked("add_library").len(), 1);
+    home.world.lock().library_off = false;
+
+    let film = ("Films".to_owned(), "/films/old".to_owned());
+    let mine = ("Mine".to_owned(), "/films/new".to_owned());
+    home.world.lock().shelves.places = [film, mine].into();
+    let refused = home.library("Films", "/films").await.unwrap_err();
+    assert_eq!(
+        refused,
+        "not_apart: /films is, holds or is inside a folder the drive shares, as \"Films\" and \
+         \"Mine\": it can be the library's once that is no longer shared"
+    );
+    assert_eq!(
+        home.asked("add_library").len(),
+        1,
+        "the library is not asked"
+    );
+    // Refused by the library, after the drive was told.
+    home.world.lock().older = true;
+    let refused = home.library("Films", "/more").await.unwrap_err();
+    let why = "the library: no_such_method: add_library; this changed nothing";
+    assert_eq!(refused, format!("not_ready: {why}"));
+    home.world.lock().older = false;
+    let refused = home.library("Novels", "/books/other").await.unwrap_err();
+    assert_eq!(refused, "conflict: another has the name");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(home.kept_out(), Some(vec!["/books/novels".to_owned()]));
+}
+
+/// Nothing is asked of the library that the drive does not know of, and an
+/// owner is told that nothing was made.
+#[tokio::test(start_paused = true)]
+async fn no_library_is_made_behind_the_drives_back() {
+    let home = Home::new().await;
+    let refused = home.library("Novels", "/books").await.unwrap_err();
+    assert_eq!(refused, "not_found: this home does not run the library");
+    home.add("library").await;
+    home.add("drive").await;
+    home.world.lock().drive_off = true;
+    let refused = home.library("Novels", "/books").await.unwrap_err();
+    let why = "the drive: no answer: it is off; this changed nothing";
+    assert_eq!(refused, format!("not_ready: {why}"));
+    home.world.lock().drive_off = false;
+    home.a_while().await;
+    assert!(home.asked("add_library").is_empty());
+    assert_eq!(home.kept_out(), Some(vec![]));
+    // Nor anything that setup could not keep: it might be lost, half made.
+    let state = home.dir.path().join("household.json.next");
+    std::fs::create_dir(&state).unwrap();
+    let refused = home.library("Novels", "/books").await.unwrap_err();
+    assert!(refused.starts_with("storage: "), "{refused}");
+    assert!(refused.ends_with("; this changed nothing"), "{refused}");
+    std::fs::remove_dir(&state).unwrap();
+    home.a_while().await;
+    assert!(home.asked("add_library").is_empty());
+
+    // Whoever is no owner by the household is refused, whatever their claims
+    // said a moment ago.
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
+    let new = json!({"name": "Novels", "folder": "/books"});
+    let asked = home.call::<Value>(owners("bo", "app"), setup::ADD_LIBRARY, new);
+    assert_eq!(asked.await.unwrap_err(), "not_owner: bo is not an owner");
+    assert!(home.asked("add_library").is_empty());
+    // A home without a drive has none to ask.
+    home.remove("drive").await;
+    home.world.lock().asked.clear();
+    home.library("Novels", "/books").await.unwrap();
+    assert_eq!(of_folders(&home), ["add_library /books"]);
+    // And its library is asked again as any other.
+    home.world.lock().library_off = true;
+    home.library("Comics", "/comics").await.unwrap_err();
+    home.world.lock().library_off = false;
+    home.a_while().await;
+    assert_eq!(home.asked("add_library").len(), 2);
+
+    // One that is removed before it answered is to make nothing.
+    home.world.lock().library_off = true;
+    home.library("Papers", "/papers").await.unwrap_err();
+    home.remove("library").await;
+    home.world.lock().library_off = false;
+    home.add("library").await;
+    home.a_while().await;
+    assert_eq!(home.asked("add_library").len(), 2);
+}
+
+/// The library may have made it, or be about to. So the drive goes on keeping
+/// the folder out, and the library is asked again, until it answers: also by
+/// a setup that was started since, and with an owner who asks again.
+#[tokio::test(start_paused = true)]
+async fn a_library_that_was_asked_for_is_made_or_refused() {
+    let home = Home::new().await;
+    home.add("library").await;
+    home.add("drive").await;
+    home.world.lock().library_off = true;
+    let refused = home.library("Novels", "/books/novels").await.unwrap_err();
+    let why = "the library: no answer: it is off; it is asked again until it answers";
+    assert_eq!(refused, format!("unanswered: {why}"));
+    let novels = Some(vec!["/books/novels".to_owned()]);
+    home.a_while().await;
+    assert_eq!(home.kept_out(), novels);
+    // Made meanwhile, and that is not heard either.
+    {
+        let mut world = home.world.lock();
+        (world.library_off, world.mute) = (false, true);
+    }
+    let refused = home.library("Novels", "/books/novels").await.unwrap_err();
+    assert!(refused.starts_with("unanswered: "), "{refused}");
+    let Home { world, setup, dir } = home;
+    drop(setup);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = {
+        let mut world = world.lock();
+        (world.mute, world.shelves.told) = (false, None);
+        world.asked.clear();
+        world.shelves.libraries.clone()
+    };
+    let home = Home::start(world, dir, &["pub-build:app:kuri-pub"], Vec::new());
+    home.a_while().await;
+    assert_eq!(home.asked("add_library").len(), 1, "it has answered");
+    assert_eq!(home.kept_out(), novels);
+    assert_eq!(home.world.lock().shelves.libraries, before);
+    assert_eq!(
+        home.library("Novels", "/books/novels").await.unwrap().name,
+        "Novels"
+    );
+
+    // One that will not be made is not kept out for ever, and holds up no
+    // other.
+    home.world.lock().library_off = true;
+    home.library("Novels", "/books/other").await.unwrap_err();
+    home.library("Comics", "/books/comics").await.unwrap_err();
+    assert_eq!(home.kept_out().unwrap().len(), 3);
+    home.world.lock().library_off = false;
+    home.a_while().await;
+    let all = ["/books/comics", "/books/novels"].map(str::to_owned);
+    assert_eq!(home.kept_out().unwrap(), all);
+}
+
+/// A drive that setup has started where the files are is told at once, and
+/// whoever added it is answered once people can use it.
+#[tokio::test(start_paused = true)]
+async fn a_drive_that_is_started_is_told_at_once() {
+    let world = World::default();
+    {
+        let mut world = world.lock();
+        world.there = &["drive"];
+        world.program = Program::of([("depot", "pub"), ("drive", "pub-drive")]);
+    }
+    let home = Home::of(world, Vec::new(), 1).await;
+    let phone = home.paired("ana", "app", 1).await;
+    home.world.lock().asked.clear();
+    let start = Instant::now();
+    assert!(home.add("drive").await.done);
+    // Before it would be tried again by itself.
+    assert!(start.elapsed() < Duration::from_millis(900));
+    assert!(home.may_use(&phone, "pub-drive"));
+    let told = home.world.lock().asked.clone();
+    let when = |line: &str| told.iter().position(|asked| asked.starts_with(line));
+    assert!(when("start drive") < when("library_folders"), "{told:?}");
+
+    // So is one that setup starts again, which may have lost what it knew.
+    {
+        let mut world = home.world.lock();
+        world.program.stop("drive").unwrap();
+        world.shelves.told = None;
+        world.asked.clear();
+    }
+    let starts = async || {
+        while home.asked("start drive").is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let started = tokio::time::timeout(Duration::from_secs(300), starts());
+    started.await.expect("it is started again");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(home.kept_out(), Some(vec![]));
+}
+
+/// A drive may take a while to come up. Whoever added it is answered once it
+/// has, and was told, and not with what failed before.
+#[tokio::test(start_paused = true)]
+async fn a_drive_that_comes_up_slowly_is_waited_for() {
+    let world = World::default();
+    {
+        let mut world = world.lock();
+        world.there = &["drive"];
+        world.program = Program::of([("depot", "pub"), ("drive", "pub-drive")]);
+        world.program.ends("drive", Some("it reads its folders"));
+    }
+    let home = Home::of(world, Vec::new(), 1).await;
+    let phone = home.paired("ana", "app", 1).await;
+    let comes_up = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!home.may_use(&phone, "pub-drive"));
+        home.world.lock().program.ends("drive", None);
+    };
+    let (made, ()) = tokio::join!(home.add("drive"), comes_up);
+    assert!(made.done);
+    assert!(home.may_use(&phone, "pub-drive"));
 }

@@ -36,6 +36,15 @@ itself is only in the answer to `pair` and `look_ticket`, once, and with it
 `link`, for a page: open the one or show the other as a QR code, and write
 neither down nor send it anywhere. Whoever has it can use it, until `expires`.
 
+**A device just paired** may use nothing for a second or two. The gateway has
+let it in, and setup, which asks every second who has come, has yet to say what
+it may use. Until then every app refuses it as it refuses a stranger, `apps`
+and an owner's `household` too. So after pairing, wait and ask again, once a
+second for half a minute at most. If it is refused still, setup or the
+household's log does not answer: say that the home has not let this device in
+yet, and go on asking now and then. The pairing holds, and no other ticket is
+needed: it is let in once both answer again.
+
 **A service** is one the home has if `added` is true. `given` says whether it
 can be given to someone. One that cannot is for owners alone, who all have it.
 An owner has every service of the home; what is in their `services` they would
@@ -46,10 +55,26 @@ not run, as far as setup knows. `why` then has the reason, if there is one to
 show: what the service last said, perhaps in several lines. Setup goes on
 trying to start it.
 
+The drive, and the library in a home that has the drive, do not run for anyone
+before setup has told the drive which folders are the library's. So either may
+be added and not `runs`, with `start` in `waiting`, though its program runs:
+`why` says what is in the way. The drive may also have a `why` while it `runs`:
+people use it, and it could not be told of the folders there are now.
+
 `add_service` may take most of a minute, as the service is started before it is
 answered. One that cannot start is refused with `not_started` and what it said,
 and is not added. If the machine it is to run on does not answer, it is added
 and waits.
+
+**A library** of a folder with books is made with `add_library`: what it is
+called, and the folder as its path on the machine with the files. It is
+answered with what the library made: its `id` there, its `name`, its `folders`,
+and `elsewhere` for those it knows only by where its own server runs.
+`not_apart` means that the drive shares
+that folder, one inside it or one that holds it, and says which place that is:
+it has to be removed first. After `unanswered` the library may have made it;
+setup goes on asking, and asking again for the same one is safe.
+It may take a minute or two.
 
 **A change** is answered with its `number`, and with `done`. One that is not
 `done` is no failure: it is made, and waits. `household` says for what, in
@@ -73,5 +98,6 @@ from going on.
 | `set_display.args.none.cbor` | called by their name again: `display` is left out |
 | `pair.args.agent.cbor` | for the assistant, which acts for the person |
 | `pair.args.agent.own.cbor` | for the person's own agent, which `add_agent` added |
+| `add_library.reply.cbor` | the library as its own app shows it to an owner |
 | `take_back.reply.waits.cbor` | the service has not forgotten the person yet |
 | `add_service.reply.waits.cbor` | the machine it runs on is off |

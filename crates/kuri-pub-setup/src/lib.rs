@@ -8,6 +8,7 @@ pub mod apart;
 pub mod catalog;
 pub mod config;
 pub mod files;
+pub mod folders;
 pub mod forgets;
 pub mod gateway;
 pub mod grants;

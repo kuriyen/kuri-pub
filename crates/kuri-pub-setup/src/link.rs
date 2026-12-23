@@ -10,23 +10,26 @@
 //! same pairing, with what the newer ticket allows: so a setup that calls
 //! something new is let to it by being started.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kuri_link::{
     CallError, Client, FaultCode, Node, NodeKey, PeerAddr, Registration, Relays, Ticket, Value,
 };
+use kuri_pub::drive::{LibraryFoldersArgs, MeetsPlaceArgs, PlaceMet};
 use kuri_pub::files::{SERVICES, START, STOP, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::ForgetArgs;
+use kuri_pub::library::{AddLibraryArgs, LibraryFolders};
 use kuri_pub::methods::Empty;
-use kuri_pub::{Code, Fault, access, files, setup};
+use kuri_pub::{Code, Fault, access, drive, files, library, setup};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::catalog::Catalog;
 use crate::files::{Files, Missed as MissedThere};
+use crate::folders::Folders;
 use crate::forgets::Forget;
 use crate::gateway::{Command, Control, Socket};
 use crate::household::Change;
@@ -46,6 +49,13 @@ const FORGET_WAIT: Duration = Duration::from_secs(30);
 const SERVICES_WAIT: Duration = Duration::from_secs(10);
 const START_WAIT: Duration = Duration::from_secs(50);
 const STOP_WAIT: Duration = Duration::from_secs(20);
+/// The longest the library and the drive may take to say which folders they
+/// have, and to be told some. Each looks at the disk the files are on, which
+/// may have to wake up.
+const FOLDERS_WAIT: Duration = Duration::from_secs(20);
+/// The longest the library may take to make another, which it has its own
+/// server do.
+const MAKE_WAIT: Duration = Duration::from_secs(60);
 /// How long pairing may take.
 const PAIR_WAIT: Duration = Duration::from_secs(10);
 /// How long setup goes on with one pairing while calls are not answered,
@@ -280,6 +290,34 @@ impl Files for Services {
         let service = service.to_owned();
         let args = StopArgs { service };
         Ok(self.call(files::APP, STOP, &args, STOP_WAIT).await?)
+    }
+}
+
+impl Folders for Services {
+    async fn libraries(&self) -> Result<Vec<LibraryFolders>, MissedThere> {
+        let asked = self.call(library::APP, library::FOLDERS, &Empty {}, FOLDERS_WAIT);
+        Ok(asked.await?)
+    }
+
+    async fn add_library(&self, new: &AddLibraryArgs) -> Result<LibraryFolders, MissedThere> {
+        let asked = self.call(library::APP, library::ADD_LIBRARY, new, MAKE_WAIT);
+        Ok(asked.await?)
+    }
+
+    async fn meets(&self, folder: &str) -> Result<Vec<PlaceMet>, MissedThere> {
+        let folder = folder.to_owned();
+        let args = MeetsPlaceArgs { folder };
+        let asked = self.call(drive::APP, drive::MEETS_PLACE, &args, FOLDERS_WAIT);
+        Ok(asked.await?)
+    }
+
+    async fn tell(&self, folders: &BTreeSet<String>) -> Result<(), MissedThere> {
+        let folders = folders.iter().cloned().collect();
+        let args = LibraryFoldersArgs { folders };
+        // Whatever it answers with, it has answered that it has them.
+        let asked = self.call(drive::APP, drive::LIBRARY_FOLDERS, &args, FOLDERS_WAIT);
+        let answer: Result<Value, Missed> = asked.await;
+        Ok(answer.map(drop)?)
     }
 }
 

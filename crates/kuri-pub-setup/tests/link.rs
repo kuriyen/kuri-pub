@@ -13,10 +13,13 @@ use kuri_link::{
     Person, Registration, Relays, Scope, Service, Value, from_value, to_value,
 };
 use kuri_pub::Code;
+use kuri_pub::drive::{self, LibraryFoldersArgs, MeetsPlaceArgs, PlaceMet};
 use kuri_pub::files::{self, Standing, StartArgs, StopArgs};
 use kuri_pub::forget::{FORGET, ForgetArgs};
+use kuri_pub::library::{self, AddLibraryArgs, LibraryFolders};
 use kuri_pub_setup::catalog::Catalog;
 use kuri_pub_setup::files::{Files, Missed};
+use kuri_pub_setup::folders::Folders;
 use kuri_pub_setup::forgets::Forget;
 use kuri_pub_setup::gateway::Socket;
 use kuri_pub_setup::household::Change;
@@ -420,6 +423,84 @@ async fn a_service_is_started_where_the_files_are() {
             matches!(services, Err(Missed::Unanswered(_))),
             "{services:?}"
         );
+    })
+    .await;
+}
+
+/// The library with one library, and the drive, which was told folders or
+/// not. Each notes its last arguments.
+#[derive(Clone, Default)]
+struct Shelves(Arc<Mutex<Option<Value>>>);
+
+impl Service for Shelves {
+    fn call(
+        self: Arc<Self>,
+        caller: Caller,
+        method: String,
+        args: Value,
+    ) -> BoxFuture<'static, Result<Value, AppError>> {
+        Box::pin(async move {
+            setups(&caller)?;
+            let novels = LibraryFolders {
+                id: 3,
+                name: "Novels".into(),
+                folders: vec!["/books/novels".into()],
+                elsewhere: Vec::new(),
+            };
+            let told = self.0.lock().unwrap().replace(args);
+            match method.as_str() {
+                library::FOLDERS => to_value(&vec![novels]),
+                library::ADD_LIBRARY => to_value(&novels),
+                drive::MEETS_PLACE if told.is_none() => {
+                    Err(AppError::Failed("not_ready: it was told none".into()))
+                }
+                drive::MEETS_PLACE => to_value(&vec![PlaceMet {
+                    place: "7".into(),
+                    name: "Books".into(),
+                }]),
+                drive::LIBRARY_FOLDERS => Ok(Value::Null),
+                _ => Err(AppError::NoSuchMethod(method)),
+            }
+        })
+    }
+}
+
+/// Setup asks the library and the drive about folders by the contract, and
+/// tells a refusal from an answer that did not come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_drive_and_the_library_are_asked_about_folders() {
+    within(async {
+        let home = Home::new().await;
+        let (library, drive) = (Shelves::default(), Shelves::default());
+        let _library = home.serves(library::APP, library.clone()).await;
+        let behind = home.serves(drive::APP, drive.clone()).await;
+        let setup = home.setup().await;
+        let said = |shelves: &Shelves| shelves.0.lock().unwrap().clone().unwrap();
+
+        let libraries = setup.libraries().await.unwrap();
+        assert_eq!(libraries[0].folders, ["/books/novels"]);
+        let new = AddLibraryArgs {
+            name: "Novels".into(),
+            folder: "/books/novels".into(),
+        };
+        assert_eq!(setup.add_library(&new).await.unwrap().id, 3);
+        assert_eq!(from_value::<AddLibraryArgs>(said(&library)).unwrap(), new);
+
+        match setup.meets("/books").await {
+            Err(Missed::Refused(fault)) => assert_eq!(fault.code, Code::NotReady),
+            other => panic!("{other:?}"),
+        }
+        let folders = ["/books/comics", "/books/novels"].map(str::to_owned);
+        setup.tell(&folders.clone().into()).await.unwrap();
+        let told: LibraryFoldersArgs = from_value(said(&drive)).unwrap();
+        assert_eq!(told.folders, folders);
+        assert_eq!(setup.meets("/books").await.unwrap()[0].name, "Books");
+        let asked: MeetsPlaceArgs = from_value(said(&drive)).unwrap();
+        assert_eq!(asked.folder, "/books");
+
+        behind.shutdown().await;
+        let told = setup.tell(&folders.into()).await;
+        assert!(matches!(told, Err(Missed::Unanswered(_))), "{told:?}");
     })
     .await;
 }

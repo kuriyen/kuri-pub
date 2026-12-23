@@ -26,10 +26,10 @@ use kuri_link::{AppError, BoxFuture, Caller, Service, Value};
 use kuri_pub::args::{self, Args};
 use kuri_pub::methods::Empty;
 use kuri_pub::setup::{
-    self, AddAgentArgs, AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs, DeviceItem,
-    GiveArgs, Household, Issued, Made, Pages, PairArgs, PersonArgs, PersonItem, ServiceArgs,
-    ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TicketArgs, TicketItem, To,
-    WaitingItem,
+    self, AddAgentArgs, AddLibraryArgs, AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs,
+    DeviceItem, GiveArgs, Household, Issued, LibraryFolders, Made, Pages, PairArgs, PersonArgs,
+    PersonItem, ServiceArgs, ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TicketArgs,
+    TicketItem, To, WaitingItem,
 };
 use kuri_pub::{Code, Fault, access};
 use serde::Serialize;
@@ -66,6 +66,8 @@ pub enum Reply {
     Made(Made),
     /// To [`PAIR`](setup::PAIR) and [`LOOK_TICKET`](setup::LOOK_TICKET).
     Issued(Issued),
+    /// To [`ADD_LIBRARY`](setup::ADD_LIBRARY).
+    Library(LibraryFolders),
 }
 
 /// A method's arguments, in the form they came in.
@@ -132,6 +134,11 @@ impl Setup {
                 ));
             }
             setup::PAIR => return self.pair(by, read(args)?).await.map(Reply::Issued),
+            setup::ADD_LIBRARY => {
+                let new: AddLibraryArgs = read(args)?;
+                let made = self.handle.add_library(by, new).await;
+                return made.map(Reply::Library);
+            }
             setup::ADD_PERSON => {
                 let AddPersonArgs {
                     person,

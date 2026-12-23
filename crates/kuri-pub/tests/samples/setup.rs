@@ -3,12 +3,12 @@
 use ciborium::Value;
 use kuri_link::{NodeKey, Ticket};
 use kuri_pub::setup::{
-    self, ADD_AGENT, ADD_PERSON, ADD_SERVICE, APPS, AddAgentArgs, AddPersonArgs, AgentArgs,
-    AgentItem, Apps, DeviceArgs, DeviceItem, GIVE, GiveArgs, HOUSEHOLD, Household, Issued,
-    LOOK_TICKET, Made, PAIR, Pages, PairArgs, PersonArgs, PersonItem, REMOVE_AGENT, REMOVE_PERSON,
-    REMOVE_SERVICE, Role, SET_DISPLAY, SET_MINOR, SET_OWNER, ServiceArgs, ServiceItem,
-    SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK, TicketArgs, TicketItem, To, UNPAIR,
-    WITHDRAW, WaitingItem,
+    self, ADD_AGENT, ADD_LIBRARY, ADD_PERSON, ADD_SERVICE, APPS, AddAgentArgs, AddLibraryArgs,
+    AddPersonArgs, AgentArgs, AgentItem, Apps, DeviceArgs, DeviceItem, GIVE, GiveArgs, HOUSEHOLD,
+    Household, Issued, LOOK_TICKET, LibraryFolders, Made, PAIR, Pages, PairArgs, PersonArgs,
+    PersonItem, REMOVE_AGENT, REMOVE_PERSON, REMOVE_SERVICE, Role, SET_DISPLAY, SET_MINOR,
+    SET_OWNER, ServiceArgs, ServiceItem, SetDisplayArgs, SetMinorArgs, SetOwnerArgs, TAKE_BACK,
+    TicketArgs, TicketItem, To, UNPAIR, WITHDRAW, WaitingItem,
 };
 use kuri_pub::{Code, access, methods};
 
@@ -235,6 +235,15 @@ fn make(f: &mut Folder) {
         &[
             (Code::BadName, &unknown_field::<PersonArgs>()),
             (Code::NotFound, "no di in the household"),
+            (
+                Code::NotApart,
+                "/volume1/books/novels is, holds or is inside a folder the drive shares, as \"Books\": \
+                 it can be the library's once that is no longer shared",
+            ),
+            (
+                Code::NotReady,
+                "the drive: no answer: nothing in 10 seconds; this changed nothing",
+            ),
             (Code::Conflict, "the home runs drive already"),
             (
                 Code::Storage,
@@ -318,6 +327,18 @@ fn changes(f: &mut Folder) {
     };
     f.args(ADD_SERVICE, "", &service);
     f.args(REMOVE_SERVICE, "", &service);
+    let novels = AddLibraryArgs {
+        name: "Novels".into(),
+        folder: "/volume1/books/novels".into(),
+    };
+    f.args(ADD_LIBRARY, "", &novels);
+    let made = LibraryFolders {
+        id: 3,
+        name: novels.name,
+        folders: vec![novels.folder],
+        elsewhere: Vec::new(),
+    };
+    f.reply(ADD_LIBRARY, "", &made);
     let given = GiveArgs {
         person: "cy".into(),
         service: "library".into(),

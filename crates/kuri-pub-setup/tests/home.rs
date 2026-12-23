@@ -238,7 +238,8 @@ async fn a_household() {
     let waits = &household.waiting[0];
     assert_eq!(waits.number, made.number);
     assert_eq!(waits.person.as_deref(), Some("bo"));
-    assert!(waits.why.as_ref().unwrap().contains("the disk is full"));
+    let why = waits.why.as_ref().unwrap();
+    assert!(why.contains("the disk is full"), "{why}");
     // Given back meanwhile, it is not had before the drive has forgotten bo.
     let made: Made = ana.ask(setup::GIVE, drive_is.clone()).await;
     assert!(!made.done);

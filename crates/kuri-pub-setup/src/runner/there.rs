@@ -24,8 +24,9 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use super::{Again, Answer, Forgetful, Runner, SERVICE_WAIT};
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, DRIVE};
 use crate::files::{Files, Held, Missed, Next};
+use crate::folders::Folders;
 use crate::gateway::{self, Control};
 use crate::household::Change;
 use crate::log::Log;
@@ -48,7 +49,8 @@ enum Heard {
     Stopped(String, Result<Standing, Missed>),
 }
 
-/// How a service that runs where the files are stands.
+/// How a service stands that runs where the files are, or that no device may
+/// use before the drive was told the library's folders.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stood {
     /// Whether it ran, when that was last asked.
@@ -142,7 +144,7 @@ impl<L, G, S, D> Runner<L, G, S, D>
 where
     L: Log + Send + Sync,
     G: Control + Send + Sync,
-    S: Forgetful + Files,
+    S: Forgetful + Files + Folders,
     D: Disk + Send + Sync + 'static,
 {
     /// Whether that program can be asked for anything: the home has one, and
@@ -190,9 +192,14 @@ where
                 self.not_started(&service, said(&standing)).await;
             }
             // What came of it, `services` says.
-            Heard::Started(_, Ok(_)) | Heard::Stopped(_, Ok(_)) => {
+            Heard::Started(service, Ok(_)) => {
                 self.there.again.at = Instant::now();
+                // It may have lost what it was told.
+                if service == DRIVE {
+                    self.telling.changed();
+                }
             }
+            Heard::Stopped(_, Ok(_)) => self.there.again.at = Instant::now(),
             // One that was thought lost has paired it meanwhile.
             Heard::Started(service, Err(Missed::Refused(fault)))
                 if fault.code != Code::Conflict =>
@@ -245,7 +252,11 @@ where
             let step = files.step(&self.gateway, &service, &apps, wanted, stands);
             let step = step.await;
             if matches!(step, Ok(Next::Nothing)) {
-                self.kept.files.settled(&service);
+                let was_owed = self.kept.files.settled(&service);
+                // It could not be told before it ran.
+                if was_owed && self.kept.folders.holds_back(&service) {
+                    self.telling.changed();
+                }
             }
             self.saved &= self.kept.files == before;
             match step {
@@ -353,7 +364,7 @@ where
     }
 
     /// How each of these services stands that the household has, or that has
-    /// yet to stop.
+    /// yet to stop, and any other that no device may use yet.
     pub(super) fn stood(&self) -> BTreeMap<String, Stood> {
         let services = self.catalog.there().filter_map(|service| {
             let owed = self.kept.files.owed(service);
@@ -367,7 +378,9 @@ where
             };
             Some((service.to_owned(), stood))
         });
-        services.collect()
+        let mut stood: BTreeMap<String, Stood> = services.collect();
+        self.held_back(&mut stood);
+        stood
     }
 }
 
