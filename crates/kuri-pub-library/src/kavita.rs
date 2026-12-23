@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
+use crate::config::MAX_AGE_RATING;
+use crate::rules::LOWEST;
+
 /// The Kavita version the bridge is tested with. Kavita's API is not
 /// promised stable between its releases.
 pub const TESTED_VERSION: &str = "0.9.1.4";
@@ -628,10 +631,12 @@ impl Kavita {
     }
 
     /// The age ratings a series can be given, from the lowest: not the two
-    /// Kavita has for one that no one has rated ([`UNRATED`]).
+    /// Kavita has for one that no one has rated ([`UNRATED`]), nor any other
+    /// it may list. As a limit, -1 means none to Kavita, and the rules do not
+    /// open again with one they do not know.
     pub async fn ratings(&self, admin: &Session) -> Result<Vec<Rating>, Error> {
         let mut ratings: Vec<Rating> = self.get(admin, "Metadata/age-ratings", &[]).await?;
-        ratings.retain(|r| !UNRATED.contains(&r.value));
+        ratings.retain(|r| (LOWEST..=MAX_AGE_RATING).contains(&r.value));
         ratings.sort_by_key(|r| r.value);
         Ok(ratings)
     }

@@ -721,6 +721,8 @@ M = [
  ("library: an age limit is a rating there is", "home.rs", "            is_rating(&now.ratings, rating)?;\n", "            let _ = rating;\n", 11),
  ("library: a series is given a rating there is", "home.rs", "        is_rating(&self.age_ratings(&admin).await?, args.rating)?;\n", "", 11),
  ("library: a pending rating is none", "kavita.rs", "pub const UNRATED: [i32; 2] = [0, 1];", "pub const UNRATED: [i32; 2] = [0, 0];", 11),
+ ("library: no limit is no rating", "kavita.rs", "(LOWEST..=MAX_AGE_RATING)", "(-1..=MAX_AGE_RATING)", 11),
+ ("library: nor is one from a newer Kavita", "kavita.rs", "(LOWEST..=MAX_AGE_RATING)", "(LOWEST..=99)", 11),
  ("library: a rating stays when the files are read", "kavita.rs", "            let set = [\n                (\"ageRating\", rating.into()),\n                (\"ageRatingLocked\", true.into()),\n            ];", "            let set = [(\"ageRating\", rating.into())];", 11),
  ("library: a rating Kavita did not keep is none", "kavita.rs", "            if told {\n                break;\n            }\n            known.extend(", "            if told {\n                return Ok(());\n            }\n            known.extend(", 11),
  ("library: a library's name is one", "home.rs", "        if odd || !(1..=MAX_LIBRARY_NAME).contains(&length) {", "        if false {", 11),

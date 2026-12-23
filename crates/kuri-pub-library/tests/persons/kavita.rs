@@ -381,6 +381,9 @@ fn answer(
             { "value": 8, "title": "Teen" },
             { "value": 2, "title": "Early Childhood" },
             { "value": 14, "title": "X18+" },
+            // Neither is one that this version lists.
+            { "value": -1, "title": "Not Applicable" },
+            { "value": 15, "title": "Newer" },
         ])),
         ("POST", "/api/Library/create") if who == "admin" => {
             let name = json["name"].as_str().unwrap_or("").to_owned();
