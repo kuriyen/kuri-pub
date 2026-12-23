@@ -267,6 +267,9 @@ impl Keeper {
     pub async fn prepare(&self) -> Result<(), String> {
         let mut wrong = 0;
         for Kept { it, .. } in self.services.values() {
+            if rustix::process::geteuid().is_root() && it.service.user.is_none() {
+                it.say("no user is named for it, so it runs as root".into());
+            }
             let made = it.make_folder().map_err(|e| storage(&it.at, &e).detail);
             let made = made.and_then(|()| it.make_folders());
             let tried = match made {

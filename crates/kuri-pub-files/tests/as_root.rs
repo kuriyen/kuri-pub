@@ -78,6 +78,7 @@ async fn each_service_runs_as_its_user_and_in_that_users_groups() {
     let (well, _, said) = command_of(&home.program, &["prepare", config]);
     let can = "it can read and change family; not open roots";
     assert!(well && said.contains(can), "{said}");
+    assert!(!said.contains("runs as root"), "{said}");
     for (dir, uid, mode) in [
         ("state", 0, 0o711),
         ("state/own", 0, 0o700),
@@ -221,6 +222,12 @@ async fn root_runs_nothing_that_others_can_change() {
     for args in first {
         let (well, said) = does(args);
         assert!(well, "{args:?}: {said}");
+        // Nothing else says that a service without a user is root's too.
+        let roots = ["depot", "drive"].map(|service| {
+            let warned = format!("{service}: no user is named for it, so it runs as root");
+            said.contains(&warned)
+        });
+        assert_eq!(roots, [args[0] == "prepare"; 2], "{args:?}: {said}");
     }
 
     // One that runs takes none from where others can put another one, nor when
