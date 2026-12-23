@@ -7,13 +7,15 @@
 //! made here, held open while it is looked at.
 //!
 //! What this program keeps for itself is the other way round: nobody else may
-//! have had a hand in it ([`only_ours`]).
+//! have had a hand in it ([`only_ours`]). Nor in what root runs, and goes by
+//! ([`only_roots`]).
 
 use std::fs::File;
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, fchown};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{CWD, Dir, Mode, OFlags, fstat, mkdirat, openat};
 use rustix::io::Errno;
@@ -30,8 +32,15 @@ pub(crate) fn make(at: &Path, mode: u32, user: Option<&User>) -> io::Result<()> 
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let dir = openat(CWD, within, flags, Mode::empty())?;
     let name = Path::new(name);
-    if user.is_some() && !name_is_there(&dir, name)? {
-        leads_there(within)?;
+    if user.is_some()
+        && !name_is_there(&dir, name)?
+        && let Some(open) = others_can_turn(within)?
+    {
+        let why = format!(
+            "others can change {}, and so where this leads: make the folder yourself, for the service's user",
+            open.display()
+        );
+        return Err(io::Error::other(why));
     }
     match mkdirat(&dir, name, Mode::from_raw_mode(mode)) {
         Ok(()) => {}
@@ -116,30 +125,83 @@ pub(crate) fn only_ours(dir: &Path, mode: u32) -> io::Result<()> {
     Err(io::Error::other(why))
 }
 
-/// Refuses a way to `dir` that others can turn elsewhere: a folder would be
-/// made, and given away, in one that nobody meant.
-fn leads_there(dir: &Path) -> io::Result<()> {
+/// Refuses the file `at` if root runs this program and others could change what
+/// the file says, or have another one in its place. Root would do then what
+/// they like. Any other user can do no more than that user could anyway.
+pub(crate) fn only_roots(at: &Path) -> Result<(), String> {
+    if !geteuid().is_root() {
+        return Ok(());
+    }
+    match others_can_change(at) {
+        Ok(None) => Ok(()),
+        Ok(Some(open)) => Err(format!(
+            "root goes by {}, and others can change {}: let only root write there, or put it \
+             where that is so",
+            at.display(),
+            open.display()
+        )),
+        Err(e) => Err(format!("{}: {e}", at.display())),
+    }
+}
+
+/// The file `at`, or the folder on the way to it, that others can change.
+fn others_can_change(at: &Path) -> io::Result<Option<PathBuf>> {
+    let is = at.metadata()?;
+    if !trusted()?(is.uid()) || is_writable(&is) {
+        return Ok(Some(at.to_owned()));
+    }
+    others_can_turn(at)
+}
+
+/// Whether others than its owner may write to it. Whoever is of root's group
+/// is let do so.
+fn is_writable(is: &Metadata) -> bool {
+    is.mode() & 0o002 != 0 || is.mode() & 0o020 != 0 && is.gid() != 0
+}
+
+/// The folder on the way to `at` that others can change, if there is one: they
+/// could have the way lead elsewhere.
+fn others_can_turn(at: &Path) -> io::Result<Option<PathBuf>> {
     let ours = trusted()?;
-    // As it is written, and as its links lead.
-    for way in [dir.to_owned(), dir.canonicalize()?] {
+    for way in ways(at)? {
         for step in way.ancestors() {
             let Some(above) = step.parent() else {
                 continue;
             };
             let (is, step) = (above.metadata()?, step.symlink_metadata()?);
-            let writable = is.mode() & 0o002 != 0 || is.mode() & 0o020 != 0 && is.gid() != 0;
             // In a folder like /tmp each can move only what is their own.
             let kept = is.mode() & 0o1000 != 0 && ours(step.uid());
-            if !ours(is.uid()) || writable && !kept {
-                let why = format!(
-                    "others can change {}, and so where this leads: make the folder yourself, for the service's user",
-                    above.display()
-                );
-                return Err(io::Error::other(why));
+            if !ours(is.uid()) || is_writable(&is) && !kept {
+                return Ok(Some(above.to_owned()));
             }
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// The way to `at` as it is written, and as it goes on from each link on it.
+fn ways(at: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut ways = Vec::new();
+    let mut next = Some(at.to_owned());
+    while let Some(way) = next.take() {
+        // As many as the kernel follows.
+        if ways.len() > 40 {
+            return Err(Errno::LOOP.into());
+        }
+        // The first one on it: those after it are where that one leads.
+        for step in way.ancestors() {
+            if step.symlink_metadata()?.is_symlink() {
+                let mut to = step.parent().unwrap_or(step).join(step.read_link()?);
+                let rest = way.strip_prefix(step).expect("a step of the way");
+                if rest != Path::new("") {
+                    to.push(rest);
+                }
+                next = Some(to);
+            }
+        }
+        ways.push(way);
+    }
+    Ok(ways)
 }
 
 #[cfg(test)]
@@ -227,6 +289,32 @@ mod tests {
     }
 
     #[test]
+    fn what_root_goes_by_is_nobody_elses_to_change() {
+        let home = tempdir().unwrap();
+        let dir = home.path().join("pub");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("files.toml");
+        fs::write(&file, "").unwrap();
+        let is = |of: &Path, mode: u32| {
+            fs::set_permissions(of, Permissions::from_mode(mode)).unwrap();
+            others_can_change(&file).unwrap()
+        };
+        assert_eq!(is(&dir, 0o755), None);
+        assert_eq!(is(&file, 0o644), None);
+        assert_eq!(is(&file, 0o646), Some(file.clone()));
+        assert_eq!(is(&file, 0o600), None);
+        assert_eq!(is(&dir, 0o757), Some(dir.clone()));
+        assert_eq!(is(&dir, 0o755), None);
+        assert_eq!(is(home.path(), 0o707), Some(home.path().to_owned()));
+        assert_eq!(is(home.path(), 0o700), None);
+        if !geteuid().is_root() {
+            // Whoever is not root is not asked.
+            assert_eq!(is(&dir, 0o757), Some(dir.clone()));
+            assert_eq!(only_roots(&file), Ok(()));
+        }
+    }
+
+    #[test]
     fn only_what_was_just_made_is_given() {
         let home = tempdir().unwrap();
         let (at, name) = (home.path().join("store"), Path::new("store"));
@@ -290,6 +378,20 @@ mod tests {
         fs::set_permissions(&closed, Permissions::from_mode(0o775)).unwrap();
         let said = make(&closed.join("pub/share"), 0o755, user).unwrap_err();
         assert!(said.to_string().starts_with("others can change"), "{said}");
+
+        // By a link in what others can change, though all else is closed.
+        let last = home.path().join("last");
+        let (first, middle) = (home.path().join("first"), open.join("middle"));
+        fs::create_dir(&last).unwrap();
+        fs::set_permissions(&last, Permissions::from_mode(0o755)).unwrap();
+        symlink(&last, &middle).unwrap();
+        symlink("open/middle", &first).unwrap();
+        let said = make(&first.join("store"), 0o700, user).unwrap_err();
+        assert!(said.to_string().starts_with(&which), "{said}");
+        // Links that lead in a circle lead nowhere.
+        let circle = home.path().join("circle");
+        symlink("circle", &circle).unwrap();
+        assert!(ways(&circle).is_err());
 
         // In one where each moves only their own, the way cannot be turned.
         fs::set_permissions(&open, Permissions::from_mode(0o1777)).unwrap();

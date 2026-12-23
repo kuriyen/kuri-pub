@@ -14,6 +14,7 @@ mod home;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 use home::*;
@@ -175,4 +176,66 @@ async fn each_service_runs_as_its_user_and_in_that_users_groups() {
         ask(&files, SERVICES, &Value::Null).await.unwrap()
     };
     assert!(all.iter().all(|s| s.paired && s.up), "{all:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs root, and a machine to itself"]
+async fn root_runs_nothing_that_others_can_change() {
+    let home = Home::with("[drive]\nroots = ['{at}/home']\n").await;
+    let set = |at: &Path, owner: u32, mode: u32| {
+        chown(at, Some(owner), Some(owner)).unwrap();
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(home.dir.path(), 0, 0o755);
+    fs::create_dir_all(home.at("home")).unwrap();
+    let (config, newer) = (home.config(), home.at("newer/kuri-pub-files"));
+    fs::create_dir(home.at("newer")).unwrap();
+    fs::copy(PROGRAM, &newer).unwrap();
+    let config_is = config.to_str().unwrap();
+    let does = |args: &[&str]| {
+        let (well, _, said) = command_of(&home.program, args);
+        (well, said)
+    };
+    let first = [
+        &["prepare", config_is][..],
+        &["unit", config_is],
+        &["script", config_is],
+    ];
+    let folder = home.program.parent().unwrap().to_owned();
+    for (at, mode) in [(&folder, 0o755), (&home.program, 0o755), (&config, 0o644)] {
+        // Another user's, and one that a group which is not root's may change.
+        for (owner, now) in [(7102, mode), (7102, mode | 0o020), (0, mode | 0o002)] {
+            set(at, owner, now);
+            for args in first.iter().copied().chain([&[config_is][..]]) {
+                let (well, said) = does(args);
+                let which = format!("others can change {}: let only root", at.display());
+                assert!(!well && said.contains(&which), "{args:?}: {said}");
+            }
+            assert!(!home.at("state/own").exists());
+            // What only looks goes on.
+            let (well, said) = does(&["check", config_is]);
+            assert!(well, "{said}");
+        }
+        set(at, 0, mode);
+    }
+    for args in first {
+        let (well, said) = does(args);
+        assert!(well, "{args:?}: {said}");
+    }
+
+    // One that runs takes none from where others can put another one, nor when
+    // it could not start again itself.
+    fs::write(home.at("state/own/gateway.ticket"), home.ticket()).unwrap();
+    let program = home.run();
+    program.says("registered with the gateway");
+    let update = ["update", config_is, newer.to_str().unwrap(), "60"];
+    for at in [newer.parent().unwrap(), &folder] {
+        set(at, 7102, 0o755);
+        let (well, said) = does(&update);
+        let which = format!("others can change {}: let only root", at.display());
+        assert!(!well && said.contains(&which), "{said}");
+        let (well, said) = does(&["status", config_is]);
+        assert!(well, "{said}");
+        set(at, 0, 0o755);
+    }
 }

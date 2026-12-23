@@ -76,7 +76,9 @@ user = "pub-drive"
 - `max_file_gib` is the largest file the drive takes, 64 if it is not said.
 - Each `user` is made beforehand, with what the machine has for that. On a NAS that is its settings: it may put back what was written in `/etc/passwd` by hand. Where the program runs as root, name one for each service: one without a `user` is root's as well.
 - Every path is written whole, from `/`. A key the file does not know is refused.
-- Put the file in a folder of its own, with the program: `/opt/kuri-pub-files`, say. Only root may be able to write there: at every boot root runs what is in it.
+- Put the file in a folder of its own, with the program: `/opt/kuri-pub-files`, say. Only root may be able to write there, and to the folders above it: at every boot root runs what is in it. A folder on a NAS's data disk often is a group's to change, and the drive's user may be in that group.
+  - Where root runs the program, it sees to this itself. `prepare`, `unit`, `script`, `update` and the program as it starts refuse a program or a configuration that others can change, and name the file or the folder. As in `/tmp`, a folder above them may be everyone's if each can move only what is their own there.
+  - It goes by whose a file is and by its mode. Whoever is let in by a NAS's own lists of rights, or is in root's group, it does not see.
 - The program reads the file as it starts, so start it again after a change.
 
 **What the drive keeps out is not written**, since whoever writes the file would have to know it. The program tells the drive to keep out the state, with every service's folder in it, the depot's store, the share, and the folders that this file and the program itself are in. Whoever could change a file there could pass for a service, or have the program run what they like. They may be in a root: no place may meet them, and no owner is shown them. A root inside one of them is refused, since no place could ever be made in it. While one of them is not there, as when its disk is not mounted, every place of the drive's is closed (drive.md, "How folders are told apart").
@@ -144,7 +146,7 @@ A NAS may put its system's folders back as they were when it is updated. Keep th
 kuri-pub-files update files.toml /opt/kuri-pub-files/newer
 ```
 
-This puts the program at `/opt/kuri-pub-files/newer` in the place of the one that runs, keeps that one, and goes back to it by itself if the newer one does not come up. The program that runs sees to all of it, so it does not matter if whoever asked is cut off. It runs the newer one as its own user, mostly root. So put that where only root can write, and not in `/tmp`.
+This puts the program at `/opt/kuri-pub-files/newer` in the place of the one that runs, keeps that one, and goes back to it by itself if the newer one does not come up. The program that runs sees to all of it, so it does not matter if whoever asked is cut off. It runs the newer one as its own user, mostly root. So put that where only root can write: from anywhere else root's program does not take it.
 
 1. The newer one is copied beside the one that runs, and has to read the configuration. If it cannot, that is all: nothing was stopped.
 2. The one that runs ends its services, and starts the newer one in its place.

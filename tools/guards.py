@@ -19,9 +19,11 @@ Failed appends are injected in the index's own unit tests. Nor the arm in
 `Share::place` that sends only `no_hard_links` errors to the rename: no
 filesystem a test can make refuses hard links. `no_hard_links` is tested.
 Nor that `kuri-pub-files` starts a service as another user or gives one a
-folder, which only root can do, or that it asks each folder whether it is
-another machine's, for which there would have to be one. How it reads the
-answer is tested, and so is which folder it would give.
+folder, which only root can do, that it refuses to run as root what others can
+change, or that it asks each folder whether it is another machine's, for which
+there would have to be one. How it reads the answer is tested, and so is which
+folder it would give, and which it would refuse. What root does has tests that
+only root can run (`crates/kuri-pub-files/tests/as_root.rs`).
 """
 import os, signal, subprocess, sys, pathlib
 
@@ -519,8 +521,8 @@ M = [
  ("folder: no link is given", "folder.rs", "OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC", "OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC", 9),
  ("folder: nobody else's is given", "folder.rs", "if fstat(&made)?.st_uid != own {", "if false {", 9),
  ("folder: only an empty one is given", "folder.rs", "if !matches!(entry?.file_name().to_bytes(), b\".\" | b\"..\") {", "if entry.is_err() {", 9),
- ("folder: others cannot turn the way", "folder.rs", "        leads_there(within)?;\n", "", 9),
- ("folder: nor behind a link", "folder.rs", "for way in [dir.to_owned(), dir.canonicalize()?] {", "for way in [dir.to_owned()] {", 9),
+ ("folder: others cannot turn the way", "folder.rs", "&& let Some(open) = others_can_turn(within)?", "&& let Some(open) = None::<std::path::PathBuf>", 9),
+ ("folder: nor behind a link", "folder.rs", "                next = Some(to);\n", "                let _ = to;\n", 9),
  ("folder: a group can turn it too", "folder.rs", "is.mode() & 0o002 != 0 || is.mode() & 0o020 != 0 && is.gid() != 0", "is.mode() & 0o002 != 0", 9),
  ("files: the store is the depot's alone", "keeper.rs", "[(store, 0o700)]", "[(store, 0o755)]", 9),
  ("files: a service's folder is made with care", "keeper.rs", "        folder::make(&self.at, 0o700, self.service.user.as_ref())\n", "        folder::make(&self.at, 0o700, None)\n", 9),
@@ -791,6 +793,8 @@ M = [
  ("boot: stopped, it stays away", "boot.rs", "    rm -f \"$turn\"\n", "", 9),
  ("folder: a service's link is not followed", "folder.rs", "OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK", "OFlags::RDONLY | OFlags::NONBLOCK", 9),
  ("folder: a service's pipe is no file", "folder.rs", "        return Err(io::Error::other(\"it is not a file\"));\n", "", 9),
+ ("folder: what root goes by is its own", "folder.rs", "if !trusted()?(is.uid()) || is_writable(&is) {\n        return Ok(Some(at.to_owned()));", "if false {\n        return Ok(Some(at.to_owned()));", 9),
+ ("folder: and so is the way to it", "folder.rs", "        return Ok(Some(at.to_owned()));\n    }\n    others_can_turn(at)", "        return Ok(Some(at.to_owned()));\n    }\n    Ok(None)", 9),
  ("drive look: what is kept out is not named", "look.rs", "            if around.hides(&found) {\n                continue;\n            }\n", "", 10),
  ("drive look: all that is wrong is said", "look.rs", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong.push(why);\n", "        if let Err(why) = around.keep(path, why) {\n            seen.wrong = vec![why];\n", 10),
  ("drive look: a root of no use", "look.rs", "        if !may[SHUT].is_empty() {\n", "        if false {\n", 10),

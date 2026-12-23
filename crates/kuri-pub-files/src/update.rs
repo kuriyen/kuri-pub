@@ -29,6 +29,7 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::signal::unix::Signal;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::folder;
 use crate::keeper::next_line;
 use crate::local::{Answer, Now, Paths, say, standing};
 
@@ -84,6 +85,9 @@ fn beside(program: &Path, ending: &str) -> PathBuf {
 /// Copies the program at `from` beside the one at `paths`, and has it read
 /// the configuration. Nothing is answered if it is the same program.
 pub async fn make_ready(paths: &Paths, from: &Path) -> Result<Option<PathBuf>, String> {
+    // Neither would start again, and this one still runs.
+    paths.are_roots_alone()?;
+    folder::only_roots(from)?;
     let (program, from) = (paths.program.clone(), from.to_owned());
     let copied = tokio::task::spawn_blocking(move || {
         let said = |e: io::Error| format!("{}: {e}", from.display());

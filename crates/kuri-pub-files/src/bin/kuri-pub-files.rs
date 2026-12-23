@@ -110,7 +110,7 @@ mod linux {
             [config] => stay(config, false),
             [ON_TRIAL, config] => stay(config, true),
             ["prepare", config] => {
-                let keeper = Keeper::open(read(config)?.0)?;
+                let keeper = Keeper::open(read_safe(config)?.0)?;
                 wait_for(async move { keeper.prepare().await })
             }
             ["publish", config, ref release @ ..] => {
@@ -119,11 +119,11 @@ mod linux {
                 wait_for(async move { keeper.publish(release).await })
             }
             ["unit", config] => {
-                print!("{}", boot::unit(&read(config)?.1)?);
+                print!("{}", boot::unit(&read_safe(config)?.1)?);
                 Ok(())
             }
             ["script", config] => {
-                print!("{}", boot::script(&read(config)?.1)?);
+                print!("{}", boot::script(&read_safe(config)?.1)?);
                 Ok(())
             }
             ["check", config] => {
@@ -170,6 +170,13 @@ mod linux {
         Ok((config, paths))
     }
 
+    /// The same, for what has root run this program, now or at every boot.
+    fn read_safe(config: &str) -> Result<(Config, Paths), String> {
+        let (config, paths) = read(config)?;
+        paths.are_roots_alone()?;
+        Ok((config, paths))
+    }
+
     fn release_of(args: &[&str]) -> Result<Release, String> {
         let &[kind, name, version, tree, out, channel] = args else {
             return Err(USAGE.into());
@@ -189,7 +196,7 @@ mod linux {
     /// Keeps the services until this program is told to end. If it ended for
     /// a newer one, it begins again, as whichever has its name now.
     fn stay(config: &str, on_trial: bool) -> Result<(), String> {
-        let (config, paths) = read(config)?;
+        let (config, paths) = read_safe(config)?;
         let program = paths.program.clone();
         let keeper = Arc::new(Keeper::open(config)?);
         match wait_for(keep(paths, keeper.clone(), on_trial))? {

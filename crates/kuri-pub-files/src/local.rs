@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::child::GATEWAY;
+use crate::folder;
 use crate::keeper::{Keeper, Stands};
 use crate::update::{self, Update};
 
@@ -120,6 +121,15 @@ pub struct Paths {
     pub program: PathBuf,
     /// Its configuration.
     pub config: PathBuf,
+}
+
+impl Paths {
+    /// Refuses a program or a configuration that others can change, if it is
+    /// root who runs the one and goes by the other.
+    pub fn are_roots_alone(&self) -> Result<(), String> {
+        folder::only_roots(&self.program)?;
+        folder::only_roots(&self.config)
+    }
 }
 
 /// The task that listens. It ends with this, and the socket goes.
