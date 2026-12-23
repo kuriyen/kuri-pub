@@ -228,20 +228,12 @@ impl Catalog {
     }
 
     /// What the client setup calls others with may use: the household's log,
-    /// `forget` at every service, whatever else names setup, and the program
-    /// that runs services where the files are, in a home that has one. It is
-    /// the same whichever services the home runs, so setup need not pair again
-    /// for each it adds.
+    /// whatever names setup at the services a home can run, `forget` at each
+    /// among it, and the program that runs services where the files are, in a
+    /// home that has one. It is the same whichever services the home runs, so
+    /// setup need not pair again for each it adds.
     pub fn for_setup(&self) -> Scope {
         let mut services = self.services.clone();
-        for served in services.values_mut() {
-            let forgets: Vec<Served> = served
-                .iter()
-                .filter(|s| Method::of(s.methods, Catalog::forget(&s.app)).is_none())
-                .map(|s| self::served(&s.app, FORGETS))
-                .collect();
-            served.extend(forgets);
-        }
         services.insert(log::APP.to_owned(), vec![served(log::APP, log::METHODS)]);
         if !self.there.is_empty() {
             let program = vec![served(files::APP, access::FILES)];
@@ -250,13 +242,6 @@ impl Catalog {
         grants::service(access::SETUP, &services)
     }
 }
-
-/// [`FORGET`], for the services whose tables do not have it yet.
-const FORGETS: &[Method] = &[Method {
-    name: FORGET,
-    kind: MethodKind::Service,
-    services: &[access::SETUP],
-}];
 
 /// These services, whatever they are.
 impl From<Services> for Catalog {
@@ -500,8 +485,8 @@ mod tests {
         }
     }
 
-    /// Setup writes the household and has services forget, and reads or
-    /// changes nothing of what they hold.
+    /// Setup writes the household, has services forget, and sees to the
+    /// library's folders. It reads or changes nothing of what they hold.
     #[test]
     fn setup_calls_what_names_it_and_no_more() {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
@@ -530,6 +515,17 @@ mod tests {
         rules.sort_unstable();
         let scope = with_files.for_setup();
         assert_eq!(scope.rules().collect::<Vec<_>>(), rules);
+    }
+
+    /// One that could not be asked would hold up every change that takes it
+    /// from someone, for ever.
+    #[test]
+    fn every_service_can_be_asked_to_forget() {
+        let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
+        let scope = catalog.for_setup();
+        for app in catalog.names().flat_map(|name| catalog.apps(name)) {
+            assert!(scope.allows(&app, Catalog::forget(&app)), "{app}");
+        }
     }
 
     #[test]
