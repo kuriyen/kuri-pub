@@ -9,7 +9,7 @@
 use ciborium::Value;
 use serde::de::DeserializeOwned;
 
-use crate::{build, chat, drive, files, forget, library, methods, preview, setup, tinker, told};
+use crate::{build, drive, files, forget, library, methods, preview, setup, tinker, told};
 
 /// What some method is asked with. The table below says which, and a service
 /// reads no other type as arguments.
@@ -117,8 +117,6 @@ arguments! {
 
     build::BaseArgs: build::BASE, build::SOURCE;
     build::MakeArgs: build::MAKE;
-    chat::ChatArgs: chat::CHAT;
-    chat::UndoArgs: chat::UNDO;
 }
 
 /// One type of arguments.
@@ -136,13 +134,9 @@ mod tests {
     use super::*;
     use crate::access;
 
-    /// The methods no table of [`access`] has, since no device is given
-    /// them: a facade's own, and those no builder answers any more.
-    const NO_DEVICES: [(&str, &str); 3] = [
-        ("methods", methods::ON_BEHALF),
-        ("chat", chat::CHAT),
-        ("chat", chat::UNDO),
-    ];
+    /// The method no table of [`access`] has, since no device is given it:
+    /// a facade's own.
+    const NO_DEVICES: [(&str, &str); 1] = [("methods", methods::ON_BEHALF)];
 
     #[test]
     fn every_method_is_asked_with_one_type() {
@@ -183,7 +177,6 @@ mod tests {
             ("library", include_str!("library.rs")),
             ("drive", include_str!("drive.rs")),
             ("build", include_str!("build.rs")),
-            ("chat", include_str!("chat.rs")),
             ("preview", include_str!("preview.rs")),
             ("tinker", include_str!("tinker.rs")),
             ("files", include_str!("files.rs")),

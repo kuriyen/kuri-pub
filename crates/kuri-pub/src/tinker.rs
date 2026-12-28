@@ -12,7 +12,7 @@
 //! the phone that asked leaves the page to do so, and its connection ends.
 //!
 //! [`FOLLOW`] answers with a CBOR sequence (RFC 8742) of [`Item`]s, each a
-//! map of one key and at most [`MAX_ITEM`](crate::chat::MAX_ITEM) bytes
+//! map of one key and at most [`MAX_ITEM`](crate::stream::MAX_ITEM) bytes
 //! encoded, which [`Items`] cuts apart. A reader passes over an item whose
 //! key it does not know, and an event of a `kind` it does not know.
 
@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{self, ChatError};
+use crate::stream::{self, StreamError};
 
-pub use crate::chat::Items;
+pub use crate::stream::Items;
 
 /// The Kuri Link app the bridge serves.
 pub const APP: &str = "pub-tinker";
@@ -239,17 +239,17 @@ pub enum Item {
 
 impl Item {
     /// The item's bytes.
-    pub fn encode(&self) -> Result<Vec<u8>, ChatError> {
+    pub fn encode(&self) -> Result<Vec<u8>, StreamError> {
         let value = |v: Result<Value, _>| v.map_err(|e: ciborium::value::Error| bad(e.to_string()));
         match self {
-            Item::Welcome(w) => chat::item(&[("welcome", value(Value::serialized(w))?)]),
-            Item::Event(e) => chat::item(&[("event", value(Value::serialized(e))?)]),
-            Item::Still => chat::item(&[("still", Value::Bool(true))]),
+            Item::Welcome(w) => stream::item(&[("welcome", value(Value::serialized(w))?)]),
+            Item::Event(e) => stream::item(&[("event", value(Value::serialized(e))?)]),
+            Item::Still => stream::item(&[("still", Value::Bool(true))]),
         }
     }
 
     /// Reads an item; `None` for one whose key this reader does not know.
-    pub fn read(value: &Value) -> Result<Option<Item>, ChatError> {
+    pub fn read(value: &Value) -> Result<Option<Item>, StreamError> {
         let Value::Map(entries) = value else {
             return Err(bad("an item that is not a map"));
         };
@@ -266,8 +266,8 @@ impl Item {
     }
 }
 
-fn bad(why: impl Into<String>) -> ChatError {
-    ChatError(why.into())
+fn bad(why: impl Into<String>) -> StreamError {
+    StreamError(why.into())
 }
 
 #[cfg(test)]

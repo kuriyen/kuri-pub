@@ -10,17 +10,35 @@
 //!
 //! The events are a CBOR sequence (RFC 8742): items back to back, each a map
 //! of one key inside the manifest's subset, at most
-//! [`MAX_ITEM`](crate::chat::MAX_ITEM) bytes encoded. A reader passes over an
+//! [`MAX_ITEM`](crate::stream::MAX_ITEM) bytes encoded. A reader passes over an
 //! item whose key it does not know.
 
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{self, ChatError};
 use crate::digest::{Digest, ReportedDigest};
-use crate::names::Version;
+use crate::names::{Kind, Name, Version};
+use crate::stream::{self, StreamError};
 
-pub use crate::chat::{Items, app_for};
+pub use crate::stream::Items;
+
+/// What the name of every app a builder serves begins with ([`app_for`]).
+pub const APP: &str = "pub-build";
+
+/// The longest application name a Kuri Link gateway registers.
+pub const MAX_APP_NAME: usize = 200;
+
+/// The Kuri Link app through which a builder serves the app `kind/name`
+/// alone: `pub-build:KIND:NAME`. An agent is paired for this name, so the
+/// gateway lets it reach the builder of that app and of no other. Neither a
+/// kind nor a name holds `:`, so the name reads back one way.
+///
+/// `None` for an app whose name Kuri Link cannot register: one with
+/// whitespace, or longer than [`MAX_APP_NAME`] in all.
+pub fn app_for(kind: &Kind, name: &Name) -> Option<String> {
+    let app = format!("{APP}:{kind}:{name}");
+    (app.len() <= MAX_APP_NAME && !app.chars().any(char::is_whitespace)).then_some(app)
+}
 
 /// `call`: what a version was built from; [`BaseArgs`], [`BaseReply`].
 pub const BASE: &str = "base";
@@ -111,21 +129,21 @@ pub enum Event {
 
 impl Event {
     /// The item that carries it.
-    pub fn encode(&self) -> Result<Vec<u8>, ChatError> {
+    pub fn encode(&self) -> Result<Vec<u8>, StreamError> {
         match self {
-            Event::Step(step) => chat::item(&[("step", Value::Text(step.clone()))]),
+            Event::Step(step) => stream::item(&[("step", Value::Text(step.clone()))]),
             Event::Made(made) => {
-                let made = Value::serialized(made).map_err(|e| ChatError(e.to_string()))?;
-                chat::item(&[("made", made)])
+                let made = Value::serialized(made).map_err(|e| StreamError(e.to_string()))?;
+                stream::item(&[("made", made)])
             }
-            Event::Unchanged => chat::item(&[("unchanged", Value::Bool(true))]),
-            Event::Failed(why) => chat::item(&[("failed", Value::Text(why.clone()))]),
+            Event::Unchanged => stream::item(&[("unchanged", Value::Bool(true))]),
+            Event::Failed(why) => stream::item(&[("failed", Value::Text(why.clone()))]),
         }
     }
 
     /// Reads an event; `None` for one whose key this reader does not know.
-    pub fn read(value: &Value) -> Result<Option<Event>, ChatError> {
-        let bad = |why: String| Err(ChatError(why));
+    pub fn read(value: &Value) -> Result<Option<Event>, StreamError> {
+        let bad = |why: String| Err(StreamError(why));
         let Value::Map(entries) = value else {
             return bad("an event that is not a map".into());
         };
@@ -138,7 +156,7 @@ impl Event {
             ("unchanged", _) => Event::Unchanged,
             ("made", made) => Event::Made(
                 made.deserialized()
-                    .map_err(|e| ChatError(format!("made: {e}")))?,
+                    .map_err(|e| StreamError(format!("made: {e}")))?,
             ),
             ("step" | "failed", _) => return bad(format!("{key} is not text")),
             _ => return Ok(None),
@@ -167,6 +185,27 @@ pub fn failed(why: &str) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_app_has_its_own_builder_name_and_it_reads_one_way() {
+        let app = |k: &str, n: &str| app_for(&Kind::new(k).unwrap(), &Name::new(n).unwrap());
+        assert_eq!(
+            app("app", "kuri-pub").as_deref(),
+            Some("pub-build:app:kuri-pub")
+        );
+        // A qualified kind keeps its dot; `:` still splits it one way.
+        assert_eq!(
+            app("mod.bg3", "a.b").as_deref(),
+            Some("pub-build:mod.bg3:a.b")
+        );
+        // Kuri Link registers no name with whitespace, nor one over its limit.
+        assert_eq!(app("app", "two words"), None);
+        // A name alone stays under it; a long qualified kind can pass it.
+        let kind = format!("{}.{}", "k".repeat(64), "q".repeat(64));
+        let fits = "n".repeat(MAX_APP_NAME - "pub-build:".len() - kind.len() - 1);
+        assert_eq!(app(&kind, &fits).map(|a| a.len()), Some(MAX_APP_NAME));
+        assert_eq!(app(&kind, &format!("{fits}n")), None);
+    }
 
     #[test]
     fn events_read_back() {
