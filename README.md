@@ -12,8 +12,9 @@ kuri-pub is part of [Kuriyen](https://github.com/kuriyen).
 > `kuri-pub-depot`, a library and a binary, which also delivers versions into
 > a share (`--share DIR`). The crate `kuri-pub-facade` serves the same
 > contract from a host that keeps no files, by passing every request on to a
-> depot. The front end is a Flutter app in `app/`, built for the web first
-> ([its README](app/README.md)).
+> depot. The front end is the Kuri app, in
+> [a repository of its own](https://github.com/kuriyen/kuri-app); what a
+> client in another language needs from here is in [samples/](samples).
 
 ## Running a depot
 
@@ -242,10 +243,10 @@ so that a reload gets the version the link points at now. The page registers no 
 names its files without a digest (`main.dart.js` in every version), so a
 browser left to guess would mix an old file into a new version; with
 `no-cache` it asks each time, and an unchanged file costs a 304. The CSP
-header is the policy of
-`app/web/index.html`'s `<meta>`, with `connect-src` narrowed to the
-home's relay and Nexus's two hosts (the patch tab's API and covers;
-app/README.md, "Build"): a browser applies both, so the agent's changes
+header is the policy of the
+`<meta>` in the Kuri app's `app/web/index.html`, with `connect-src` narrowed to the
+home's relay and Nexus's two hosts (the patch tab's API and covers; the
+Kuri app's `app/README.md`, "Build"): a browser applies both, so the agent's changes
 to the `<meta>` can only narrow it further. With Caddy, for example, where
 `RELAY` is the relay's host name and `STYLE` the `sha256-` sources of the
 `<meta>`'s `style-src`, every one of them:
@@ -258,7 +259,7 @@ to the `<meta>` can only narrow it further. With Caddy, for example, where
 }
 page.example {
 	# Outside the version's files, so no version can change them: what app
-	# the page is, and what the follower serves now (app/README.md).
+	# the page is, and what the follower serves now (the Kuri app's app/README.md).
 	handle /.kuri/app.json {
 		header Content-Type application/json
 		respond `{"kind":"app","name":"kuri-pub","channel":"stable","setup":"https://setup.example"}`

@@ -51,13 +51,9 @@ mod tests {
     const OURS: &str = "build = \"bash app/build.sh\"\ntest = \"cd app && flutter test --no-pub\"\nout = \"app/build/web\"\n";
 
     #[test]
-    fn this_repositorys_recipe_reads() {
+    fn a_recipe_reads() {
         let r = Recipe::parse(OURS.as_bytes()).unwrap();
         assert_eq!(r.out, "app/build/web");
-        let mine = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../kuri-pub.build"));
-        if let Ok(mine) = mine {
-            Recipe::parse(&mine).unwrap();
-        }
     }
 
     #[test]

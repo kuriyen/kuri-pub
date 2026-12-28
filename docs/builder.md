@@ -139,7 +139,7 @@ test = "cd app && flutter test --no-pub"     # the acceptance test; exit 0 passe
 out = "app/build/web"                        # its files become the version's files
 ```
 
-This repository's own, for its page.
+That is the Kuri app's in short; its own, which also runs the tests of the packages it is made of, is at the root of [its repository](https://github.com/kuriyen/kuri-app).
 
 Commands run at the root of the tree, offline, each given to `bash -c`: the builder runs `build`, and `test` only if `build` succeeded, each on lines of its own, as `(build) && (test)`. `out` is a relative path inside the tree; every file under it becomes a manifest file at its path below `out`.
 

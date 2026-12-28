@@ -244,7 +244,7 @@ impl Previewer {
             "/.kuri/open.js" => return of_type(ok, type_of(&path), include_str!("page/open.js")),
             "/.kuri/open.css" => return of_type(ok, type_of(&path), include_str!("page/open.css")),
             // What app this is, and what is served, are for a page in use
-            // (app/README.md): without them a page offers no changes.
+            // (the Kuri app's app/README.md): without them a page offers no changes.
             _ if path.starts_with("/.kuri/") => {
                 return plain(StatusCode::NOT_FOUND, "nothing here\n");
             }

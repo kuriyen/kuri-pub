@@ -1,6 +1,1 @@
 /target
-**/web/pkg/
-
-# Build output of any Flutter app, whatever its folder is called.
-.dart_tool/
-build/
