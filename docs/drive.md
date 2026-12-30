@@ -30,9 +30,8 @@ folders.
 
 Know these too before you rely on it:
 
-- The page in this repository, `app/`, has no screen for the drive. Its
-  screens are in pub's app, which has a repository of its own. What is here
-  is the server and its contract, for a program to call.
+- Its screens are in the Kuri app, which has a repository of its own. What is
+  here is the server and its contract, for a program to call.
 - It is no backup. The trash is on the same disk as the files.
 - The trash is emptied by hand ([The trash](#the-trash)). Until then what
   was removed or replaced takes up its room.

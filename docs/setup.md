@@ -389,7 +389,8 @@ For a service:
   otherwise. So a person added in a hurry is kept from adult books, not
   given them.
 - **No agent is for a minor.** They have none of their own, talk with none in
-  chat, and no program acts for them. No owner can let them.
+  chat or share a calendar or a note with one, and no program acts for them.
+  No owner can let them.
 - `owner` is the **person's**: whether the owner made them one.
 - `role` is the **device's**, from its pairing (below). It never changes:
   what a device may use follows its role and its person.
@@ -404,8 +405,9 @@ Each service's manifest sorts its methods into four kinds:
 - **Read** methods show what the service holds to whoever was given it.
 - **Member** methods let whoever was given it use it: a reader's progress,
   a file put into a place they may change. All of chat's are member
-  methods, those that only read included: what people say to each other is
-  for their own app and its page, and never for a preview.
+  methods, and the calendars' and the notes', those that only read included:
+  what people say to each other, have on and note is for their own app and
+  its page, and never for a preview.
 - **Owner** methods change who sees what, add what can be seen, or show
   what only an owner may see:
   - the household, and everything setup shows of it: its persons, who is
@@ -442,7 +444,7 @@ A device is paired with a role, never with every app:
 | page | the app's web page, for its person | of the services the person was given | never | never |
 | preview | the preview page | read only, of the services the person was given | never | never |
 | service | a back end's client | the methods its manifest says it calls, each of them naming it | the same | the same |
-| agent | a program acting for one person: the assistant, or an agent of their own | chat's, if it is an agent of their own | never | never; only the agent methods of the apps it may change |
+| agent | a program acting for one person: the assistant, or an agent of their own | those of chat, calendars and notes, if it is an agent of their own | never | never; only the agent methods of the apps it may change |
 
 Setup itself is not a service anyone is given. Two of its methods are for
 anyone in the home, whatever they were given, and the rest are owner
@@ -678,7 +680,7 @@ that setup does not know is refused, with `bad_name`, and nothing is done.
 | `set_minor` | `{person, minor}` | says whether they are under age |
 | `set_owner` | `{person, owner}` | makes them an owner, or no longer one |
 | `set_display` | `{name, display?}` | says what a person or an agent is called; nothing, and their name is |
-| `add_agent` | `{person, agent}` | gives an adult an agent of their own, which talks in chat as itself |
+| `add_agent` | `{person, agent}` | gives an adult an agent of their own, which talks in chat, and has a calendar and notes, as itself |
 | `remove_agent` | `{agent}` | removes it, and unpairs its programs |
 | `add_service`, `remove_service` | `{service}` | the home runs a service, or stops running it; one that runs where the files are is started or stopped |
 | `give`, `take_back` | `{person, service}` | gives someone a service, or takes it back; one that owners alone use is not given |
@@ -779,7 +781,10 @@ for an owner who has lost every device.
 - **Every service**, on each of its apps, `forget {person, number}`, for
   the service `setup` alone. Chat's is `chat.forget`. Until a service has it, a
   change that takes it from someone waits for that service, though their
-  devices have lost it.
+  devices have lost it. Calendars and notes have none and are not asked:
+  kuri-dot asks the household each time who has them. Whoever is given one
+  back has theirs as it was, and a note they shared stays with whom they
+  shared it with.
 - **The file-side program**, in a home that has one, its three methods for the
   service `setup` alone. Setup's own pairing has them in no other home.
 - **The gateway** must let setup say what a device may use before it is
@@ -863,10 +868,18 @@ there, leaves chat off for everyone, or on for someone who was not given it.
 An owner may take it out of the home like any other service, and then it stays
 out until they add it again.
 
+**So do calendars and notes**, the services `calendar` and `note`, which a
+newer kuri-dot serves in the same way. Each is a service of its own, since
+kuri-dot asks the household for each by its name. If an owner adds one of
+kuri-dot's before setup has, the others are written first, chat too. In a home
+that begins to run them, its owners have them at once, on the devices they
+have, and everyone else once an owner gives them. An app that shows calendars
+learns from `calendar.people` who it is that looks, and needs no chat for it.
+
 The services page lists those the home can run, and those it runs:
 - the library;
 - the drive;
-- chat, which kuri-dot serves beside the household;
+- chat, calendars and notes, which kuri-dot serves beside the household;
 - the tools;
 - "Ask for a change" (the assistant and the builder).
 

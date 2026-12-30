@@ -1540,6 +1540,74 @@ async fn a_home_whose_kuri_dot_gains_chat_runs_it() {
     }
 }
 
+/// The same for calendars and notes, in a home that has had chat for long: a
+/// newer kuri-dot serves them, and an owner's phone that was paired before may
+/// use them at once. Someone else may once they were given one, and only that
+/// one. Nobody is asked to forget who loses it: kuri-dot looks for itself.
+#[tokio::test(start_paused = true)]
+async fn a_home_whose_kuri_dot_gains_calendars_and_notes_runs_them() {
+    let world = World::default();
+    world.lock().gateway.has_kuri_dot();
+    let home = Home::of(world, Vec::new(), 2).await;
+    home.make(setup::ADD_PERSON, json!({"person": "bo"})).await;
+    let phones = [
+        home.paired("ana", "app", 1).await,
+        home.paired("bo", "app", 2).await,
+    ];
+    let may = || {
+        let world = home.world.lock();
+        phones.each_ref().map(|key| {
+            let may = world.gateway.may_use(key);
+            ["calendar/calendar.add", "note/note.write"].map(|rule| may.contains(rule))
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(!home.service("calendar").await.added);
+    assert_eq!(may(), [[false; 2]; 2]);
+
+    home.world.lock().gateway.has_calendars_and_notes();
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    for service in ["calendar", "note"] {
+        assert!(home.service(service).await.added, "{service}");
+    }
+    assert_eq!(may(), [[true; 2], [false; 2]]);
+
+    let bos = json!({"person": "bo", "service": "calendar"});
+    home.make(setup::GIVE, bos.clone()).await;
+    assert_eq!(may(), [[true; 2], [true, false]]);
+    home.make(setup::TAKE_BACK, bos.clone()).await;
+    assert_eq!(may(), [[true; 2], [false; 2]]);
+    home.make(setup::GIVE, bos).await;
+    home.make(setup::REMOVE_PERSON, json!({"person": "bo"}))
+        .await;
+    assert_eq!(may(), [[true; 2], [false; 2]]);
+    assert_eq!(home.world.lock().forget, ["chat bo"]);
+
+    // Taken out of the home, one stays out, and the others stay.
+    home.make(setup::REMOVE_SERVICE, json!({"service": "note"}))
+        .await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!home.service("note").await.added);
+    assert_eq!(may()[0], [true, false]);
+}
+
+/// Whichever of kuri-dot's a home adds first, it runs all of them once that is
+/// done, and none is off until setup looks again.
+#[tokio::test(start_paused = true)]
+async fn adding_one_of_kuri_dots_leaves_none_of_them_off() {
+    for adds in ["chat", "calendar", "note", "drive"] {
+        let home = Home::new().await;
+        home.world.lock().gateway.has_calendars_and_notes();
+        home.make(setup::ADD_SERVICE, json!({"service": adds}))
+            .await;
+        let world = home.world.lock();
+        let runs = &world.dot.home(world.dot.newest()).services;
+        for service in ["chat", "calendar", "note", adds] {
+            assert!(runs.contains(service), "{service}, once {adds} is added");
+        }
+    }
+}
+
 /// An agent that is removed takes with it whatever is paired as it, or is
 /// about to be.
 #[tokio::test(start_paused = true)]
@@ -1877,7 +1945,7 @@ async fn an_owner_is_shown_the_household() {
         runs.map(|s| s.service.as_str()).collect::<Vec<_>>(),
         ["drive"]
     );
-    assert_eq!(household.services.len(), 7);
+    assert_eq!(household.services.len(), 9);
     assert_eq!(household.trouble, None);
 
     // Its key may be said in capitals, as the gateway takes it.

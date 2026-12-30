@@ -168,6 +168,15 @@ impl Gateway {
         }
     }
 
+    /// Has the same kuri-dot serve calendars and notes as well.
+    pub fn has_calendars_and_notes(&mut self) {
+        self.has_kuri_dot();
+        let key = self.apps["dot"].clone();
+        for app in ["calendar", "note"] {
+            self.apps.insert(app.to_owned(), key.clone());
+        }
+    }
+
     /// What is paired to serve apps.
     pub fn back_ends(&self) -> &BTreeSet<String> {
         &self.back_ends

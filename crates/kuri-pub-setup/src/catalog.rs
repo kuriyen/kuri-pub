@@ -35,10 +35,26 @@ pub const CHAT: &str = "chat";
 /// How chat is asked to `forget`.
 const FORGET_CHAT: &str = "chat.forget";
 
+/// Calendars, which kuri-dot serves as chat, and has for those who have the
+/// service of this name.
+pub const CALENDAR: &str = "calendar";
+/// Notes, in the same way.
+pub const NOTE: &str = "note";
+
+/// The services kuri-dot serves beside the household, in the order a home
+/// begins to run them.
+pub const DOTS: [&str; 3] = [CHAT, CALENDAR, NOTE];
+
+/// Of [`DOTS`], those that are asked to forget no one. Kuri-dot asks the
+/// household each time who has them, so whoever lost one is there for nobody
+/// from that moment, and has it as it was if it is given back.
+const FORGETS_NO_ONE: [&str; 2] = [CALENDAR, NOTE];
+
 /// Chat's methods, by kuri-dot's own rule: they are for a person, in the
 /// native app and on the app's page. So those that only read are a member's
 /// as well. A preview would have them otherwise, and that is code no one has
-/// checked, reading what people say to each other.
+/// checked, reading what people say to each other. It is the same of
+/// [`CALENDARS`] and [`NOTES`].
 const CHATS: &[Method] = &[
     member("chat.people"),
     member("chat.direct"),
@@ -48,6 +64,7 @@ const CHATS: &[Method] = &[
     member("chat.list"),
     member("chat.get"),
     member("chat.messages"),
+    member("chat.around"),
     member("chat.say"),
     member("chat.edit"),
     member("chat.recall"),
@@ -62,6 +79,44 @@ const CHATS: &[Method] = &[
         kind: MethodKind::Service,
         services: &[access::SETUP],
     },
+];
+
+/// The calendars' methods.
+const CALENDARS: &[Method] = &[
+    member("calendar.people"),
+    member("calendar.list"),
+    member("calendar.look"),
+    member("calendar.make"),
+    member("calendar.name"),
+    member("calendar.share"),
+    member("calendar.delete"),
+    member("calendar.between"),
+    member("calendar.busy"),
+    member("calendar.get"),
+    member("calendar.add"),
+    member("calendar.change"),
+    member("calendar.cancel"),
+    member("calendar.answer"),
+    member("calendar.follow"),
+];
+
+/// The notes' methods.
+const NOTES: &[Method] = &[
+    member("note.people"),
+    member("note.list"),
+    member("note.get"),
+    member("note.make"),
+    member("note.title"),
+    member("note.write"),
+    member("note.add"),
+    member("note.reword"),
+    member("note.tick"),
+    member("note.move"),
+    member("note.remove"),
+    member("note.share"),
+    member("note.unshare"),
+    member("note.delete"),
+    member("note.follow"),
 ];
 
 const fn member(name: &'static str) -> Method {
@@ -91,7 +146,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// pub's services, and chat. Those of "Ask for a change", which are the
+    /// pub's services, and kuri-dot's. Those of "Ask for a change", which are the
     /// builder, its previewer and the bridge to the assistant, are among them
     /// if there is an app the builder may change: `builder` names those as
     /// [`kuri_pub::build::app_for`] does.
@@ -102,6 +157,8 @@ impl Catalog {
             (LIBRARY.to_owned(), one(library::APP, access::LIBRARY)),
             (DRIVE.to_owned(), one(drive::APP, access::DRIVE)),
             (CHAT.to_owned(), one(CHAT, CHATS)),
+            (CALENDAR.to_owned(), one(CALENDAR, CALENDARS)),
+            (NOTE.to_owned(), one(NOTE, NOTES)),
         ]);
         let builds: Vec<Served> = builder
             .into_iter()
@@ -173,21 +230,29 @@ impl Catalog {
 
     /// The apps to ask, in turn, to forget someone whom `service` has to, each
     /// with the service whose it is. Of the services another's asks as well
-    /// ([`Catalog::asked_with`]), those the home runs. None for a service
-    /// this setup does not know.
-    pub fn in_turn(&self, service: &str, running: &BTreeSet<String>) -> Vec<(String, String)> {
+    /// ([`Catalog::asked_with`]), those the home runs. Empty for one that is
+    /// asked to forget no one, and `None` for one this setup does not know.
+    pub fn in_turn(
+        &self,
+        service: &str,
+        running: &BTreeSet<String>,
+    ) -> Option<Vec<(String, String)>> {
+        if !self.knows(service) {
+            return None;
+        }
         let in_turn = match service {
             PUB => IN_TURN.as_slice(),
             _ => &[service],
         };
-        in_turn
+        let asked = in_turn
             .iter()
+            .filter(|one| !FORGETS_NO_ONE.contains(*one))
             .filter(|one| **one == service || running.contains(**one))
             .flat_map(|one| {
                 let apps = self.apps(one).into_iter();
                 apps.map(|app| ((*one).to_owned(), app))
-            })
-            .collect()
+            });
+        Some(asked.collect())
     }
 
     /// The method by which `app` is asked to forget someone.
@@ -276,6 +341,9 @@ mod tests {
         ("FILES", "it starts the services, and is none an owner adds"),
     ];
 
+    /// What kuri-dot serves, with its table here.
+    const OF_DOTS: [(&str, &[Method]); 3] = [(CHAT, CHATS), (CALENDAR, CALENDARS), (NOTE, NOTES)];
+
     /// An app pub gains is given to no one until it is some service's here,
     /// and nothing else would say so: its own tests pair devices by hand. So
     /// the tables are taken from where they are written. A new one fails this
@@ -311,8 +379,10 @@ mod tests {
             .into_iter()
             .map(|(_, app, methods)| (app, methods))
             .collect();
-        // kuri-dot's, whose table is here.
-        assert_eq!(served.remove(CHAT), Some(CHATS));
+        // kuri-dot's, whose tables are here.
+        for (app, methods) in OF_DOTS {
+            assert_eq!(served.remove(app), Some(methods));
+        }
         assert_eq!(served, known);
     }
 
@@ -351,36 +421,49 @@ mod tests {
         assert!(!Catalog::new([]).knows(TINKER));
     }
 
-    /// What people say to each other is theirs to read in their own app and
-    /// on its page, and nowhere else, an owner's preview included.
+    /// What people say to each other, what they have on and what they note
+    /// is theirs to read in their own app and on its page, and nowhere else,
+    /// an owner's preview included. Each is given by its own name.
     #[test]
-    fn chat_is_for_a_persons_app_and_page() {
-        let serving = Catalog::new([]).serving(&running(&[CHAT]));
-        let given: BTreeSet<String> = [CHAT.to_owned()].into();
-        for owner in [false, true] {
-            for (role, talks) in [
+    fn what_kuri_dot_serves_is_for_a_persons_app_and_page() {
+        assert_eq!(OF_DOTS.map(|(app, _)| app), DOTS);
+        let serving = Catalog::new([]).serving(&running(&DOTS));
+        for ((app, methods), owner) in OF_DOTS.into_iter().flat_map(|d| [(d, false), (d, true)]) {
+            let who = Holder {
+                owner,
+                given: [app.to_owned()].into(),
+                ..Holder::default()
+            };
+            for (role, uses) in [
                 (Role::App, true),
                 (Role::Page, true),
                 (Role::Setup, false),
                 (Role::Preview, false),
                 (Role::Agent, false),
             ] {
-                let who = Holder {
-                    owner,
-                    given: given.clone(),
-                    ..Holder::default()
-                };
                 let scope = grants::device(role, Some(&who), &serving);
-                for method in CHATS {
-                    let talks = talks && method.kind == MethodKind::Member;
-                    let may = scope.allows(CHAT, method.name);
-                    assert_eq!(may, talks, "{role}, {}", method.name);
+                for method in methods {
+                    let uses = uses && method.kind == MethodKind::Member;
+                    let may = scope.allows(app, method.name);
+                    assert_eq!(may, uses, "{role}, {}", method.name);
                 }
+                for (other, methods) in OF_DOTS.into_iter().filter(|(o, _)| *o != app) {
+                    let may = methods.iter().any(|m| scope.allows(other, m.name));
+                    assert_eq!(may, uses && owner, "{role}, {other} with {app}");
+                }
+            }
+            // An agent of theirs is in each as itself.
+            let scope = grants::dot(Some(&who), &serving);
+            for method in methods {
+                let uses = method.kind == MethodKind::Member;
+                assert_eq!(scope.allows(app, method.name), uses, "{}", method.name);
             }
         }
         let without = Holder::default();
         let scope = grants::device(Role::Page, Some(&without), &serving);
-        assert!(!scope.allows(CHAT, "chat.people"), "it was not given");
+        for (app, methods) in OF_DOTS {
+            assert!(!scope.allows(app, methods[0].name), "{app} was not given");
+        }
     }
 
     /// Setup's own methods are an owner's from the first change on, and are
@@ -449,7 +532,7 @@ mod tests {
         let catalog = Catalog::new([]);
         assert_eq!(
             catalog.names().collect::<Vec<_>>(),
-            ["chat", "drive", "library", "pub"]
+            ["calendar", "chat", "drive", "library", "note", "pub"]
         );
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
         assert!(catalog.knows("builder") && catalog.knows("previewer"));
@@ -462,8 +545,9 @@ mod tests {
     fn pubs_programs_forget_in_turn() {
         let catalog = Catalog::new(["pub-build:app:a", "pub-build:mod:b"].map(str::to_owned));
         let asked = |service: &str, runs: &[&str]| -> Vec<String> {
-            let apps = catalog.in_turn(service, &running(runs)).into_iter();
-            apps.map(|(of, app)| format!("{of} {app}")).collect()
+            let apps = catalog.in_turn(service, &running(runs)).unwrap();
+            let named = apps.into_iter().map(|(of, app)| format!("{of} {app}"));
+            named.collect()
         };
         let builder = ["builder pub-build:app:a", "builder pub-build:mod:b"];
         let all = ["previewer", "pub", "drive", "builder"];
@@ -475,7 +559,6 @@ mod tests {
         assert_eq!(asked(PUB, &all[..2]), ["pub pub", "previewer pub-preview"]);
         assert_eq!(asked(access::BUILDER, &all), builder);
         assert_eq!(asked(DRIVE, &all), ["drive pub-drive"]);
-        assert!(asked("music", &["music"]).is_empty());
         let with_pub = [access::BUILDER, access::PREVIEWER];
         for service in catalog.names().filter(|s| !with_pub.contains(s)) {
             assert_eq!(Catalog::asked_with(service), None, "{service}");
@@ -523,9 +606,16 @@ mod tests {
     fn every_service_can_be_asked_to_forget() {
         let catalog = Catalog::new(["pub-build:app:page".to_owned()]);
         let scope = catalog.for_setup();
-        for app in catalog.names().flat_map(|name| catalog.apps(name)) {
-            assert!(scope.allows(&app, Catalog::forget(&app)), "{app}");
+        for name in catalog.names() {
+            let asked = catalog.in_turn(name, &running(&[])).unwrap();
+            let none = [CALENDAR, NOTE].contains(&name);
+            assert_eq!(asked.is_empty(), none, "{name}");
+            for (_, app) in asked {
+                assert!(scope.allows(&app, Catalog::forget(&app)), "{app}");
+            }
         }
+        // Nothing is taken as forgotten by one that is not known.
+        assert_eq!(catalog.in_turn("films", &running(&[])), None);
     }
 
     #[test]

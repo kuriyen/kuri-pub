@@ -38,7 +38,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::apart::Apart;
-use crate::catalog::{CHAT, Catalog, DRIVE, LIBRARY};
+use crate::catalog::{Catalog, DOTS, DRIVE, LIBRARY};
 use crate::files::Files;
 use crate::folders::Folders;
 use crate::forgets::Forget;
@@ -100,17 +100,21 @@ struct Forgot {
 
 /// Has `apps`, each with the service whose it is, forget the person one after
 /// another: none is asked before the one before it has answered. Begun again
-/// after a failure, it begins with the first, which answers again.
+/// after a failure, it begins with the first, which answers again. With no
+/// `apps` there is nothing to ask, and it is done. They are `None` for a
+/// service this setup does not know, which has not forgotten anyone.
 async fn forget_in_turn(
     services: Arc<impl Forgetful>,
     forget: Forget,
-    apps: Vec<(String, String)>,
+    apps: Option<Vec<(String, String)>>,
 ) -> Forgot {
-    let asked = apps.iter().map(|(service, _)| service.clone()).collect();
-    let mut answer = match apps.is_empty() {
-        true => Err(format!("this setup does not know {}", forget.service)),
-        false => Ok(()),
+    let mut answer = match apps {
+        None => Err(format!("this setup does not know {}", forget.service)),
+        Some(_) => Ok(()),
     };
+    let apps = apps.unwrap_or_default();
+    let services_of = apps.iter().map(|(service, _)| service.clone());
+    let asked = services_of.chain([forget.service.clone()]).collect();
     for (_, app) in &apps {
         answer = services.forget(app, &forget).await;
         if let Err(why) = &mut answer {
@@ -944,7 +948,7 @@ where
                 self.refuse_minor(person)?;
             }
             // Kuri-dot may have come since setup looked last.
-            Change::AddService { service } if service != CHAT => self.run_chat().await?,
+            Change::AddService { service } => self.run_dots(Some(service)).await?,
             // It would be nothing they can use. And someone who then stops
             // being an owner would still have it, by name, so it would never
             // be asked to forget them.
@@ -984,28 +988,34 @@ where
     }
 
     /// Writes what a log from before this setup may lack: that no program acts
-    /// for a minor, and that the home runs chat.
+    /// for a minor, and that the home runs what its kuri-dot serves.
     async fn mend(&mut self) -> Result<(), Fault> {
         for change in self.kept.home.without_minors_programs() {
             self.write(None, &change).await?;
         }
-        self.run_chat().await
+        self.run_dots(None).await
     }
 
-    /// Has the home run chat, if its kuri-dot does and the log never said
-    /// whether the home runs it. Without that, kuri-dot would have chat for no
-    /// one from the first other service on. A home that stopped running it
-    /// stays without.
-    async fn run_chat(&mut self) -> Result<(), Fault> {
+    /// Has the home run each of [`DOTS`] that its kuri-dot serves and the log
+    /// never said whether the home runs. Without that, kuri-dot would have
+    /// it for no one from the first other service on. A home that stopped
+    /// running one stays without. `but` is a service that is about to be added
+    /// as an owner asked, and not here.
+    async fn run_dots(&mut self, but: Option<&str>) -> Result<(), Fault> {
         let home = &self.kept.home;
-        if home.services.contains(CHAT) || home.removed_services.contains(CHAT) {
+        let said = |dot: &str| home.services.contains(dot) || home.removed_services.contains(dot);
+        let others = DOTS.into_iter().filter(|dot| Some(*dot) != but);
+        let unsaid: Vec<&str> = others.filter(|dot| !said(dot)).collect();
+        if unsaid.is_empty() {
             return Ok(());
         }
         let paired = BackEnds::of(&self.gateway).await;
         let paired = paired.map_err(|e| Fault::new(Code::Gateway, e.to_string()))?;
-        if paired.serve(CHAT) {
-            let service = CHAT.to_owned();
-            self.write(None, &Change::AddService { service }).await?;
+        for dot in unsaid {
+            if paired.serve(dot) {
+                let service = dot.to_owned();
+                self.write(None, &Change::AddService { service }).await?;
+            }
         }
         Ok(())
     }

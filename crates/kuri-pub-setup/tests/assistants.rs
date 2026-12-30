@@ -4,7 +4,7 @@
 //!
 //! Neither program is a dependency. `KURI_LINK_GATEWAY` names the first,
 //! 0.8.0 or later, and `KURI_DOT` the second, one that takes an agent's
-//! ticket and has `chat.forget`.
+//! ticket, has `chat.forget`, and serves calendars and notes.
 //!
 //! ```text
 //! KURI_LINK_GATEWAY=…/kuri-link-gateway KURI_DOT=…/kuri-dot \
@@ -400,6 +400,61 @@ async fn chat() {
     let get = json!({"conversation": group["id"]});
     let group = asks(ana, "chat.get", get).await;
     assert_eq!(group["members"], json!(["ana"]));
+    let household = ana.household().await;
+    assert_eq!(
+        (household.done, household.trouble),
+        (household.number, None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the programs named by KURI_LINK_GATEWAY and KURI_DOT"]
+async fn calendars_and_notes_are_for_those_who_were_given_them() {
+    within(calendars_and_notes()).await;
+}
+
+/// The home began to run both by itself, and neither needs chat.
+async fn calendars_and_notes() {
+    let home = Home::new().await;
+    let ana = &home.ana;
+    ana.make(setup::ADD_PERSON, json!({"person": "bo", "minor": false}))
+        .await;
+    let mut bo = Phone::new().await;
+    ana.pair(&mut bo, json!({"person": "bo", "role": "app"}))
+        .await;
+    let asks = async |device: &Phone, app: &str, method: &str, args: serde_json::Value| {
+        let client = device.app(app).await.unwrap();
+        let answer = client.call_typed::<_, serde_json::Value>(method, &args);
+        answer.await.unwrap_or_else(|e| panic!("{method}: {e}"))
+    };
+    for (app, people, list) in [
+        ("calendar", "calendar.people", "calendar.list"),
+        ("note", "note.people", "note.list"),
+    ] {
+        assert!(can(ana, app, people).await, "{app}: an owner has it");
+        assert!(!can(&bo, app, people).await, "{app}: bo was not given it");
+        let bos = json!({"person": "bo", "service": app});
+        ana.make(setup::GIVE, bos.clone()).await;
+        let named = asks(&bo, app, people, json!({})).await;
+        assert_eq!(named["me"]["dot"], json!("bo"), "{app}");
+        assert_eq!(named["people"][0]["dot"], json!("ana"), "{app}");
+        if app == "note" {
+            let what = json!({"type": "text", "text": "Milk"});
+            let note = json!({"id": "n1", "title": "To buy", "what": what});
+            asks(&bo, app, "note.make", note).await;
+        }
+        let before = asks(&bo, app, list, json!({})).await;
+
+        // It is done although no one was asked to forget them, and what they
+        // had is there again with it.
+        ana.make(setup::TAKE_BACK, bos.clone()).await;
+        assert!(!can(&bo, app, people).await, "{app}: it was taken back");
+        ana.make(setup::GIVE, bos).await;
+        assert_eq!(asks(&bo, app, list, json!({})).await, before, "{app}");
+        assert!(!can(&bo, "chat", "chat.people").await);
+    }
+    let notes = asks(&bo, "note", "note.list", json!({})).await;
+    assert_eq!(notes["notes"][0]["title"], json!("To buy"));
     let household = ana.household().await;
     assert_eq!(
         (household.done, household.trouble),
