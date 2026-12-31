@@ -56,6 +56,8 @@ pub(crate) struct People {
     forgotten: Arc<Mutex<BTreeMap<Person, u64>>>,
     /// How each person's requests hear of what changes for them.
     places: Arc<Mutex<BTreeMap<Person, Arc<Place>>>>,
+    /// How minors' requests hear that a series is given another age rating.
+    ratings: Arc<Place>,
     /// Held while a user is looked at, made, changed or forgotten.
     turn: Arc<tokio::sync::Mutex<()>>,
 }
@@ -136,13 +138,24 @@ pub(crate) struct Asked {
 /// may read stays what it was when it began.
 pub(crate) struct Reading {
     pub(crate) session: Arc<Session>,
+    /// Whether they are an adult.
+    pub(crate) adult: bool,
     place: Arc<Place>,
     changes: u64,
+    /// For a minor, how often ratings had changed when it began.
+    ratings: Option<(Arc<Place>, u64)>,
 }
 
 impl Reading {
     /// Whether what the user may read is about to change, or has.
     pub(crate) fn is_over(&self) -> bool {
+        let rated = |(place, changes): &(Arc<Place>, u64)| place.0.borrow().changes != *changes;
+        self.has_moved() || self.ratings.as_ref().is_some_and(rated)
+    }
+
+    /// Whether it is by a change of who they are to the library, or of the
+    /// rules.
+    pub(crate) fn has_moved(&self) -> bool {
         self.place.0.borrow().changes != self.changes
     }
 }
@@ -200,6 +213,7 @@ impl People {
             users: Arc::default(),
             forgotten: Arc::default(),
             places: Arc::default(),
+            ratings: Arc::default(),
             turn: Arc::default(),
         }
     }
@@ -226,6 +240,13 @@ impl People {
     pub(crate) fn rules_changed(&self) {
         let places = locked(&self.places);
         places.values().for_each(|place| place.changed());
+    }
+
+    /// Series are given another age rating until what this returns goes. What
+    /// a minor was about to be told is found again after that, since it may
+    /// be of one that they are not shown any more.
+    pub(crate) fn rating(&self) -> impl Drop + '_ {
+        self.ratings.changing()
     }
 
     /// Forgets what anyone was given while it named the library `name`, which
@@ -263,17 +284,29 @@ impl People {
     /// read is not what it should be now.
     pub(crate) async fn reading(&self, asked: &Asked) -> Result<Reading, Fault> {
         for _ in 0..TRIES {
+            // Waited for first: who they are is looked at after the last wait.
+            if !asked.place.0.borrow().adult {
+                let mut ratings = self.ratings.0.subscribe();
+                let still = ratings.wait_for(|ratings| !ratings.changing).await;
+                still.expect("the sender is in the people");
+            }
             // Counted before anything is looked at, so that nothing changes
             // unseen after it was.
             let mut now = asked.place.0.subscribe();
             let begun = now.wait_for(|now| !now.changing).await;
             let begun = *begun.expect("the sender is in the person's place");
             asked.still_there()?;
+            let ratings = *self.ratings.0.borrow();
+            if !begun.adult && ratings.changing {
+                continue;
+            }
             if let Some(session) = self.in_step(&asked.person, begun.adult) {
                 return Ok(Reading {
                     session,
+                    adult: begun.adult,
                     place: asked.place.clone(),
                     changes: begun.changes,
+                    ratings: (!begun.adult).then(|| (self.ratings.clone(), ratings.changes)),
                 });
             }
             // On a task of its own, so a caller that gives up does not leave a

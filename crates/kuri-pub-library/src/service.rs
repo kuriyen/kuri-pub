@@ -48,7 +48,7 @@ use crate::disk::Disk;
 use crate::home::FIRST_LOOK;
 use crate::kavita::{self, Kavita, Session};
 use crate::pdf::{self, Image};
-use crate::people::{self, People};
+use crate::people::{self, People, Reading};
 use crate::range::{self, Got, Want};
 use crate::state::Files;
 
@@ -68,7 +68,7 @@ pub struct Bridge {
     /// The books share, mounted read-only, if it is.
     pub(crate) disk: Option<Arc<Disk>>,
     /// Held while what an owner or setup said is done, one after another.
-    pub(crate) deciding: Mutex<()>,
+    pub(crate) deciding: Arc<Mutex<()>>,
     /// How long Kavita is left to look through a new library before it is
     /// asked to again.
     pub(crate) first_look: Duration,
@@ -100,7 +100,7 @@ impl Bridge {
             width,
             fetching: FetchLocks::default(),
             disk: None,
-            deciding: Mutex::default(),
+            deciding: Arc::default(),
             first_look: FIRST_LOOK,
             looking: Arc::default(),
         }
@@ -130,7 +130,10 @@ impl Bridge {
 
     /// What `run` finds, asked as the caller's Kavita user, who is made or
     /// changed first if need be. If what they may read changes before it is
-    /// done, whatever it found is dropped and it is run again.
+    /// done, whatever it found is dropped and it is run again. So it is if
+    /// there was a book among what a minor may read that only passes for rated
+    /// ([`Bridge::unrate_pending`]): looked for after it is run, since one that
+    /// was there then is there still.
     async fn answer<T, F>(
         &self,
         caller: &Caller,
@@ -139,11 +142,61 @@ impl Bridge {
     where
         F: Future<Output = Result<T, Fault>>,
     {
+        self.settled(caller, false, run).await
+    }
+
+    /// As [`Bridge::answer`], for what `run` writes in Kavita: a book that
+    /// only passes for rated is looked for before it is run as well, so that
+    /// nothing is written of one the caller is then not shown.
+    async fn written<T, F>(
+        &self,
+        caller: &Caller,
+        run: impl Fn(Arc<Session>) -> F,
+    ) -> Result<T, Fault>
+    where
+        F: Future<Output = Result<T, Fault>>,
+    {
+        self.settled(caller, true, run).await
+    }
+
+    /// Whether what `reading` finds may be of a series whose rating was
+    /// pending until now.
+    async fn had_pending(&self, reading: &Reading) -> Result<bool, Fault> {
+        if reading.adult {
+            return Ok(false);
+        }
+        match self.unrate_pending(&reading.session).await {
+            // It may have failed for that alone, and is asked anew.
+            Err(_) if reading.has_moved() => Ok(true),
+            pending => pending,
+        }
+    }
+
+    async fn settled<T, F>(
+        &self,
+        caller: &Caller,
+        writes: bool,
+        run: impl Fn(Arc<Session>) -> F,
+    ) -> Result<T, Fault>
+    where
+        F: Future<Output = Result<T, Fault>>,
+    {
         let asked = self.people.asked(caller)?;
         for _ in 0..people::TRIES {
             let reading = self.people.reading(&asked).await?;
+            if writes && self.had_pending(&reading).await? {
+                continue;
+            }
             let answer = run(reading.session.clone()).await;
-            if !reading.is_over() {
+            // A refusal may tell of a book as well: how many pages it has, or
+            // that its file is broken.
+            let tells = answer
+                .as_ref()
+                .err()
+                .is_none_or(|e| !matches!(e.code, Code::NotFound | Code::NoPerson));
+            let had_pending = tells && self.had_pending(&reading).await?;
+            // The last thing looked at, so that nothing changes after it.
+            if !reading.is_over() && !had_pending {
                 return answer;
             }
         }
@@ -189,8 +242,15 @@ impl Bridge {
             .into_iter()
             .flatten()
             .collect();
-            self.series_page(s, "Series/all-v2", statements, args.page, args.per_page)
-                .await
+            series_page(
+                &self.kavita,
+                s,
+                "Series/all-v2",
+                statements,
+                args.page,
+                args.per_page,
+            )
+            .await
         })
         .await
     }
@@ -200,8 +260,15 @@ impl Bridge {
         let args = &args;
         self.answer(caller, |s| async move {
             let s = &*s;
-            self.series_page(s, "want-to-read/v2", Vec::new(), args.page, args.per_page)
-                .await
+            series_page(
+                &self.kavita,
+                s,
+                "want-to-read/v2",
+                Vec::new(),
+                args.page,
+                args.per_page,
+            )
+            .await
         })
         .await
     }
@@ -211,7 +278,7 @@ impl Bridge {
     /// the bridge asks for the series as the caller first.
     pub async fn want(&self, caller: &Caller, args: WantArgs) -> Result<(), Fault> {
         let args = &args;
-        self.answer(caller, |s| async move {
+        self.written(caller, |s| async move {
             let s = &*s;
             self.shown(s, args.series).await?;
             let path = if args.want {
@@ -301,15 +368,15 @@ impl Bridge {
                 field: SERIES_NAME_FIELD,
                 value: query.to_owned(),
             }];
-            let found = self
-                .series_page(
-                    s,
-                    "Series/all-v2",
-                    statements,
-                    Some(1),
-                    Some(library::DEFAULT_PER_PAGE),
-                )
-                .await?;
+            let found = series_page(
+                &self.kavita,
+                s,
+                "Series/all-v2",
+                statements,
+                Some(1),
+                Some(library::DEFAULT_PER_PAGE),
+            )
+            .await?;
             Ok(found
                 .items
                 .into_iter()
@@ -414,52 +481,6 @@ impl Bridge {
         .await
     }
 
-    /// One page of a list of series from Kavita's filtered lists.
-    pub(crate) async fn series_page(
-        &self,
-        s: &Session,
-        path: &str,
-        statements: Vec<Statement>,
-        page: Option<u32>,
-        per_page: Option<u32>,
-    ) -> Result<SeriesPage, Fault> {
-        let (page, per_page) = paging(page, per_page);
-        let filter = Filter {
-            statements,
-            combination: 1,
-            limit_to: 0,
-            sort_options: SortOptions {
-                sort_field: 1,
-                is_ascending: true,
-            },
-        };
-        let query = [
-            ("PageNumber", page.to_string()),
-            ("PageSize", per_page.to_string()),
-        ];
-        let reply = self
-            .kavita
-            .post(s, path, &query, &filter)
-            .await
-            .map_err(fault)?;
-        let more = more_pages(&reply);
-        let found: Vec<KSeries> = reply
-            .json()
-            .await
-            .map_err(|e| storage(format!("a list of series: {}", e.without_url())))?;
-        let items = found
-            .into_iter()
-            .map(|s| Series {
-                id: s.id,
-                name: s.name,
-                library: s.library_id,
-                pages: count(s.pages),
-                format: format_of(s.format),
-            })
-            .collect();
-        Ok(SeriesPage { items, more })
-    }
-
     /// A series' volumes and chapters, as the caller may read them.
     pub async fn volumes(&self, caller: &Caller, args: VolumesArgs) -> Result<Vec<Volume>, Fault> {
         let args = &args;
@@ -515,7 +536,7 @@ impl Bridge {
     /// Records where the caller is in a chapter.
     pub async fn set_progress(&self, caller: &Caller, args: SetProgressArgs) -> Result<(), Fault> {
         let args = &args;
-        self.answer(caller, |s| async move {
+        self.written(caller, |s| async move {
             let s = &*s;
             let info = self.chapter_info(s, args.chapter).await?;
             // Kavita counts pages read, so the chapter's own count is a place
@@ -883,6 +904,48 @@ const AGE_RATING_FIELD: i32 = 4;
 const MATCHES: i32 = 7;
 /// Kavita's comparison "is one of these", which a comma parts.
 const ONE_OF: i32 = 5;
+
+/// One page of a list of series from Kavita's filtered lists.
+pub(crate) async fn series_page(
+    kavita: &Kavita,
+    s: &Session,
+    path: &str,
+    statements: Vec<Statement>,
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<SeriesPage, Fault> {
+    let (page, per_page) = paging(page, per_page);
+    let filter = Filter {
+        statements,
+        combination: 1,
+        limit_to: 0,
+        sort_options: SortOptions {
+            sort_field: 1,
+            is_ascending: true,
+        },
+    };
+    let query = [
+        ("PageNumber", page.to_string()),
+        ("PageSize", per_page.to_string()),
+    ];
+    let reply = kavita.post(s, path, &query, &filter).await.map_err(fault)?;
+    let more = more_pages(&reply);
+    let found: Vec<KSeries> = reply
+        .json()
+        .await
+        .map_err(|e| storage(format!("a list of series: {}", e.without_url())))?;
+    let items = found
+        .into_iter()
+        .map(|s| Series {
+            id: s.id,
+            name: s.name,
+            library: s.library_id,
+            pages: count(s.pages),
+            format: format_of(s.format),
+        })
+        .collect();
+    Ok(SeriesPage { items, more })
+}
 
 /// A request's page and page size, made sane.
 fn paging(page: Option<u32>, per_page: Option<u32>) -> (u32, u32) {
@@ -1290,12 +1353,16 @@ pub(crate) struct Statement {
 }
 
 impl Statement {
-    /// The series no one has rated.
-    pub(crate) fn unrated() -> Statement {
+    /// The series whose age rating is one of `ratings`.
+    pub(crate) fn rated(ratings: &[i32]) -> Statement {
         Statement {
             comparison: ONE_OF,
             field: AGE_RATING_FIELD,
-            value: kavita::UNRATED.map(|r| r.to_string()).join(","),
+            value: ratings
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 }
@@ -1374,6 +1441,7 @@ mod tests {
             claims: Value::Map(vec![
                 (text("person"), text("ana")),
                 (text("household"), Value::Bool(true)),
+                (text("minor"), Value::Bool(false)),
             ]),
         };
         for (changes, answer) in [(0, Ok(1)), (2, Ok(3)), (u32::MAX, Err(Code::Storage))] {

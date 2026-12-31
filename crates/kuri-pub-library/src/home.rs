@@ -5,6 +5,7 @@
 //! None of it is asked as a person. The bridge does it as the admin of
 //! Kavita it knows, and makes itself one first if Kavita has none.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use kuri_pub::access::{self, Method, MethodKind};
 use kuri_pub::forget::ForgetArgs;
 use kuri_pub::library::{
     AddLibraryArgs, AgeRating, Checked, LibraryFolders, LibraryRule, MAX_FOLDER, MAX_LIBRARY_NAME,
-    Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage, SetRulesArgs,
+    MAX_PER_PAGE, Need, Needed, Paging, RateArgs, Readers, Rules, SeriesPage, SetRulesArgs,
 };
 use kuri_pub::{Code, Fault};
 
@@ -22,7 +23,7 @@ use crate::admin::{NoAdmin, REFUSED, UNKNOWN};
 use crate::disk::{Skipped, is_plain};
 use crate::kavita::{self, Kavita, Session, Shelf};
 use crate::people::locked;
-use crate::service::{Bridge, Statement, failed, storage};
+use crate::service::{Bridge, Statement, failed, series_page, storage};
 
 /// How long [`Bridge::check`] waits for Kavita: whoever asks waits as well.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -206,28 +207,95 @@ impl Bridge {
     /// One page of the series no one has rated, whoever may read them.
     pub async fn unrated(&self, args: Paging) -> Result<SeriesPage, Fault> {
         let admin = self.people.admin.session().await?;
-        let of = vec![Statement::unrated()];
-        self.series_page(&admin, "Series/all-v2", of, args.page, args.per_page)
-            .await
-            .map_err(|e| match e.code {
-                // Whose key it is, the page does not know.
-                Code::NoPerson => NoAdmin::Refused.into(),
-                _ => e,
-            })
+        let of = vec![Statement::rated(&kavita::UNRATED)];
+        series_page(
+            &self.kavita,
+            &admin,
+            "Series/all-v2",
+            of,
+            args.page,
+            args.per_page,
+        )
+        .await
+        .map_err(|e| match e.code {
+            // Whose key it is, the page does not know.
+            Code::NoPerson => NoAdmin::Refused.into(),
+            _ => e,
+        })
+    }
+
+    /// Takes "Rating Pending" from every series `reader` is shown with it, so
+    /// that it is one no one has rated, and shown to minors only if an owner
+    /// says those are. Whether there was any. What Kavita finds in the files
+    /// later may bring new ones, so this is asked for each answer to a minor, as
+    /// the minor: what they cannot see needs no hurry.
+    pub(crate) async fn unrate_pending(&self, reader: &Arc<Session>) -> Result<bool, Fault> {
+        if pending(&self.kavita, reader).await?.is_empty() {
+            return Ok(false);
+        }
+        let admin = self.people.admin.session().await?;
+        let (kavita, people) = (self.kavita.clone(), self.people.clone());
+        let reader = reader.clone();
+        self.to_its_end(async move {
+            // Another request may have done it while this one waited its turn.
+            let mut found = pending(&kavita, &reader).await?;
+            if found.is_empty() {
+                return Ok(());
+            }
+            let _rating = people.rating();
+            let mut done = BTreeSet::new();
+            while !found.is_empty() {
+                let before = done.len();
+                for series in found {
+                    if done.insert(series) {
+                        match kavita.unrate(&admin, series).await {
+                            Ok(()) | Err(kavita::Error::NotFound) => {}
+                            Err(e) => return Err(as_admin(e)),
+                        }
+                    }
+                }
+                if done.len() == before {
+                    return Err(storage("Kavita goes on saying that a rating is pending"));
+                }
+                found = pending(&kavita, &reader).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// Does `change`, which gives series another age rating: one at a time,
+    /// and each on a task of its own, so that a caller that gives up does not
+    /// leave Kavita to make it when no one hears of it.
+    async fn to_its_end(
+        &self,
+        change: impl Future<Output = Result<(), Fault>> + Send + 'static,
+    ) -> Result<(), Fault> {
+        let deciding = self.deciding.clone();
+        tokio::spawn(async move {
+            let _deciding = deciding.lock().await;
+            change.await
+        })
+        .await
+        .map_err(|e| storage(format!("a change of age rating: {e}")))?
     }
 
     /// Gives a series an age rating.
     pub async fn rate(&self, args: RateArgs) -> Result<(), Fault> {
-        let _deciding = self.deciding.lock().await;
         let admin = self.people.admin.session().await?;
         is_rating(&self.age_ratings(&admin).await?, args.rating)?;
-        self.kavita
-            .rate(&admin, args.series, args.rating)
-            .await
-            .map_err(|e| match e {
+        let kavita = self.kavita.clone();
+        let people = self.people.clone();
+        self.to_its_end(async move {
+            let _rating = people.rating();
+            let rated = kavita.rate(&admin, args.series, args.rating).await;
+            rated.map_err(|e| match e {
                 kavita::Error::NotFound => Fault::new(Code::NotFound, "no such series here"),
                 e => as_admin(e),
             })
+        })
+        .await
     }
 
     /// Every library there is, with its folders.
@@ -474,6 +542,15 @@ fn need(what: Needed, detail: &str) -> Need {
         what,
         detail: detail.to_owned(),
     }
+}
+
+/// Series `reader` is shown with "Rating Pending", as many as Kavita lists at
+/// once.
+async fn pending(kavita: &Kavita, reader: &Session) -> Result<Vec<i64>, Fault> {
+    let of = vec![Statement::rated(&[kavita::PENDING])];
+    let most = Some(MAX_PER_PAGE);
+    let found = series_page(kavita, reader, "Series/all-v2", of, None, most).await?;
+    Ok(found.items.iter().map(|series| series.id).collect())
 }
 
 /// What went wrong when Kavita was asked as its admin, as the caller is told

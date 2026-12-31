@@ -8,7 +8,9 @@
 //! libraries there, named `One` and `Two`, of folders side by side, and
 //! beside them a folder `New` that is in no library: the first run makes one
 //! of it. With a series in `One`, it also looks that a reader's own lists
-//! outlive a change of what they may read, and rates it.
+//! outlive a change of what they may read, and rates it. With one there whose
+//! file says "Rating Pending" of itself, it looks that no minor is shown it:
+//! that is good for one run, since it is not pending after that.
 //!
 //! `KURI_PUB_REAL_KAVITA_FRESH` names another, that has just been put up and
 //! has no admin: the bridge makes itself one there, so it is good for one run.
@@ -162,6 +164,7 @@ async fn access(r: &Real, name: &str) -> (Vec<String>, i64, bool) {
 #[tokio::test]
 async fn a_real_kavita() {
     let Some(r) = real() else { return };
+    a_series_whose_rating_is_pending_is_not_shown(&r).await;
     a_new_person_is_made_kept_and_served(&r).await;
     a_key_that_cannot_be_kept_takes_the_user_away(&r).await;
     a_name_kavita_has_is_refused(&r).await;
@@ -457,6 +460,61 @@ async fn a_folder_is_made_a_library(r: &Real) {
     assert_ne!(again.id, made.id);
     let seen = b.libraries(&device(&adult, true)).await.unwrap();
     assert!(seen.iter().any(|l| l.id == again.id), "{seen:?}");
+}
+
+/// Kavita counts "Rating Pending" as a rating a minor may read; the bridge
+/// does not. First of all: it is not pending any more once a minor asked.
+async fn a_series_whose_rating_is_pending_is_not_shown(r: &Real) {
+    let admin = Session::new(ApiKey::new(r.admin.clone()));
+    let kavita = Kavita::new(&r.at).unwrap();
+    let pending = async || -> Vec<serde_json::Value> {
+        let of = serde_json::json!({
+            "statements": [{ "comparison": 5, "field": 4, "value": "1" }], "combination": 1,
+            "limitTo": 0, "sortOptions": { "sortField": 1, "isAscending": true },
+        });
+        let page = [("PageNumber", "1".to_owned()), ("PageSize", "10".into())];
+        let found = kavita.post(&admin, "Series/all-v2", &page, &of).await;
+        found.unwrap().json().await.unwrap()
+    };
+    let found = pending().await;
+    let Some(id) = found.first().and_then(|s| s["id"].as_i64()) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let files = files(r, dir.path());
+    let hidden = Rules {
+        minor_unrated: false,
+        ..rules()
+    };
+    state::write(&files.rules, &hidden).unwrap();
+    let b = start(&r.at, dir.path(), &files);
+    let minor = caller(&fresh("jo"));
+    let shown = async || {
+        let page = b.series(&minor, SeriesArgs::default()).await.unwrap();
+        page.items.iter().any(|s| s.id == id)
+    };
+    assert!(!shown().await);
+    assert!(pending().await.is_empty());
+    // It stays so when Kavita reads the files again.
+    let one = shelves(r).await.into_iter().find(|s| s.name == "One");
+    let query = [
+        ("libraryId", one.unwrap().id.to_string()),
+        ("force", "true".into()),
+    ];
+    let nothing = serde_json::json!({});
+    let asked = kavita.post(&admin, "Library/scan", &query, &nothing).await;
+    asked.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(pending().await.is_empty());
+    assert!(!shown().await);
+    // An owner may still rate it.
+    b.rate(RateArgs {
+        series: id,
+        rating: 2,
+    })
+    .await
+    .unwrap();
+    assert!(shown().await);
 }
 
 /// Deletes the library `id`, as an admin might by hand.

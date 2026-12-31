@@ -219,10 +219,14 @@ const BOOKS: i32 = 2;
 /// asked: one Kavita takes with that kind.
 const BOOKS_PROVIDER: i32 = 2;
 
-/// The age ratings Kavita gives a series that no one has rated: none, and
-/// "Rating Pending", which a file may say of itself. Kavita counts the second
-/// as the lowest rating there is, so a minor is shown it whatever their limit.
-pub const UNRATED: [i32; 2] = [0, 1];
+/// What Kavita gives a series that no one has rated.
+pub const UNKNOWN: i32 = 0;
+/// "Rating Pending", which a file may say of itself. It says that no one has
+/// rated it, and Kavita counts it as the lowest rating there is, so a minor is
+/// shown it whatever their limit.
+pub const PENDING: i32 = 1;
+/// The two that say no one has rated a series.
+pub const UNRATED: [i32; 2] = [UNKNOWN, PENDING];
 
 /// A user as the admin's list shows them.
 #[derive(Deserialize)]
@@ -648,6 +652,24 @@ impl Kavita {
     /// is sent back as it came. It is asked again after that, as in
     /// [`Kavita::give`].
     pub async fn rate(&self, admin: &Session, series: i64, rating: i32) -> Result<(), Error> {
+        self.set_rating(admin, series, rating, |_| false).await
+    }
+
+    /// Makes `series`, which is [`PENDING`], one that no one has rated, for
+    /// good. If someone has rated it by now, it keeps that.
+    pub async fn unrate(&self, admin: &Session, series: i64) -> Result<(), Error> {
+        let rated = |now: i64| now != i64::from(UNKNOWN) && now != i64::from(PENDING);
+        self.set_rating(admin, series, UNKNOWN, rated).await
+    }
+
+    /// As [`Kavita::rate`], but not if the rating it has is one to `keep`.
+    async fn set_rating(
+        &self,
+        admin: &Session,
+        series: i64,
+        rating: i32,
+        keep: impl Fn(i64) -> bool,
+    ) -> Result<(), Error> {
         for told in [false, true] {
             let query = [("seriesId", series.to_string())];
             let body = self.get_body(admin, "Series/metadata", &query).await?;
@@ -666,6 +688,10 @@ impl Kavita {
                 .iter()
                 .all(|(key, value)| known.get(*key) == Some(value))
             {
+                return Ok(());
+            }
+            let now = known.get("ageRating").and_then(serde_json::Value::as_i64);
+            if now.is_some_and(&keep) {
                 return Ok(());
             }
             if told {

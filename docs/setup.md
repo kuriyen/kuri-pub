@@ -963,9 +963,8 @@ Added from the services page, then set up on its own page.
 4. **Ratings.** The library page lists the series with no age rating, and
    the owner rates them there, through an owner method. Each rating is
    written through Kavita's API. Until a series is rated, minors do not
-   see it, unless its files say "Rating Pending": Kavita counts that as the
-   lowest rating there is, so the page lists such a series too. No one needs
-   Kavita's own pages.
+   see it, also if its files say "Rating Pending" (library.md, "What each
+   reads"). No one needs Kavita's own pages.
 5. **Who reads.** The owners, and whoever an owner gives the library to on
    the household page. That grant is the gateway's scope, set by setup:
    a device not given the library never reaches it.

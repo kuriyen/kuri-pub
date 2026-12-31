@@ -105,6 +105,10 @@ pub struct Fake {
     pub admin: Option<Admin>,
     pub libraries: Vec<Shelf>,
     pub series: Vec<Series>,
+    /// Who wrote where they are in a book, or that they want it, and which.
+    pub written: Vec<(String, i64)>,
+    /// Whether it says nothing of what a series is.
+    pub no_metadata: bool,
     /// The directories there are where it runs.
     pub folders: Vec<String>,
     /// The body of each library it made.
@@ -113,6 +117,8 @@ pub struct Fake {
     pub busy_scanning: bool,
     /// Whether it takes an age rating and does not keep it.
     pub drop_rating: bool,
+    /// Whether it keeps a rating and does not lock it.
+    pub drop_lock: bool,
     /// Whether it deletes no one, and says it did.
     pub drop_delete: bool,
     /// The next request at this path is held back.
@@ -273,6 +279,20 @@ fn unescape(v: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+impl Fake {
+    /// Whether it shows `who` this series. A user is shown what is in their
+    /// libraries and has a rating up to their limit: "Rating Pending", 1, is
+    /// one, and lower than any.
+    fn shows(&self, who: &str, series: &Series) -> bool {
+        let Some(user) = self.users.get(who) else {
+            return who == "admin";
+        };
+        let (limit, unrated) = user.age;
+        let fits = series.rating <= limit && (unrated || series.rating != 0);
+        user.libraries.contains(&series.library) && (limit == -1 || fits)
+    }
+}
+
 fn answer(
     fake: &mut Fake,
     method: &str,
@@ -427,23 +447,25 @@ fn answer(
             });
             ok(inside.collect())
         }
-        ("POST", "/api/Series/all-v2") if who == "admin" => {
-            // The one filter an owner's page asks for: their age rating is
-            // one of these.
-            let [statement] = json["statements"].as_array().unwrap().as_slice() else {
-                return bad;
+        ("POST", "/api/Series/all-v2") => {
+            // The one filter it knows: their age rating is one of these.
+            let wanted: Option<Vec<i64>> = match json["statements"].as_array().unwrap().as_slice() {
+                [] => None,
+                [statement] => {
+                    assert_eq!(
+                        (&statement["field"], &statement["comparison"]),
+                        (&4.into(), &5.into())
+                    );
+                    let ratings = statement["value"].as_str().unwrap().split(',');
+                    Some(ratings.map(|rating| rating.parse().unwrap()).collect())
+                }
+                _ => return bad,
             };
-            assert_eq!(
-                (&statement["field"], &statement["comparison"]),
-                (&4.into(), &5.into())
-            );
-            let wanted: Vec<i64> = (statement["value"].as_str().unwrap().split(','))
-                .map(|rating| rating.parse().unwrap())
-                .collect();
             let of = |key: &str| q[key].parse::<usize>().unwrap();
             let (page, size) = (of("PageNumber"), of("PageSize"));
             let found: Vec<_> = (fake.series.iter())
-                .filter(|series| wanted.contains(&series.rating))
+                .filter(|series| fake.shows(&who, series))
+                .filter(|series| wanted.as_ref().is_none_or(|w| w.contains(&series.rating)))
                 .map(|series| {
                     serde_json::json!({
                         "id": series.id, "name": series.name, "pages": 10, "pagesRead": 0,
@@ -464,6 +486,9 @@ fn answer(
                 .skip((page - 1) * size)
                 .take(size)
                 .collect())
+        }
+        ("GET", "/api/Series/metadata") if who == "admin" && fake.no_metadata => {
+            ("204 No Content", Vec::new())
         }
         ("GET", "/api/Series/metadata") if who == "admin" => {
             let id = q.get("seriesId").and_then(|id| id.parse().ok());
@@ -487,9 +512,37 @@ fn answer(
             };
             if !fake.drop_rating {
                 series.rating = said["ageRating"].as_i64().unwrap();
-                series.locked = said["ageRatingLocked"] == true;
+                series.locked = said["ageRatingLocked"] == true && !fake.drop_lock;
             }
             ("200 OK", Vec::new())
+        }
+        // Each series is one book of ten pages: its volume and its chapter
+        // have its id. It looks those up for anyone.
+        ("GET", "/api/Series/chapter") => ok(serde_json::json!({
+            "volumeId": q["chapterId"].parse::<i64>().unwrap(), "pages": 10,
+        })),
+        ("GET", "/api/Series/volume") => ok(serde_json::json!({
+            "seriesId": q["volumeId"].parse::<i64>().unwrap(),
+        })),
+        ("POST", "/api/Reader/progress") => {
+            let chapter = json["chapterId"].as_i64().unwrap();
+            fake.written.push((who, chapter));
+            ("200 OK", Vec::new())
+        }
+        ("POST", "/api/want-to-read/add-series") => {
+            fake.written
+                .push((who, json["seriesIds"][0].as_i64().unwrap()));
+            ("200 OK", Vec::new())
+        }
+        ("GET", path) if path.starts_with("/api/Series/") => {
+            let id = path.trim_start_matches("/api/Series/").parse().ok();
+            let mut all = fake.series.iter();
+            match all.find(|s| Some(s.id) == id && fake.shows(&who, s)) {
+                Some(s) => ok(serde_json::json!({
+                    "id": s.id, "name": s.name, "libraryId": s.library, "format": 1,
+                })),
+                None => ("404 Not Found", Vec::new()),
+            }
         }
         ("GET", "/api/Users") if who == "admin" => {
             if fake.no_list {

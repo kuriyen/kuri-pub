@@ -221,12 +221,28 @@ Kavita reads an age rating from the files where they carry one. `unrated`
 lists the series that have none, and `rate` gives one, in Kavita, locked, so
 that it stays whatever the files say later.
 
-> **"Rating Pending" is no rating, and Kavita shows it to minors.** A file
-> may say of itself that its rating is pending. Kavita 0.9.1.4 counts that as
-> a rating, lower than every other, and so shows such a series to a minor
-> whatever their limit, also when series with no rating are hidden from
-> them. `unrated` lists these as well: rate them first in a library that
-> everyone reads.
+**"Rating Pending" is no rating, so the bridge takes it away.** A file may say
+of itself that its rating is pending. Kavita 0.9.1.4 counts that as a rating,
+lower than every other, and by itself would show such a series to a minor
+whatever their limit, also when series with no rating are hidden from them.
+So the bridge changes what Kavita has:
+
+- Before a minor is given any answer, the bridge asks Kavita, as that minor,
+  whether it shows them such a series. If it does, the bridge gives each of
+  them the rating Kavita has for "unknown", as its admin, and locks it, so
+  that it stays when Kavita reads the files again. Then it looks for the
+  answer anew. It is asked each time, since Kavita may find new files at any
+  time.
+- From then on it is a series that no one has rated: shown to a minor only if
+  an owner says those are, and in `unrated` until an owner rates it. One an
+  owner has rated is never changed.
+- The files are not touched. A rating that a file is given later is not read
+  either, because of the lock: rate the series with `rate`.
+- While it cannot be changed, a minor who would be shown such a series is
+  refused: with `not_ready` if the bridge knows no admin of Kavita's, with
+  `storage` if Kavita failed.
+- What only adults may read stays as it is until a minor may read it too;
+  `unrated` lists it meanwhile.
 
 While Kavita has no library of a name someone is to read, their user is
 neither made nor changed, and they are refused: nobody is ever given less than
@@ -555,6 +571,7 @@ closes to everyone else:
 | `rules` | who reads what, as an owner said |
 | `given` | what each user the bridge made was last given |
 | `forgotten` | the newest `forget` it has done for each person |
+
 | `cache` | PDFs and drawn pages: the only one that may go |
 
 The first time, leave a back-end ticket from the gateway there as

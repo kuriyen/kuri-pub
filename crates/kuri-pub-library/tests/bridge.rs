@@ -561,7 +561,8 @@ fn persons() -> Persons {
     .into()
 }
 
-/// A caller the gateway says is `person`'s, or no one's.
+/// A caller the gateway says is `person`'s, an adult's, or no one's. Kavita
+/// alone says here what each may read.
 fn caller(person: Option<&str>) -> Caller {
     Caller {
         origin: Origin::Peer(NodeKey::generate().public()),
@@ -569,6 +570,7 @@ fn caller(person: Option<&str>) -> Caller {
             Some(name) => Value::Map(vec![
                 (Value::Text("person".into()), Value::Text(name.into())),
                 (Value::Text("household".into()), Value::Bool(true)),
+                (Value::Text("minor".into()), Value::Bool(false)),
             ]),
             None => Value::Null,
         },
