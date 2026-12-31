@@ -450,23 +450,27 @@ impl Bridge {
     }
 
     /// Finds the admin to act as, and makes them if Kavita has none, however
-    /// long Kavita takes to answer; logs which it was.
+    /// long Kavita takes to answer; logs which it was. Then sees to it that
+    /// Kavita sends no statistics (`Admin::quiet`).
     pub fn finding_admin(&self) -> impl Future<Output = ()> + Send + 'static {
         let admin = self.people.admin.clone();
         async move {
             let mut wait = Duration::from_secs(1);
             loop {
-                match admin.session().await {
-                    Ok(_) => return,
+                let found = async {
+                    admin.session().await?;
+                    admin.quiet().await
+                };
+                match found.await {
+                    Ok(()) => return,
                     Err(NoAdmin::Kavita(e)) => {
-                        eprintln!("kuri-pub-library: looking for Kavita's admin: {e}");
+                        eprintln!("kuri-pub-library: asking Kavita as its admin: {e}");
                     }
                     Err(NoAdmin::State(e)) => {
                         return eprintln!("kuri-pub-library: Kavita's admin: {e}");
                     }
-                    Err(NoAdmin::Unknown | NoAdmin::Refused) => {
-                        return eprintln!("kuri-pub-library: {UNKNOWN}");
-                    }
+                    Err(NoAdmin::Unknown) => return eprintln!("kuri-pub-library: {UNKNOWN}"),
+                    Err(NoAdmin::Refused) => return eprintln!("kuri-pub-library: {REFUSED}"),
                 }
                 tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(Duration::from_secs(60));

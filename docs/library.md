@@ -333,6 +333,34 @@ them is its own user's and no one else may open it (0600). It never
 writes one to a log, an error or a reply, and no device ever holds a Kavita
 key, token or password.
 
+### What Kavita sends out of the home
+
+Kavita sends its makers statistics each day, unless told not to. Those of
+0.9.1.4 hold no name of a person or a book. They hold a number that stands for
+the installation, the version, the system it runs on, how many libraries,
+series and files there are, how each library is set, and of each user, under a
+number: their roles, age limit and language, when they last signed in and
+read, and how much they have read in all.
+
+**The bridge turns them off**, in a Kavita whose admin it made (above), as soon
+as it has. A new Kavita sends its first ones at an hour of the day that it
+picks by chance, so as a rule none have been sent by then.
+
+- **Its makers hear of that**: as they are turned off, Kavita sends the number
+  of the installation, to say that nothing more comes, and again whenever
+  someone saves Kavita's settings while they are off. The bridge cannot keep
+  it from that, and saves them only this once.
+- **It is done once**, and `statistics` in the bridge's state says that it was.
+  An owner who wants to send them turns them on in Kavita's own settings, and
+  the bridge leaves them on.
+- A Kavita that had an admin before the bridge came is someone's, and stays set
+  as they set it.
+- If Kavita does not take it, the bridge says so in its log and tries again at
+  its next start.
+
+Kavita also asks GitHub whether there is a newer version of it. That is not
+turned off, and says nothing of the home but its address.
+
 ### Someone who no longer has it
 
 `forget` drops a person: setup asks for it when they leave the household, or
@@ -571,7 +599,7 @@ closes to everyone else:
 | `rules` | who reads what, as an owner said |
 | `given` | what each user the bridge made was last given |
 | `forgotten` | the newest `forget` it has done for each person |
-
+| `statistics` | there once it has turned off Kavita's statistics |
 | `cache` | PDFs and drawn pages: the only one that may go |
 
 The first time, leave a back-end ticket from the gateway there as

@@ -552,6 +552,18 @@ async fn a_real_kavita_that_has_no_admin() {
         assert_eq!(checked.needs.unwrap().what, Needed::Library);
         assert!(before.is_none_or(|before| before == key()), "the same key");
     }
+    // It sends its makers no statistics once the bridge has gone on from
+    // there, and has every other setting it had.
+    let admin = Session::new(key());
+    let kavita = Kavita::new(&at).unwrap();
+    let settings = async || -> serde_json::Map<String, serde_json::Value> {
+        kavita.get(&admin, "Settings", &[]).await.unwrap()
+    };
+    let mut before = settings().await;
+    assert_eq!(before["allowStatCollection"], true);
+    start(&at, dir.path(), &files).finding_admin().await;
+    before["allowStatCollection"] = false.into();
+    assert_eq!(settings().await, before);
     // Another bridge does not know them.
     let other = dir.path().join("other");
     state::open(&other).unwrap();

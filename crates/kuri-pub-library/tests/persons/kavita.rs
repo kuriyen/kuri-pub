@@ -119,6 +119,11 @@ pub struct Fake {
     pub drop_rating: bool,
     /// Whether it keeps a rating and does not lock it.
     pub drop_lock: bool,
+    /// Whether it sends its makers statistics; `None` for a version whose
+    /// settings do not say.
+    pub statistics: Option<bool>,
+    /// Whether it takes its settings and does not keep them.
+    pub drop_settings: bool,
     /// Whether it deletes no one, and says it did.
     pub drop_delete: bool,
     /// The next request at this path is held back.
@@ -446,6 +451,23 @@ fn answer(
                 (up == at).then(|| serde_json::json!({ "name": name, "fullPath": folder }))
             });
             ok(inside.collect())
+        }
+        ("GET", "/api/Settings") if who == "admin" => {
+            let mut all = serde_json::json!({ "taskScan": "daily", "port": 5000 });
+            if let Some(on) = fake.statistics {
+                all["allowStatCollection"] = on.into();
+            }
+            ok(all)
+        }
+        ("POST", "/api/Settings") if who == "admin" => {
+            // It sets everything said here, and refuses what is not whole.
+            if json["taskScan"] != "daily" || json["port"] != 5000 {
+                return bad;
+            }
+            if !fake.drop_settings {
+                fake.statistics = json["allowStatCollection"].as_bool();
+            }
+            ok(json)
         }
         ("POST", "/api/Series/all-v2") => {
             // The one filter it knows: their age rating is one of these.

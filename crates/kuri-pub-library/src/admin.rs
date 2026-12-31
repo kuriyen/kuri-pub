@@ -15,9 +15,9 @@ use kuri_pub::{Code, Fault};
 use tokio::sync::Mutex;
 
 use crate::config;
-use crate::kavita::{self, Kavita, Password, Session};
+use crate::kavita::{self, Kavita, Password, Session, Statistics};
 use crate::service::storage;
-use crate::state::Files;
+use crate::state::{self, Files};
 
 /// The admin's name in Kavita. No person's is like it: theirs has no dot.
 const NAME: &str = "pub.library";
@@ -136,6 +136,36 @@ impl Admin {
         self.read().map_err(NoAdmin::State)?.ok_or(NoAdmin::Unknown)
     }
 
+    /// Turns off the statistics Kavita sends its makers, unless that was done
+    /// before. Once, and only in a Kavita whose admin the bridge made: the
+    /// home's owner may turn them on again there, and one that was someone's
+    /// before is set as they set it.
+    pub(crate) async fn quiet(&self) -> Result<(), NoAdmin> {
+        let Some(files) = &self.files else {
+            return Ok(());
+        };
+        let done = state::read::<bool>(&files.statistics).map_err(NoAdmin::State)?;
+        let ours = config::read_password(&files.password).map_err(NoAdmin::State)?;
+        if done.is_some() || ours.is_none() {
+            return Ok(());
+        }
+        let admin = self.session().await?;
+        match self.kavita.stop_statistics(&admin).await? {
+            Statistics::WereOff => {}
+            Statistics::TurnedOff => {
+                eprintln!("kuri-pub-library: Kavita sends its makers no statistics any more");
+            }
+            Statistics::Stay(why) => {
+                eprintln!(
+                    "kuri-pub-library: Kavita may be sending its makers statistics, and could \
+                     not be told not to: {why}"
+                );
+                return Ok(());
+            }
+        }
+        state::write(&files.statistics, &false).map_err(NoAdmin::State)
+    }
+
     /// A token of the bridge's own admin, made if Kavita has none at all.
     async fn sign_in(&self, files: &Files) -> Result<String, NoAdmin> {
         let has_one = self.kavita.has_admin().await.map_err(NoAdmin::Kavita)?;
@@ -159,6 +189,8 @@ impl Admin {
                 password
             }
         };
+        // This Kavita is new, whatever was done in one before it.
+        state::remove(&files.statistics).map_err(NoAdmin::State)?;
         let token = self.kavita.register(NAME, EMAIL, &password).await;
         token.map_err(NoAdmin::Kavita)
     }

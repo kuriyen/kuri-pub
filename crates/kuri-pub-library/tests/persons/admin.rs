@@ -196,3 +196,78 @@ async fn the_admin_is_made_when_kavita_comes_up() {
     assert!(s.fake.lock().unwrap().admin.is_some());
     assert!(gone.files().admin.exists());
 }
+
+#[tokio::test]
+async fn kavita_is_told_once_to_send_no_statistics() {
+    let s = Setup::fresh().await;
+    let on = |on| s.fake.lock().unwrap().statistics = on;
+    let is_on = || s.fake.lock().unwrap().statistics;
+    on(Some(true));
+    s.start().finding_admin().await;
+    assert_eq!(is_on(), Some(false));
+    assert!(s.files().statistics.exists());
+    // An owner who wants them has them, whatever starts again.
+    on(Some(true));
+    s.seen();
+    s.start().finding_admin().await;
+    assert_eq!(is_on(), Some(true));
+    assert_eq!(asked(&s.seen(), "/api/Settings"), 0);
+
+    // Off already: nothing is set, since Kavita tells its makers each time.
+    let s = Setup::fresh().await;
+    s.fake.lock().unwrap().statistics = Some(false);
+    s.start().finding_admin().await;
+    assert_eq!(asked(&s.seen(), "GET /api/Settings"), 1);
+    assert_eq!(asked(&s.seen(), "POST /api/Settings"), 0);
+    assert!(s.files().statistics.exists());
+}
+
+/// A Kavita put up in place of another is asked for itself.
+#[tokio::test]
+async fn a_kavita_that_takes_anothers_place_is_told_too() {
+    let s = Setup::fresh().await;
+    s.fake.lock().unwrap().statistics = Some(true);
+    s.start().finding_admin().await;
+    {
+        let mut fake = s.fake.lock().unwrap();
+        fake.admin = None;
+        fake.statistics = Some(true);
+    }
+    std::fs::remove_file(s.files().admin).unwrap();
+    s.start().finding_admin().await;
+    assert_eq!(s.fake.lock().unwrap().statistics, Some(false));
+}
+
+/// One that was someone's before the bridge came is set as they set it.
+#[tokio::test]
+async fn a_kavita_with_an_admin_of_its_own_keeps_its_settings() {
+    let s = Setup::new().await;
+    s.fake.lock().unwrap().statistics = Some(true);
+    s.admin(ADMIN_KEY);
+    s.start().finding_admin().await;
+    assert_eq!(s.fake.lock().unwrap().statistics, Some(true));
+    assert!(!s.files().statistics.exists());
+}
+
+/// It is tried again at the next start, until Kavita has kept it.
+#[tokio::test]
+async fn statistics_that_stay_on_are_not_taken_for_off() {
+    for says_nothing in [false, true] {
+        let s = Setup::fresh().await;
+        {
+            let mut fake = s.fake.lock().unwrap();
+            fake.statistics = (!says_nothing).then_some(true);
+            fake.drop_settings = true;
+        }
+        s.start().finding_admin().await;
+        assert!(!s.files().statistics.exists());
+        {
+            let mut fake = s.fake.lock().unwrap();
+            fake.statistics = Some(true);
+            fake.drop_settings = false;
+        }
+        s.start().finding_admin().await;
+        assert_eq!(s.fake.lock().unwrap().statistics, Some(false));
+        assert!(s.files().statistics.exists());
+    }
+}

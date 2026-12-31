@@ -274,6 +274,17 @@ impl Shelf {
     }
 }
 
+/// What came of having Kavita send no statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Statistics {
+    /// It sent them until now.
+    TurnedOff,
+    /// It sent none before.
+    WereOff,
+    /// It may go on sending them, and will not for being asked again: why.
+    Stay(&'static str),
+}
+
 /// An age rating Kavita knows.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Rating {
@@ -702,6 +713,29 @@ impl Kavita {
             self.post(admin, "Series/metadata", &[], &whole).await?;
         }
         Err(Error::Unexpected("it did not keep an age rating".into()))
+    }
+
+    /// Has Kavita send its makers no statistics.
+    ///
+    /// Kavita 0.9.1.4 tells them that it stops, each time any of its settings
+    /// is changed while this is off: so nothing is sent back that is off
+    /// already. All its settings are set at once, as a series' are.
+    pub async fn stop_statistics(&self, admin: &Session) -> Result<Statistics, Error> {
+        const KEY: &str = "allowStatCollection";
+        type Settings = serde_json::Map<String, serde_json::Value>;
+        let mut now: Settings = self.get(admin, "Settings", &[]).await?;
+        match now.get(KEY).and_then(serde_json::Value::as_bool) {
+            Some(false) => return Ok(Statistics::WereOff),
+            Some(true) => {}
+            None => return Ok(Statistics::Stay("its settings do not say whether it does")),
+        }
+        now.insert(KEY.into(), false.into());
+        self.post(admin, "Settings", &[], &now).await?;
+        let kept: Settings = self.get(admin, "Settings", &[]).await?;
+        if kept.get(KEY) != Some(&false.into()) {
+            return Ok(Statistics::Stay("it did not keep that they are off"));
+        }
+        Ok(Statistics::TurnedOff)
     }
 
     /// Deletes the user the bridge made for `name`, confirmed or not and

@@ -31,6 +31,8 @@ pub struct Files {
     /// By person, the number of the newest change that took the library from
     /// them.
     pub forgotten: PathBuf,
+    /// There once Kavita's statistics were turned off, which is done once.
+    pub statistics: PathBuf,
 }
 
 impl Files {
@@ -43,6 +45,7 @@ impl Files {
             given: state.join("given"),
             rules: state.join("rules"),
             forgotten: state.join("forgotten"),
+            statistics: state.join("statistics"),
         }
     }
 
@@ -56,6 +59,7 @@ impl Files {
             &self.given,
             &self.rules,
             &self.forgotten,
+            &self.statistics,
         ] {
             config::clear_unfinished(file)?;
         }
@@ -73,6 +77,14 @@ pub fn open(state: &Path) -> Result<(), String> {
         return Ok(());
     }
     std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700)).map_err(at)
+}
+
+/// Removes the file at `path`, if it is there.
+pub fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// What the file at `path` holds; `None` if it is not there.
