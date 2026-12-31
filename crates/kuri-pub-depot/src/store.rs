@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use kuri_pub::Digest;
+use kuri_pub::digest::Alg;
 use kuri_pub::methods::Disk;
 
 /// The blob directory of a store.
@@ -113,17 +114,31 @@ impl Store {
         Ok(all)
     }
 
-    /// Adds up the blobs whose digest starts with `byte`, on the disk.
+    /// Adds up the blobs whose digest starts with `byte`, on the disk. What
+    /// else lies there, as a file manager leaves files in the directories it
+    /// shows, is no blob, and no reason not to say.
     fn count(&self, byte: u8) -> io::Result<u64> {
         let mut bytes = 0;
         for alg in fs::read_dir(self.root.join("blobs"))? {
-            let blobs = match fs::read_dir(alg?.path().join(format!("{byte:02x}"))) {
+            let alg = alg?;
+            let name = alg.file_name();
+            let Some(name) = name.to_str().filter(|name| Alg::parse(name).is_ok()) else {
+                continue;
+            };
+            let blobs = match fs::read_dir(alg.path().join(format!("{byte:02x}"))) {
                 Ok(blobs) => blobs,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
             for blob in blobs {
-                bytes += blob?.metadata()?.len();
+                let blob = blob?;
+                let hex = blob.file_name();
+                if hex
+                    .to_str()
+                    .is_some_and(|hex| Digest::new(name, hex).is_ok())
+                {
+                    bytes += blob.metadata()?.len();
+                }
             }
         }
         Ok(bytes)
@@ -262,6 +277,21 @@ mod tests {
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.held().unwrap(), all - 10);
+    }
+
+    #[test]
+    fn what_a_file_manager_leaves_does_not_stop_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let digest = Digest::sha256(b"hello");
+        store.put_bytes(&digest, b"hello").unwrap();
+        let blobs = dir.path().join("blobs");
+        fs::write(blobs.join(".DS_Store"), b"left").unwrap();
+        fs::create_dir(blobs.join("@eaDir")).unwrap();
+        let beside = store.path(&digest);
+        fs::create_dir(beside.with_file_name("@eaDir")).unwrap();
+        fs::write(beside.with_file_name(".DS_Store"), b"left").unwrap();
+        assert_eq!(store.held().unwrap(), 5);
     }
 
     #[test]

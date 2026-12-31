@@ -459,6 +459,8 @@ M = [
  ("client: a home that cannot say is uploaded to", "lib.rs", "FaultCode::NoSuchMethod | FaultCode::Denied", "FaultCode::Unavailable", 3),
  ("client: a gateway that does not let it ask is no failure", "lib.rs", "FaultCode::NoSuchMethod | FaultCode::Denied", "FaultCode::NoSuchMethod", 3),
  ("depot: a blob put twice is counted once", "store.rs", "known.saturating_sub(before) + size", "*known + size", 1),
+ ("depot: a stray file does not stop the count", "store.rs", ".filter(|name| Alg::parse(name).is_ok())", "", 1),
+ ("depot: what is no blob is not counted", "store.rs", "                    .is_some_and(|hex| Digest::new(name, hex).is_ok())", "                    .is_some()", 1),
  ("depot: a blob taken off is not counted", "store.rs", "*known = known.saturating_sub(size);", "", 1),
  ("client: a fetch resumes", "lib.rs", "                offset: Some(have),", "                offset: Some(0),", 3),
  ("client: a fetch is checked", "lib.rs", "        if len != size || hashed != *digest {", "        if len != size {", 3),
