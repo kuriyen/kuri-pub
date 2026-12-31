@@ -16,8 +16,8 @@ use kuri_pub::manifest::MAX_MANIFEST;
 use kuri_pub::methods::{
     self, At, ChannelPointer, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs, HasArgs,
     KindCount, ListArgs, ListItem, ListPage, ManifestArgs, ManifestReply, OfferArgs, OnBehalf,
-    PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem,
-    VersionsArgs, VersionsPage,
+    PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, Space,
+    VersionItem, VersionsArgs, VersionsPage,
 };
 use kuri_pub::names::{MAX_NAME, MAX_VERSION, check_paths_together};
 use kuri_pub::patch::MAX_PATCH_RECORD;
@@ -114,6 +114,7 @@ impl Depot {
             methods::VERSIONS => self.versions(asker, args).and_then(encode),
             methods::MANIFEST => self.manifest(asker, args).and_then(encode),
             methods::HAS => self.has(asker, args).and_then(encode),
+            methods::SPACE => self.space(args).and_then(encode),
             methods::PUBLISH => self.publish(args).and_then(encode),
             methods::OFFER => self.offer(asker, args).and_then(encode),
             methods::SET_CHANNEL => self.set_channel(asker, args).and_then(encode),
@@ -283,6 +284,14 @@ impl Depot {
                 Ok(stored && self.held().readable(d, asker))
             })
             .collect()
+    }
+
+    fn space(&self, args: Value) -> Result<Space, Fault> {
+        let Empty {} = parse(args, Code::BadName)?;
+        Ok(Space {
+            blobs: self.store.held().map_err(storage)?,
+            disk: self.store.disk().map_err(storage)?,
+        })
     }
 
     fn publish(&self, args: Value) -> Result<PublishReply, Fault> {

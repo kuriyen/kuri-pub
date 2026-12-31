@@ -46,6 +46,9 @@ pub const VERSIONS: &str = "versions";
 pub const MANIFEST: &str = "manifest";
 /// `call`: which blobs a depot holds.
 pub const HAS: &str = "has";
+/// `call`: how much room the disk of the depot's store has, and what its
+/// blobs take.
+pub const SPACE: &str = "space";
 /// `call`: records a version.
 pub const PUBLISH: &str = "publish";
 /// `call`: records a candidate, a version only the person it was made for
@@ -61,12 +64,13 @@ pub const GET: &str = "get";
 pub const PUT: &str = "put";
 
 /// The methods a client `call`s.
-pub const CALLS: [&str; 11] = [
+pub const CALLS: [&str; 12] = [
     KINDS,
     LIST,
     VERSIONS,
     MANIFEST,
     HAS,
+    SPACE,
     PUBLISH,
     OFFER,
     SET_CHANNEL,
@@ -86,7 +90,7 @@ pub const ON_BEHALF: &str = "on_behalf";
 pub const FACADE: &str = "facade";
 
 /// The methods that change nothing.
-pub const READ_METHODS: [&str; 6] = [KINDS, LIST, VERSIONS, MANIFEST, HAS, GET];
+pub const READ_METHODS: [&str; 7] = [KINDS, LIST, VERSIONS, MANIFEST, HAS, SPACE, GET];
 
 /// Page size when a request names none.
 pub const DEFAULT_LIMIT: u32 = 100;
@@ -120,6 +124,26 @@ pub struct KindCount {
     pub kind: String,
     /// How many names it has.
     pub names: u64,
+}
+
+/// The reply to `space`. All of it is in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    /// What the blobs in the store hold, manifests included.
+    pub blobs: u64,
+    /// The disk the store is on; absent where that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<Disk>,
+}
+
+/// The disk a depot's store is on, in [`Space`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disk {
+    /// How large it is.
+    pub total: u64,
+    /// What the depot can still write to it. Others may write there too, and
+    /// none of it is kept for whoever asked.
+    pub free: u64,
 }
 
 /// Arguments of `list`.

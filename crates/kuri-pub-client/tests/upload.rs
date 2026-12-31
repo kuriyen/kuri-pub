@@ -126,6 +126,26 @@ async fn it_uploads_a_directory_and_a_list() {
         assert_eq!(m.origin(), Some(&Origin::Upload));
         assert!(!state.join("home.ticket").exists());
 
+        // What the depot holds now, manifest and all, and what still fits.
+        let asks = state.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_kuri-pub-space"))
+                .arg(asks)
+                .output()
+                .expect("it runs")
+        })
+        .await
+        .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let space = json(&String::from_utf8_lossy(&out.stdout));
+        assert_eq!(space["blobs"], 8 + m.bytes().len());
+        assert_eq!(space["disk"].is_object(), cfg!(unix), "{space}");
+        #[cfg(unix)]
+        {
+            let (total, free) = (&space["disk"]["total"], &space["disk"]["free"]);
+            assert!(total.as_u64().unwrap() >= free.as_u64().unwrap(), "{space}");
+        }
+
         // The same files again: published already, not a conflict.
         let again = json(
             &upload(&[s, "mod.bg3", "Better Camera", "1.0", t])

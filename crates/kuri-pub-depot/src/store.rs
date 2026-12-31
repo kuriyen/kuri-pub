@@ -20,14 +20,20 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use kuri_pub::Digest;
+use kuri_pub::methods::Disk;
 
 /// The blob directory of a store.
 #[derive(Debug)]
 pub struct Store {
     root: PathBuf,
     next_tmp: AtomicU64,
+    /// How many bytes the blobs hold whose digest starts with each byte, once
+    /// that was counted. Whoever puts a blob there or takes one off holds its
+    /// entry, so that a count neither misses it nor has it twice.
+    sizes: [Mutex<Option<u64>>; 256],
     /// Held while the store is open; the lock goes with it.
     _lock: File,
 }
@@ -62,6 +68,7 @@ impl Store {
         Ok(Store {
             root: root.to_owned(),
             next_tmp: AtomicU64::new(0),
+            sizes: std::array::from_fn(|_| Mutex::new(None)),
             _lock: lock,
         })
     }
@@ -85,6 +92,60 @@ impl Store {
         }
     }
 
+    fn sizes(&self, byte: u8) -> MutexGuard<'_, Option<u64>> {
+        self.sizes[usize::from(byte)]
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How many bytes all the blobs hold. The first time it reads every
+    /// directory of the store, one at a time: only what is to go into the one
+    /// being read waits for it.
+    pub fn held(&self) -> io::Result<u64> {
+        let mut all = 0;
+        for byte in 0..=u8::MAX {
+            let mut sizes = self.sizes(byte);
+            all += match *sizes {
+                Some(known) => known,
+                None => *sizes.insert(self.count(byte)?),
+            };
+        }
+        Ok(all)
+    }
+
+    /// Adds up the blobs whose digest starts with `byte`, on the disk.
+    fn count(&self, byte: u8) -> io::Result<u64> {
+        let mut bytes = 0;
+        for alg in fs::read_dir(self.root.join("blobs"))? {
+            let blobs = match fs::read_dir(alg?.path().join(format!("{byte:02x}"))) {
+                Ok(blobs) => blobs,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for blob in blobs {
+                bytes += blob?.metadata()?.len();
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// The disk the store is on, or `None` if it does not say how large it is.
+    #[cfg(unix)]
+    pub fn disk(&self) -> io::Result<Option<Disk>> {
+        let disk = rustix::fs::statvfs(&self.root)?;
+        Ok((disk.f_blocks != 0).then(|| Disk {
+            total: disk.f_blocks.saturating_mul(disk.f_frsize),
+            // What is kept back for root is not the depot's to write.
+            free: disk.f_bavail.saturating_mul(disk.f_frsize),
+        }))
+    }
+
+    /// The disk the store is on: not asked on this system.
+    #[cfg(not(unix))]
+    pub fn disk(&self) -> io::Result<Option<Disk>> {
+        Ok(None)
+    }
+
     /// A new, empty file in `tmp/` and its path. Each call names a new one.
     pub fn temporary(&self) -> io::Result<(PathBuf, File)> {
         let n = self.next_tmp.fetch_add(1, Ordering::Relaxed);
@@ -104,6 +165,7 @@ impl Store {
         read_only.set_readonly(true);
         file.set_permissions(read_only)?;
         file.sync_all()?;
+        let size = file.metadata()?.len();
         drop(file);
         let dest = self.path(digest);
         let dir = dest.parent().expect("a blob path has a directory");
@@ -114,7 +176,15 @@ impl Store {
             sync_dir(dir.parent().expect("under blobs/<alg>"))?;
             sync_dir(&self.root.join("blobs"))?;
         }
-        fs::rename(tmp, &dest)?;
+        {
+            let mut sizes = self.sizes(first_byte(digest));
+            // Two uploads of one blob both come here, and leave one.
+            let before = self.size(digest)?.unwrap_or(0);
+            fs::rename(tmp, &dest)?;
+            if let Some(known) = sizes.as_mut() {
+                *known = known.saturating_sub(before) + size;
+            }
+        }
         sync_dir(dir)
     }
 
@@ -137,10 +207,15 @@ impl Store {
     /// directory it was in is synced. Whoever reads it now reads on.
     pub fn remove(&self, digest: &Digest) -> io::Result<()> {
         let path = self.path(digest);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
+        {
+            let mut sizes = self.sizes(first_byte(digest));
+            let Some(size) = self.size(digest)? else {
+                return Ok(());
+            };
+            fs::remove_file(&path)?;
+            if let Some(known) = sizes.as_mut() {
+                *known = known.saturating_sub(size);
+            }
         }
         sync_dir(path.parent().expect("a blob path has a directory"))
     }
@@ -151,6 +226,11 @@ impl Store {
     }
 }
 
+/// The byte that names the directory `digest`'s blob is in.
+fn first_byte(digest: &Digest) -> u8 {
+    u8::from_str_radix(&digest.hex()[..2], 16).expect("a digest is hex")
+}
+
 /// Syncs a directory, so the names created or renamed in it are on disk.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
@@ -158,6 +238,41 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_is_held_is_counted_once_and_kept_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.held().unwrap(), 0);
+        let blobs: Vec<Vec<u8>> = (1..=300).map(|n| vec![7; n]).collect();
+        let all: u64 = (1..=300).sum();
+        for blob in &blobs {
+            store.put_bytes(&Digest::sha256(blob), blob).unwrap();
+        }
+        assert_eq!(store.held().unwrap(), all);
+        // The same blob a second time, as two uploads at once end.
+        let twice = Digest::sha256(&blobs[9]);
+        let (tmp, mut file) = store.temporary().unwrap();
+        file.write_all(&blobs[9]).unwrap();
+        store.commit(&tmp, file, &twice).unwrap();
+        assert_eq!(store.held().unwrap(), all);
+        store.remove(&twice).unwrap();
+        store.remove(&twice).unwrap();
+        assert_eq!(store.held().unwrap(), all - 10);
+        // Opened anew, it counts what is there.
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.held().unwrap(), all - 10);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_disk_says_what_is_free_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let disk = store.disk().unwrap().expect("a disk that says");
+        assert!(disk.total > 0 && disk.free <= disk.total, "{disk:?}");
+    }
+
     use super::*;
 
     #[test]

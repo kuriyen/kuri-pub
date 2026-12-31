@@ -74,6 +74,7 @@ pub const PUB: &[Method] = &[
     method(methods::VERSIONS, Read, VERSION_READERS),
     method(methods::MANIFEST, Read, VERSION_READERS),
     method(methods::HAS, Read, READERS),
+    method(methods::SPACE, Read, &[BUILDER, TOOLS]),
     method(methods::GET, Read, VERSION_READERS),
     method(methods::PUT, Owner, &[BUILDER, TOOLS]),
     method(methods::PUBLISH, Owner, &[TOOLS]),
@@ -434,6 +435,7 @@ mod tests {
             calls(FOLLOWER),
             ["kinds", "list", "versions", "manifest", "has", "get"]
         );
+        assert!(calls(BUILDER).contains(&"space") && calls(TOOLS).contains(&"space"));
         assert_eq!(calls(PREVIEWER), ["versions", "manifest", "get"]);
         assert!(!calls(BUILDER).contains(&"deliver") && calls(TOOLS).contains(&"deliver"));
         assert_eq!(calls(SETUP), ["forget"]);

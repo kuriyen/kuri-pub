@@ -229,3 +229,183 @@ async fn what_came_is_written_out_before_the_next_ask() {
     append(&mut Breaks(vec![1; 1000]), &mut to).await.unwrap();
     assert_eq!(to.flushed.len(), 1000);
 }
+
+/// A home whose `space` is as the test says, with a depot behind it that
+/// counts what is put.
+struct Tight {
+    depot: Arc<DepotService>,
+    space: fn() -> Result<Value, kuri_link::AppError>,
+    puts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl kuri_link::Service for Tight {
+    fn call(
+        self: Arc<Self>,
+        caller: kuri_link::Caller,
+        method: String,
+        args: Value,
+    ) -> kuri_link::BoxFuture<'static, Result<Value, kuri_link::AppError>> {
+        if method == methods::SPACE {
+            let said = (self.space)();
+            return Box::pin(async { said });
+        }
+        self.depot.clone().call(caller, method, args)
+    }
+
+    fn accept_open(
+        self: Arc<Self>,
+        caller: kuri_link::Caller,
+        method: String,
+        args: Value,
+    ) -> kuri_link::BoxFuture<'static, Result<kuri_link::OpenHandler, kuri_link::AppError>> {
+        if method == methods::PUT {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.depot.clone().accept_open(caller, method, args)
+    }
+
+    fn method_names(&self) -> Vec<String> {
+        self.depot.method_names()
+    }
+}
+
+/// Puts two files of 100 bytes each, one of them named twice, into a home
+/// that answers `space` so and holds the first `held` of them already: how
+/// that went, and how many were put.
+async fn two_hundred_bytes(
+    held: usize,
+    space: fn() -> Result<Value, kuri_link::AppError>,
+) -> (Result<(), Fault>, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let depot = Depot::open(&dir.path().join("depot"), Settings::default()).unwrap();
+    let puts = Arc::default();
+    let client = Pub(Client::in_process(Tight {
+        depot: Arc::new(DepotService(Arc::new(depot))),
+        space,
+        puts: Arc::clone(&puts),
+    }));
+    let digests = [[1u8; 100], [2u8; 100]].map(|bytes| {
+        let digest = Digest::sha256(&bytes);
+        std::fs::write(dir.path().join(digest.hex()), bytes).unwrap();
+        digest
+    });
+    let path = |d: &Digest| dir.path().join(d.hex());
+    for digest in &digests[..held] {
+        client.put(digest, &path(digest)).await.unwrap();
+    }
+    puts.store(0, std::sync::atomic::Ordering::SeqCst);
+    let [a, b] = digests;
+    let went = client.put_missing(&[a.clone(), b, a], path).await;
+    (went, puts.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn free(free: u64) -> Result<Value, kuri_link::AppError> {
+    let disk = Some(kuri_pub::methods::Disk { total: 1000, free });
+    Ok(Value::serialized(&Space { blobs: 0, disk }).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_does_not_fit_is_not_begun() {
+    let (went, puts) = two_hundred_bytes(0, || free(199)).await;
+    let fault = went.unwrap_err();
+    assert_eq!(fault.code, Code::Storage, "{fault}");
+    assert!(fault.detail.contains("200 bytes"), "{fault}");
+    assert!(fault.detail.contains("only for 199"), "{fault}");
+    assert_eq!(puts, 0, "something was put");
+
+    let (went, puts) = two_hundred_bytes(0, || free(200)).await;
+    went.unwrap();
+    assert_eq!(puts, 2, "each is put once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_is_not_there_needs_room() {
+    let (went, puts) = two_hundred_bytes(1, || free(100)).await;
+    went.unwrap();
+    assert_eq!(puts, 1);
+    let (went, _) = two_hundred_bytes(1, || free(99)).await;
+    let fault = went.unwrap_err();
+    assert!(fault.detail.contains("100 bytes"), "{fault}");
+    // With nothing to upload, it is not even asked.
+    let (went, puts) = two_hundred_bytes(2, || panic!("asked")).await;
+    went.unwrap();
+    assert_eq!(puts, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_that_cannot_say_is_uploaded_to_all_the_same() {
+    let older = || Err(kuri_link::AppError::NoSuchMethod(methods::SPACE.into()));
+    let unsaid = || {
+        let space = Space {
+            blobs: 0,
+            disk: None,
+        };
+        Ok(Value::serialized(&space).unwrap())
+    };
+    for space in [older as fn() -> _, unsaid] {
+        let (went, puts) = two_hundred_bytes(0, space).await;
+        went.unwrap();
+        assert_eq!(puts, 2);
+    }
+    // One that fails to say has something wrong with it.
+    let broken = || {
+        Err(kuri_link::AppError::Failed(
+            Fault::new(Code::Storage, "no").to_string(),
+        ))
+    };
+    let (went, puts) = two_hundred_bytes(0, broken).await;
+    assert_eq!(went.unwrap_err().code, Code::Storage);
+    assert_eq!(puts, 0);
+}
+
+/// Lets anyone ask anything but how much room there is, as a gateway does
+/// that was set up before there was such a question.
+struct NotSpace;
+
+impl kuri_link::Authorizer for NotSpace {
+    fn authorize<'a>(
+        &'a self,
+        req: kuri_link::AuthRequest<'a>,
+    ) -> kuri_link::BoxFuture<'a, Result<kuri_link::Caller, kuri_link::Denied>> {
+        let answer = if req.method == methods::SPACE {
+            Err(kuri_link::Denied("not given".into()))
+        } else {
+            Ok(kuri_link::Caller {
+                origin: kuri_link::Origin::Peer(req.peer),
+                claims: Value::Null,
+            })
+        };
+        Box::pin(async { answer })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_may_not_ask_uploads_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let depot = Depot::open(&dir.path().join("depot"), Settings::default()).unwrap();
+    let node = || {
+        kuri_link::Node::builder()
+            .relays(kuri_link::Relays::None)
+            .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0).into())
+    };
+    let home = node()
+        .authorizer(NotSpace)
+        .serve(kuri_pub::APP, DepotService(Arc::new(depot)))
+        .bind()
+        .await
+        .unwrap();
+    let here = node().bind().await.unwrap();
+    let client = Pub(here
+        .connect(home.bound_addr(), kuri_pub::APP)
+        .await
+        .unwrap());
+    assert_eq!(client.space().await.unwrap(), None);
+    let digest = Digest::sha256(b"let in");
+    let path = dir.path().join("file");
+    std::fs::write(&path, b"let in").unwrap();
+    client
+        .put_missing(std::slice::from_ref(&digest), |_| path.clone())
+        .await
+        .unwrap();
+    assert_eq!(client.fetch_whole(&digest, 100).await.unwrap(), b"let in");
+}

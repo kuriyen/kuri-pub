@@ -41,7 +41,7 @@ macro_rules! arguments {
 }
 
 arguments! {
-    methods::Empty: methods::KINDS, library::LIBRARIES, library::COLLECTIONS, library::RULES,
+    methods::Empty: methods::KINDS, methods::SPACE, library::LIBRARIES, library::COLLECTIONS, library::RULES,
         library::CHECK, library::FOLDERS, drive::PLACES, drive::ALL_PLACES, drive::ROOTS,
         files::SERVICES, setup::APPS, setup::LOOK_TICKET, setup::HOUSEHOLD;
 

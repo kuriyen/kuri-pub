@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use ciborium::Value;
 use kuri_pub::forget::{FORGET, ForgetArgs};
 use kuri_pub::methods::{
-    self, ChannelPointer, DEFAULT_MAX_BLOB, DeliverArgs, DeliverReply, Delivered, Empty, GetArgs,
-    HasArgs, KindCount, Layout, ListArgs, ListItem, ListPage, MAX_LIMIT, ManifestArgs,
+    self, ChannelPointer, DEFAULT_MAX_BLOB, DeliverArgs, DeliverReply, Delivered, Disk, Empty,
+    GetArgs, HasArgs, KindCount, Layout, ListArgs, ListItem, ListPage, MAX_LIMIT, ManifestArgs,
     ManifestReply, OfferArgs, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
-    SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
+    SetChannelReply, Space, VersionItem, VersionsArgs, VersionsPage,
 };
 use kuri_pub::names::{MAX_LABEL, MAX_NAME, MAX_PATH, MAX_VERSION};
 use kuri_pub::told::{OfVersion, TOLD};
@@ -513,6 +513,18 @@ fn blobs(f: &mut Folder) {
     f.reply(methods::HAS, "", &vec![true, false]);
     f.args(methods::HAS, "empty", &has(vec![]));
     f.reply(methods::HAS, "empty", &Vec::<bool>::new());
+
+    f.args(methods::SPACE, "", &Empty {});
+    let disk = Disk {
+        total: 11 << 40,
+        free: 700 << 30,
+    };
+    let space = |disk| Space {
+        blobs: 3 << 40,
+        disk,
+    };
+    f.reply(methods::SPACE, "", &space(Some(disk)));
+    f.reply(methods::SPACE, "unsaid", &space(None));
 
     let get = |digest, offset| GetArgs { digest, offset };
     f.args(methods::GET, "", &get(blob.clone(), None));

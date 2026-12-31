@@ -15,7 +15,7 @@ use kuri_pub::forget::FORGET;
 use kuri_pub::methods::{
     self, DeliverArgs, DeliverReply, GetArgs, HasArgs, KindCount, Layout, ListArgs, ListPage,
     ManifestArgs, ManifestReply, PublishArgs, PublishReply, PutArgs, PutResult, SetChannelArgs,
-    SetChannelReply, VersionsArgs, VersionsPage,
+    SetChannelReply, Space, VersionsArgs, VersionsPage,
 };
 use kuri_pub::patch::MAX_PATCH_RECORD;
 use kuri_pub::told::TOLD;
@@ -303,6 +303,7 @@ every_way!(
     bad_names_are_refused,
     a_field_the_depot_does_not_know_is_refused,
     has_answers_in_order_and_is_capped,
+    space_says_what_is_held_and_what_is_free,
     manifest_refusals,
     a_fault_keeps_the_first_code_in_its_text,
     missing_blobs_names_a_few_and_counts_the_rest,
@@ -1040,6 +1041,22 @@ async fn a_field_the_depot_does_not_know_is_refused(mode: Mode) {
             f.detail.contains("only_if_signed") || code == Code::ReadOnly,
             "{method}: {f}"
         );
+    }
+}
+
+async fn space_says_what_is_held_and_what_is_free(mode: Mode) {
+    let h = harness(mode, Settings::default()).await;
+    let space = async || -> Space { h.call(methods::SPACE, methods::Empty {}).await.unwrap() };
+    assert_eq!(space().await.blobs, 0);
+    h.put(b"twelve bytes").await;
+    h.put(b"twelve bytes").await;
+    h.put(b"five.").await;
+    let now = space().await;
+    assert_eq!(now.blobs, 17);
+    // Only there is the disk asked.
+    assert_eq!(now.disk.is_some(), cfg!(unix));
+    if let Some(disk) = now.disk {
+        assert!(disk.total > 0 && disk.free <= disk.total, "{disk:?}");
     }
 }
 

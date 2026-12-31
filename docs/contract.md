@@ -159,7 +159,7 @@ read a patch record, which is small, to check what it names (below).
 
 ## 3. Methods of app `pub`
 
-Every caller reaching the depot has been admitted by the home's gateway. The depot makes one distinction among them: who may read a candidate (§3.1). A facade may stand between the gateway and the depot: it answers each method by asking the depot the same thing and returns the answer, faults included, so a client cannot tell the two apart, except as §4 says of `storage` and the `open` notes say of a broken stream. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `get`.
+Every caller reaching the depot has been admitted by the home's gateway. The depot makes one distinction among them: who may read a candidate (§3.1). A facade may stand between the gateway and the depot: it answers each method by asking the depot the same thing and returns the answer, faults included, so a client cannot tell the two apart, except as §4 says of `storage` and the `open` notes say of a broken stream. Read and write can be granted apart without changing this contract: Kuri Link's `AuthRequest` carries the method. A read-only grant is `kinds`, `list`, `versions`, `manifest`, `has`, `space`, `get`.
 
 ### `call`
 
@@ -170,6 +170,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The dep
 | `versions` | `{kind, name, after?: version, limit?: uint}` | `{items: [{version, manifest: Digest, published: time, held_for?: person}], next?: version}`, publish order; `held_for` on a candidate alone (§3.1) | `bad_name`, `not_found` |
 | `manifest` | `{kind, name, version}` **or** `{kind, name, channel}` | `{version, digest: Digest, manifest, seq?: uint}`; `seq` present when asked by channel | `bad_name`, `not_found` |
 | `has` | `{digests: [Digest]}` (≤ 1024) | `[bool]`, same order | `unsupported_alg`, `too_large` |
+| `space` | `{}` | `{blobs: uint, disk?: {total: uint, free: uint}}`, bytes | — |
 | `publish` | `{manifest}` | `{digest: Digest, created: bool}` | `bad_manifest`, `missing_blobs`, `conflict`, `too_large`, `unsupported_alg`, `digest_mismatch` |
 | `offer` | `{manifest, person: text, told?: Told}` | as `publish` | as `publish`, `bad_name` (person), `read_only` |
 | `told` | `{kind, name, version}` | `{told?: Told}`, a `Told` being `{text, at: time, cut?: bool}`, `text` at most 32 KiB (§3.1) | `bad_name`, `not_found`, `read_only` |
@@ -183,6 +184,7 @@ Every caller reaching the depot has been admitted by the home's gateway. The dep
 - `limit` defaults to 100 and is capped at 1000. Paging is by the last key seen, so a list does not shift under concurrent publishes.
 - `publish` checks that every file's blob is present **and** has the size the manifest claims. The same canonical digest as the stored version succeeds with `created: false`. A different one is `conflict`, whose detail names the stored digest (`conflict: stored sha256:<hex>`). A version is never deleted or replaced; a candidate, which is not everyone's yet, goes with its person (§3.1).
 - `missing_blobs` is a fallback. A client calls `has` first and uploads what is missing. The fault's detail is for people.
+- `space` is for whoever is about to upload, and for a page that shows how full the depot is. `blobs` is what the blobs in the store hold, manifests and candidates included. `disk` is the disk the store is on: how large it is, and what the depot can still write to it, without what the system keeps for its administrator. It is absent where the disk does not say. None of the room is kept for whoever asked: others may write to the disk too. A client adds up what `has` reports missing and does not begin if that is more than `free`; it uploads as before if it is told `no such method` or is not let in, as by a home from before `space`. The first answer after a start may take a while, since the depot then counts what it holds.
 - `seq` starts at 1 for each channel and grows by one on every move, a rollback included. A client refuses a reply whose `seq` is below one it has seen for that channel.
 - `deliver` copies published versions out of the store into the depot's **share**, a directory other machines on the network read directly (a NAS's SMB share that a PC's mod manager points at). It is how a browser, which reaches home only through the relay, gets large files onto a PC: it sends only *what* to deliver.
   - Each digest names a published manifest, as `versions` or `manifest` reported it. A manifest with no files and some `deps` is a **list**: its members are delivered in its place, each `dep` naming a version of its `kind` and `name` exactly by `req`. A list may name lists; each manifest is delivered once; at most 1024 manifests in all (`too_large`). A non-list manifest's `deps` are not followed.

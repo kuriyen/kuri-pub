@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 # SIGTERM, so a gateway hears the depot go at once. Fuchsia has no signals,
 # and tokio's signal driver would open a Unix socket pair there as the runtime

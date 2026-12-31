@@ -23,8 +23,9 @@ use std::path::Path;
 
 use kuri_link::{CallError, Client, FaultCode, Value};
 use kuri_pub::methods::{
-    self, GetArgs, HasArgs, ManifestArgs, ManifestReply, OfferArgs, PublishArgs, PublishReply,
-    PutArgs, PutResult, SetChannelArgs, SetChannelReply, VersionItem, VersionsArgs, VersionsPage,
+    self, Empty, GetArgs, HasArgs, ManifestArgs, ManifestReply, OfferArgs, PublishArgs,
+    PublishReply, PutArgs, PutResult, SetChannelArgs, SetChannelReply, Space, VersionItem,
+    VersionsArgs, VersionsPage,
 };
 use kuri_pub::told::Told;
 use kuri_pub::{Channel, Code, Digest, Fault, Kind, Manifest, Name, Version};
@@ -268,13 +269,35 @@ impl Pub {
         Err(storage(format!("fetching {digest}: {last}")))
     }
 
+    /// How much room the depot has, and what it holds; `None` from a home
+    /// that cannot say yet, having a depot from before it could be asked or a
+    /// gateway that does not let this program ask.
+    pub async fn space(&self) -> Result<Option<Space>, Fault> {
+        let args = Value::serialized(&Empty {}).map_err(|e| storage(e.to_string()))?;
+        match self.0.call(methods::SPACE, args).await {
+            Ok(reply) => reply
+                .deserialized()
+                .map(Some)
+                .map_err(|e| storage(format!("the depot's reply to {}: {e}", methods::SPACE))),
+            Err(CallError::Fault(f))
+                if matches!(f.code, FaultCode::NoSuchMethod | FaultCode::Denied) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(fault(e)),
+        }
+    }
+
     /// Puts each of `digests` the depot does not hold, reading each from
-    /// the file `path_of` names.
+    /// the file `path_of` names. If the depot says that all of them together
+    /// do not fit, it is `storage`, and none is put. The room is not kept: the
+    /// disk may still fill up on the way.
     pub async fn put_missing(
         &self,
         digests: &[Digest],
         path_of: impl Fn(&Digest) -> std::path::PathBuf,
     ) -> Result<(), Fault> {
+        let mut missing = BTreeSet::new();
         for chunk in digests.chunks(methods::MAX_HAS) {
             let held: Vec<bool> = self
                 .call(
@@ -284,11 +307,28 @@ impl Pub {
                     },
                 )
                 .await?;
-            for (digest, held) in chunk.iter().zip(held) {
-                if !held {
-                    self.put(digest, &path_of(digest)).await?;
-                }
-            }
+            missing.extend(chunk.iter().zip(held).filter(|(_, h)| !h).map(|(d, _)| d));
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut size = 0u64;
+        for digest in &missing {
+            let path = path_of(digest);
+            size += std::fs::metadata(&path)
+                .map_err(|e| storage(format!("{}: {e}", path.display())))?
+                .len();
+        }
+        if let Some(disk) = self.space().await?.and_then(|s| s.disk)
+            && size > disk.free
+        {
+            return Err(storage(format!(
+                "no room for the {size} bytes to upload, only for {}; nothing was uploaded",
+                disk.free
+            )));
+        }
+        for digest in missing {
+            self.put(digest, &path_of(digest)).await?;
         }
         Ok(())
     }
